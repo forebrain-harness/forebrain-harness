@@ -427,7 +427,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       openChatSession: openChatSessionInHost,
       reportActiveSession: async (sessionId) => {
         pendingSession.sessions = sessionId;
-        void vscode.commands.executeCommand('forebrain.sessionsList.focus');
       },
       openDeliverable: async (path) => {
         await deliverables.openArtifact(path);

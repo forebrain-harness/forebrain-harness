@@ -76,8 +76,21 @@ async function contributedViewsFocus(extension: vscode.Extension<unknown>): Prom
 async function pickReachesTheChatPage(api: ForebrainExtensionApi): Promise<void> {
   await waitFor('the chat page to announce itself (ready)', () => api.chatReady())
   const picked = `s-integration-${Date.now()}`
-  await api.openSession(picked)
-  await waitFor(`the chat page to report it is showing ${picked}`, () => api.activeSession() === picked, 30_000)
+  const executeCommand = vscode.commands.executeCommand
+  const commands: string[] = []
+  vscode.commands.executeCommand = async <T>(command: string, ...args: any[]): Promise<T> => {
+    commands.push(command)
+    return executeCommand<T>(command, ...args)
+  }
+  try {
+    await api.openSession(picked)
+    await waitFor(`the chat page to report it is showing ${picked}`, () => api.activeSession() === picked, 30_000)
+    // A fresh-chat clipboard picture reaches this same report after it creates
+    // its session. Synchronizing that id must not navigate to the Sessions view.
+    assert.equal(commands.includes('forebrain.sessionsList.focus'), false, 'reporting the active session leaves focus alone')
+  } finally {
+    vscode.commands.executeCommand = executeCommand
+  }
 }
 
 /**

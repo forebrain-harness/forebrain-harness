@@ -1,0 +1,999 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>VS Code Composer：粘贴截图直接保存并显示缩略图 chip</title>
+<style>
+/* Page chrome (not part of the product surface) */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  padding: 32px;
+  background: #EEF0F3;
+  color: #101828;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.lede { color: #475467; margin: 0 0 28px; max-width: 780px; }
+.lede code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: 11.5px; background: #E7EAEF; border-radius: 4px; padding: 0 4px; color: #344054; }
+.states { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; max-width: 1180px; align-items: start; }
+@media (max-width: 980px) { .states { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { body { padding: 16px; } .states { gap: 20px; } }
+.state { min-width: 0; }
+.caption { font-size: 12px; color: #667085; margin: 0 0 8px; }
+.caption b { color: #344054; font-weight: 500; }
+.notes { max-width: 780px; margin-top: 30px; font-size: 12px; color: #475467; }
+.notes h2 { font-size: 12px; font-weight: 600; color: #101828; margin: 0 0 6px; }
+.notes ul { margin: 0; padding-left: 18px; }
+.notes li { margin: 3px 0; }
+.notes code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: 11px; background: #E7EAEF; border-radius: 4px; padding: 0 4px; }
+
+/* The sidebar frame: one mini viewport per state. No border on the box so
+   100cqw equals the panel width the product sees. */
+.frame {
+  width: min(var(--w), 100%);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 190px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px #C9D0DA;
+  background: var(--forebrain-bg);
+  color: var(--forebrain-text);
+  font-family: var(--forebrain-ui-font);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.frame--tall { min-height: 430px; justify-content: flex-end; }
+
+.frame[data-theme="light"] {
+  --forebrain-bg: #FFFFFF;
+  --forebrain-surface: #FFFFFF;
+  --forebrain-bg-alt: #F7F8FA;
+  --forebrain-button-alt-bg: #F2F4F7;
+  --forebrain-button-alt-hover-bg: #EAECF0;
+  --forebrain-divider: #E4E7EC;
+  --forebrain-divider-strong: #D0D5DD;
+  --forebrain-text: #101828;
+  --forebrain-text-2: #475467;
+  --forebrain-muted-text: #667085;
+  --forebrain-brand-1: #1F4A9E;
+  --forebrain-brand-soft: #EBF0F9;
+  --forebrain-brand-border: #C3D2EC;
+  --forebrain-danger: #B42318;
+  --forebrain-danger-soft: #FEF3F2;
+  --forebrain-danger-border: #FECDCA;
+  --forebrain-on-brand: #FFFFFF;
+  --forebrain-shadow-pop: 0 8px 24px rgba(16, 24, 40, 0.12);
+  --forebrain-ui-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --forebrain-mono-font: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+.frame[data-theme="dark"] {
+  --forebrain-bg: #13151A;
+  --forebrain-surface: #13151A;
+  --forebrain-bg-alt: #181B21;
+  --forebrain-button-alt-bg: #1D222A;
+  --forebrain-button-alt-hover-bg: #232A33;
+  --forebrain-divider: #282E37;
+  --forebrain-divider-strong: #3A424D;
+  --forebrain-text: #E8EBF0;
+  --forebrain-text-2: #B4BCC7;
+  --forebrain-muted-text: #8B95A3;
+  --forebrain-brand-1: #7EA2EA;
+  --forebrain-brand-soft: #1B2A46;
+  --forebrain-brand-border: #2C4573;
+  --forebrain-danger: #FF8C82;
+  --forebrain-danger-soft: #251416;
+  --forebrain-danger-border: #5A2A28;
+  --forebrain-on-brand: #FFFFFF;
+  --forebrain-shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --forebrain-ui-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --forebrain-mono-font: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+/* Composer (ComposerBar.vue geometry: 10px side padding, 12px radius,
+   26px footer chips and send key, 28px plus). */
+.wv-composer {
+  flex: none;
+  padding: 6px 10px 10px;
+  border-top: 1px solid var(--forebrain-divider);
+  background: var(--forebrain-bg);
+}
+.wv-composer--solo { border-top: 0; }
+.composer {
+  border: 1px solid var(--forebrain-divider-strong);
+  border-radius: 12px;
+  background: var(--forebrain-surface);
+}
+.att-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px 0;
+  list-style: none;
+}
+.att-row[hidden] { display: none; }
+.att-row li { min-width: 0; max-width: 100%; }
+.fold-probe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+}
+.fold-probe > * { flex: none; }
+.att-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  max-width: 100%;
+  padding: 0 5px 0 4px;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 8px;
+  background: var(--forebrain-bg-alt);
+  color: var(--forebrain-text-2);
+  font-family: var(--forebrain-mono-font);
+  font-size: 11.5px;
+  line-height: 1;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+.att-chip:hover { border-color: var(--forebrain-divider-strong); color: var(--forebrain-text); }
+.att-thumb {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--forebrain-button-alt-bg);
+  cursor: pointer;
+  display: block;
+}
+.att-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.att-thumb:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 2px; }
+.att-name { min-width: 0; max-width: 158px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-x {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--forebrain-muted-text);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.att-x:hover { background: var(--forebrain-button-alt-hover-bg); color: var(--forebrain-text); }
+.att-x:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 1px; }
+.att-x .ic { width: 11px; height: 11px; }
+.att-tip {
+  position: absolute;
+  left: 4px;
+  bottom: calc(100% + 6px);
+  z-index: 25;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #101828;
+  color: #FFFFFF;
+  font-family: var(--forebrain-ui-font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--forebrain-shadow-pop);
+  visibility: hidden;
+}
+.att-chip:hover .att-tip,
+.att-chip:focus-within .att-tip { visibility: visible; }
+.att-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--forebrain-text-2);
+  font-family: var(--forebrain-ui-font);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.att-more:hover { border-color: var(--forebrain-divider-strong); background: var(--forebrain-bg-alt); color: var(--forebrain-text); }
+.att-more:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 2px; }
+.att-more .ic { display: block; width: 12px; height: 12px; flex: none; }
+.att-more span { display: inline-flex; align-items: center; }
+
+.ctext {
+  padding: 10px 12px 6px;
+  min-height: 44px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--forebrain-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.att-row:not([hidden]) + .ctext { padding-top: 8px; }
+.ctext .ph { font-size: 12.5px; color: var(--forebrain-muted-text); }
+.cbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 8px 8px;
+}
+.cbar .left { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: 1 1 0%; min-width: 0; }
+.cbar .right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.plus {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--forebrain-text-2);
+}
+.plus .ic { width: 16px; height: 16px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 6px;
+  background: var(--forebrain-surface);
+  color: var(--forebrain-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.chip .ic { width: 12px; height: 12px; flex: none; }
+.chip .caret { width: 11px; height: 11px; color: var(--forebrain-muted-text); }
+.send {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--forebrain-brand-1);
+  color: var(--forebrain-on-brand);
+}
+.send .ic { width: 14px; height: 14px; }
+
+.plus .ic, .chip .ic, .send .ic, .att-x .ic, .att-more .ic, .modal-close .ic, .notice .ic, .dlg-ic {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+/* Composer notice (the existing Alert above the composer). */
+.notice {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--forebrain-danger-border);
+  border-radius: 8px;
+  background: var(--forebrain-danger-soft);
+  color: var(--forebrain-danger);
+}
+.notice .ic { width: 15px; height: 15px; margin-top: 2px; flex: none; }
+.notice b { display: block; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.notice span { display: block; font-size: 12px; line-height: 1.4; opacity: 0.9; }
+
+/* Preview modal (AttachmentPreviewDialog) and the existing save-to dialog. */
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(16, 24, 40, 0.48);
+}
+.modal {
+  width: min(100%, 380px);
+  max-height: calc(100% - 16px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 12px;
+  background: var(--forebrain-surface);
+  box-shadow: var(--forebrain-shadow-pop);
+  overflow: hidden;
+}
+.modal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px 8px 14px;
+  border-bottom: 1px solid var(--forebrain-divider);
+}
+.modal-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--forebrain-text);
+}
+.modal-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--forebrain-muted-text);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.modal-close:hover { background: var(--forebrain-button-alt-hover-bg); color: var(--forebrain-text); }
+.modal-close:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 1px; }
+.modal-close .ic { width: 14px; height: 14px; }
+.modal-body { min-height: 0; overflow: auto; padding: 14px; display: grid; place-items: center; }
+.modal-body img { display: block; max-width: 100%; max-height: 250px; object-fit: contain; border-radius: 6px; }
+.modal-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 14px 12px;
+}
+.btn {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--forebrain-divider-strong);
+  border-radius: 6px;
+  background: var(--forebrain-surface);
+  color: var(--forebrain-text);
+  font: 500 12px/1 var(--forebrain-ui-font);
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.btn-primary {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--forebrain-brand-1);
+  color: var(--forebrain-on-brand);
+  font: 500 12px/1 var(--forebrain-ui-font);
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.btn-primary .ic { width: 12px; height: 12px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.btn:focus-visible, .btn-primary:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 2px; }
+
+/* The unchanged "保存到" dialog, shown only for picked files. */
+.modal--dialog { width: min(100%, 360px); }
+.dialog-body { display: block; padding: 12px 14px 10px; }
+.dlg-file { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--forebrain-text); margin-bottom: 10px; }
+.dlg-file .dlg-ic { width: 14px; height: 14px; color: var(--forebrain-muted-text); flex: none; }
+.dlg-file .mono { font-family: var(--forebrain-mono-font); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-file .muted { color: var(--forebrain-muted-text); font-size: 11.5px; white-space: nowrap; }
+.dlg-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; color: var(--forebrain-text-2); }
+.dlg-tree {
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--forebrain-bg-alt);
+  font-size: 12px;
+  color: var(--forebrain-text-2);
+}
+.dlg-tree .tn { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
+.dlg-tree .tn.on {
+  background: var(--forebrain-brand-soft);
+  color: var(--forebrain-brand-1);
+  border-left: 2px solid var(--forebrain-brand-1);
+  padding-left: 8px;
+}
+.dlg-tree .tn .dlg-ic { width: 13px; height: 13px; flex: none; }
+.dlg-tree .badge {
+  margin-left: auto;
+  border-radius: 4px;
+  background: var(--forebrain-button-alt-bg);
+  color: var(--forebrain-text-2);
+  font-size: 10.5px;
+  padding: 1px 5px;
+}
+.dlg-foot { justify-content: space-between; padding-top: 4px; }
+.dlg-foot .muted { font-size: 11.5px; color: var(--forebrain-muted-text); }
+.dlg-foot .actions { display: flex; gap: 8px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .att-chip { transition: none; }
+}
+</style>
+</head>
+<body>
+<h1>VS Code Composer：粘贴截图直接保存并显示缩略图 chip</h1>
+<p class="lede">从剪贴板粘贴图片到 composer 时不再弹「保存到」，直接写入项目根目录下的 <code>.forebrain/attachments</code>，composer 顶部立刻出现带缩略图的 chip。图片多到超过 composer 宽度时自动折起成一行，末尾显示 <code>+N</code>，点开折行铺开，点「收起」收回一行。点缩略图打开预览，点 × 移除；选择文件或拖入仍走原「保存到」弹窗。</p>
+<div class="states" id="states"></div>
+<div class="notes">
+  <h2>口径</h2>
+  <ul>
+    <li>剪贴板粘贴图片：直接保存到 <code>&lt;项目根&gt;/.forebrain/attachments/</code>，不弹「保存到」；保存完成即在 composer 顶部显示 chip。</li>
+    <li>chip：32px 高，24px 圆角缩略图（<code>object-fit: cover</code>），等宽 11.5px 文件名，右侧 × 始终可见；名称超过 158px 截断，悬停看完整文件名。</li>
+    <li>缩略图即预览入口：点击打开现有 <code>AttachmentPreviewDialog</code>，Esc、点遮罩或关闭键返回 composer，焦点回到缩略图。</li>
+    <li>连续粘贴沿用 composer 现有 10 个附件上限；同名文件由网关去重，chip 显示实际保存名（<code>image (1).png</code>）。</li>
+    <li>超过一行自动折起：只显示放得下的 chip 与末尾 <code>+N</code> 计数；点 <code>+N</code> 展开为折行铺开，末尾「收起」收回一行；容器宽度变化时重新计算。</li>
+    <li>仅剪贴板粘贴的图片走直存；选择文件、拖入、PDF 等仍打开「保存到」弹窗，行为不变。直存不改写「保存到」弹窗记住的上次目录。</li>
+    <li>保存失败：复用 composer 顶部错误提示（标题「附件未保存」，正文带失败原因），不弹「保存到」；重新粘贴即可。</li>
+    <li>发消息时若直存仍在进行，发送等待保存完成；空文本且只粘贴了图片时也可直接发送。</li>
+    <li>范围仅 VS Code 插件端；web 端继续现有「保存到」流程，共用 chip 样式保持一致。</li>
+  </ul>
+</div>
+<script>
+const ICONS = {
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  'x': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  'chevron-up': '<path d="m18 15-6-6-6 6"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>',
+  'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  'circle-alert': '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+};
+function ic(name, cls) {
+  return '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[name] + '</svg>';
+}
+
+function svg(parts) {
+  const body = parts.join('');
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">' + body + '</svg>'
+  );
+}
+const SHOTS = {
+  error: svg([
+    '<rect width="640" height="360" fill="#1E1E1E"/>',
+    '<rect width="640" height="32" fill="#252526"/>',
+    '<circle cx="18" cy="16" r="5" fill="#F14C4C"/><circle cx="34" cy="16" r="5" fill="#E5C07B"/><circle cx="50" cy="16" r="5" fill="#98C379"/>',
+    '<rect x="0" y="32" width="150" height="328" fill="#181818"/>',
+    '<rect x="14" y="52" width="96" height="8" rx="4" fill="#3A3A3A"/>',
+    '<rect x="14" y="76" width="70" height="8" rx="4" fill="#2E2E2E"/>',
+    '<rect x="14" y="96" width="112" height="8" rx="4" fill="#2E2E2E"/>',
+    '<rect x="14" y="116" width="84" height="8" rx="4" fill="#2E2E2E"/>',
+    '<rect x="176" y="56" width="430" height="82" rx="8" fill="#3A1D1D" stroke="#F14C4C" stroke-width="2"/>',
+    '<circle cx="206" cy="97" r="13" fill="#F14C4C"/>',
+    '<path d="M200 97h12M206 91v12" stroke="#FFFFFF" stroke-width="2.5"/>',
+    '<text x="232" y="88" fill="#FFB4B4" font-family="monospace" font-size="16" font-weight="600">TypeError</text>',
+    '<text x="232" y="112" fill="#E39A9A" font-family="monospace" font-size="12">Cannot read properties of undefined</text>',
+    '<rect x="176" y="164" width="300" height="10" rx="5" fill="#D4D4D4" opacity=".55"/>',
+    '<rect x="176" y="188" width="380" height="10" rx="5" fill="#8A8A8A" opacity=".6"/>',
+    '<rect x="176" y="212" width="240" height="10" rx="5" fill="#8A8A8A" opacity=".45"/>',
+    '<rect x="176" y="236" width="330" height="10" rx="5" fill="#8A8A8A" opacity=".45"/>',
+    '<rect x="176" y="268" width="180" height="10" rx="5" fill="#569CD6" opacity=".8"/>',
+  ]),
+  list: svg([
+    '<rect width="640" height="360" fill="#FFFFFF"/>',
+    '<rect width="640" height="46" fill="#F7F8FA"/>',
+    '<rect x="0" y="46" width="640" height="1" fill="#E4E7EC"/>',
+    '<rect x="16" y="13" width="20" height="20" rx="5" fill="#1F4A9E"/>',
+    '<rect x="46" y="15" width="96" height="8" rx="4" fill="#344054"/>',
+    '<rect x="46" y="28" width="56" height="5" rx="2.5" fill="#98A2B3"/>',
+    '<rect x="498" y="12" width="122" height="22" rx="11" fill="#1F4A9E"/>',
+    '<text x="516" y="27" fill="#FFFFFF" font-family="sans-serif" font-size="11" font-weight="600">保存并上传</text>',
+    '<rect x="24" y="68" width="592" height="44" rx="8" fill="#F9FAFB" stroke="#EAECF0"/>',
+    '<rect x="38" y="82" width="18" height="18" rx="5" fill="#7EA2EA"/>',
+    '<rect x="68" y="83" width="150" height="8" rx="4" fill="#344054"/>',
+    '<rect x="68" y="97" width="90" height="5" rx="2.5" fill="#98A2B3"/>',
+    '<rect x="512" y="82" width="84" height="16" rx="8" fill="#ECFDF3"/>',
+    '<rect x="24" y="126" width="592" height="44" rx="8" fill="#FFFFFF" stroke="#EAECF0"/>',
+    '<rect x="38" y="140" width="18" height="18" rx="5" fill="#4BD59B"/>',
+    '<rect x="68" y="141" width="210" height="8" rx="4" fill="#344054"/>',
+    '<rect x="68" y="155" width="120" height="5" rx="2.5" fill="#98A2B3"/>',
+    '<rect x="512" y="140" width="84" height="16" rx="8" fill="#FEF3F2"/>',
+    '<rect x="24" y="184" width="592" height="44" rx="8" fill="#FFFFFF" stroke="#EAECF0"/>',
+    '<rect x="38" y="198" width="18" height="18" rx="5" fill="#F0B44E"/>',
+    '<rect x="68" y="199" width="170" height="8" rx="4" fill="#344054"/>',
+    '<rect x="68" y="213" width="100" height="5" rx="2.5" fill="#98A2B3"/>',
+    '<rect x="512" y="198" width="84" height="16" rx="8" fill="#ECFDF3"/>',
+    '<rect x="24" y="242" width="592" height="44" rx="8" fill="#FFFFFF" stroke="#EAECF0"/>',
+    '<rect x="38" y="256" width="18" height="18" rx="5" fill="#B42318"/>',
+    '<rect x="68" y="257" width="190" height="8" rx="4" fill="#344054"/>',
+    '<rect x="68" y="271" width="130" height="5" rx="2.5" fill="#98A2B3"/>',
+    '<rect x="512" y="256" width="84" height="16" rx="8" fill="#FFFAEB"/>',
+    '<rect x="24" y="306" width="160" height="10" rx="5" fill="#D0D5DD"/>',
+  ]),
+  term: svg([
+    '<rect width="640" height="360" fill="#0E1116"/>',
+    '<rect width="640" height="30" fill="#181B21"/>',
+    '<circle cx="18" cy="15" r="5" fill="#FF5F57"/><circle cx="34" cy="15" r="5" fill="#FEBC2E"/><circle cx="50" cy="15" r="5" fill="#28C840"/>',
+    '<text x="22" y="76" fill="#4BD59B" font-family="monospace" font-size="14">$ npm test -- composer</text>',
+    '<text x="22" y="106" fill="#B4BCC7" font-family="monospace" font-size="13">PASS  composer/attachments.test.ts</text>',
+    '<text x="22" y="132" fill="#B4BCC7" font-family="monospace" font-size="13">PASS  composer/paste.test.ts</text>',
+    '<text x="22" y="164" fill="#FF8C82" font-family="monospace" font-size="13">FAIL  composer/save-dialog.test.ts</text>',
+    '<text x="22" y="190" fill="#8B95A3" font-family="monospace" font-size="12">  Expected: no dialog for clipboard image</text>',
+    '<text x="22" y="212" fill="#8B95A3" font-family="monospace" font-size="12">  Received: dialog opened</text>',
+    '<rect x="22" y="236" width="360" height="10" rx="5" fill="#232A33"/>',
+    '<rect x="22" y="258" width="270" height="10" rx="5" fill="#232A33"/>',
+    '<rect x="22" y="298" width="9" height="18" fill="#4BD59B"/>',
+  ]),
+};
+
+const COPY = {
+  zh: {
+    placeholder: '输入消息，/ 调出命令，@ 引用文件',
+    model: 'DeepSeek-Flash', effort: '极致', send: '发送',
+    preview: '预览', remove: '移除', close: '关闭', download: '下载',
+    expandRest: '展开其余', imagesUnit: '张图片', collapse: '收起',
+    dialogTitle: '保存到', dialogFile: 'spec.pdf', dialogSize: '146 KB 从剪贴板粘贴',
+    project: '项目', projectName: 'forebrain-harness', root: '项目根目录', last: '上次',
+    cancel: '取消', saveUpload: '保存并上传', saveTo: '保存到 项目根目录 /',
+    folders: ['ai-elements-vue', 'assets', 'frontend', 'pkg', 'plans'],
+  },
+  en: {
+    placeholder: 'Message, / for commands, @ to reference files',
+    model: 'DeepSeek-Flash', effort: 'max', send: 'Send',
+    preview: 'Preview', remove: 'Remove', close: 'Close', download: 'Download',
+    expandRest: 'Show remaining', imagesUnit: 'images', collapse: 'Collapse',
+    dialogTitle: 'Save to', dialogFile: 'spec.pdf', dialogSize: '146 KB pasted from clipboard',
+    project: 'Project', projectName: 'forebrain-harness', root: 'Project root', last: 'Last',
+    cancel: 'Cancel', saveUpload: 'Save and upload', saveTo: 'Save to project root /',
+    folders: ['ai-elements-vue', 'assets', 'frontend', 'pkg', 'plans'],
+  },
+};
+
+const SCENES = [
+  {
+    id: 'paste-one-dark-380', theme: 'dark', w: 380, lang: 'zh',
+    atts: [{ name: 'image.png', shot: 'error' }],
+    caption: '粘贴一张截图（深色 380）：不弹「保存到」，直接写入 .forebrain/attachments，composer 顶部出现缩略图 chip',
+  },
+  {
+    id: 'paste-three-dark-340', theme: 'dark', w: 340, lang: 'zh',
+    atts: [
+      { name: 'image.png', shot: 'error' },
+      { name: 'image (1).png', shot: 'list' },
+      { name: 'image (2).png', shot: 'term' },
+    ],
+    caption: '连续粘贴三张（深色 340 窄侧栏）：超过一行自动折起为 +N，点 +N 展开，点「收起」收回一行',
+  },
+  {
+    id: 'paste-many-folded-dark-380', theme: 'dark', w: 380, lang: 'zh',
+    atts: [
+      { name: 'image.png', shot: 'error' },
+      { name: 'image (1).png', shot: 'list' },
+      { name: 'image (2).png', shot: 'term' },
+      { name: 'image (3).png', shot: 'error' },
+      { name: 'image (4).png', shot: 'list' },
+      { name: 'image (5).png', shot: 'term' },
+      { name: 'image (6).png', shot: 'error' },
+      { name: 'image (7).png', shot: 'list' },
+    ],
+    caption: '一次粘贴八张（深色 380）：折起保持一行，末尾 +N 表示收起的张数，点 +N 展开',
+  },
+  {
+    id: 'paste-many-expanded-dark-380', theme: 'dark', w: 380, lang: 'zh', expanded: true,
+    atts: [
+      { name: 'image.png', shot: 'error' },
+      { name: 'image (1).png', shot: 'list' },
+      { name: 'image (2).png', shot: 'term' },
+      { name: 'image (3).png', shot: 'error' },
+      { name: 'image (4).png', shot: 'list' },
+      { name: 'image (5).png', shot: 'term' },
+      { name: 'image (6).png', shot: 'error' },
+      { name: 'image (7).png', shot: 'list' },
+    ],
+    caption: '展开状态（深色 380）：全部 chip 折行铺开，末尾「收起」收回一行',
+  },
+  {
+    id: 'paste-text-dark-380', theme: 'dark', w: 380, lang: 'zh',
+    atts: [{ name: 'image.png', shot: 'error' }],
+    text: '看这张报错截图，修一下',
+    caption: '粘贴后继续输入（深色 380）：chip 留在文字上方，发送时携带图片',
+  },
+  {
+    id: 'preview-dark-380', theme: 'dark', w: 380, lang: 'zh', tall: true,
+    atts: [{ name: 'image.png', shot: 'error' }],
+    previewOpen: true, previewAtt: 0,
+    caption: '点击缩略图（深色 380）：打开现有预览弹窗，Esc、点遮罩或关闭键返回 composer',
+  },
+  {
+    id: 'failure-dark-380', theme: 'dark', w: 380, lang: 'zh',
+    atts: [],
+    notice: { title: '附件未保存', detail: '上传 image.png 失败：HTTP 503' },
+    caption: '保存失败（深色 380）：composer 顶部提示，不弹「保存到」，重新粘贴即可',
+  },
+  {
+    id: 'dialog-dark-380', theme: 'dark', w: 380, lang: 'zh', tall: true,
+    atts: [], dialogOpen: true,
+    caption: '选择文件或拖入（不变）：非剪贴板附件仍打开「保存到」弹窗；本稿只示意该弹窗保持原样',
+  },
+  {
+    id: 'paste-one-light-380', theme: 'light', w: 380, lang: 'zh',
+    atts: [{ name: 'image.png', shot: 'list' }],
+    caption: '浅色 380 粘贴一张：缩略图 chip 与编辑器主题一致',
+  },
+  {
+    id: 'paste-two-dark-440-en', theme: 'dark', w: 440, lang: 'en',
+    atts: [{ name: 'image.png', shot: 'error' }, { name: 'image (1).png', shot: 'term' }],
+    caption: '英文 440 粘贴两张：Message, / for commands, @ to reference files',
+  },
+];
+
+const stateById = new Map();
+
+function attChipHtml(att, index, t) {
+  return '<li>' +
+    '<span class="att-chip">' +
+      '<button type="button" class="att-thumb" data-act="preview" data-att="' + index + '"' +
+        ' aria-label="' + t.preview + ' ' + att.name + '">' +
+        '<img src="' + SHOTS[att.shot] + '" alt="' + att.name + '">' +
+      '</button>' +
+      '<span class="att-name">' + att.name + '</span>' +
+      '<span class="att-tip" role="tooltip">' + att.name + '</span>' +
+      '<button type="button" class="att-x" data-act="remove" data-att="' + index + '"' +
+        ' aria-label="' + t.remove + ' ' + att.name + '">' + ic('x') + '</button>' +
+    '</span>' +
+  '</li>';
+}
+
+function attRow(scene, t, fold) {
+  if (!scene.atts || !scene.atts.length) return '<ul class="att-row" hidden aria-label="attached"></ul>';
+  const folded = fold.folded;
+  const showCount = folded && !scene.expanded ? fold.visible : scene.atts.length;
+  const items = [];
+  for (let i = 0; i < showCount; i++) items.push(attChipHtml(scene.atts[i], i, t));
+  if (folded && !scene.expanded) {
+    const hidden = scene.atts.length - showCount;
+    items.push(
+      '<li><button type="button" class="att-more" data-act="expand"' +
+      ' aria-label="' + t.expandRest + ' ' + hidden + ' ' + t.imagesUnit + '">+' + hidden + '</button></li>'
+    );
+  } else if (folded && scene.expanded) {
+    items.push(
+      '<li><button type="button" class="att-more" data-act="collapse" aria-label="' + t.collapse + '">' +
+      ic('chevron-up') + '<span>' + t.collapse + '</span></button></li>'
+    );
+  }
+  return '<ul class="att-row" aria-label="attached">' + items.join('') + '</ul>';
+}
+
+function measureFold(scene, frame) {
+  const list = scene.atts || [];
+  if (!list.length) return { folded: false, visible: 0 };
+  const probe = document.createElement('div');
+  probe.className = 'fold-probe';
+  probe.setAttribute('aria-hidden', 'true');
+  probe.innerHTML = list.map(function (att) {
+    return '<span class="att-chip">' +
+      '<span class="att-thumb"></span>' +
+      '<span class="att-name">' + att.name + '</span>' +
+      '<span class="att-x"></span>' +
+    '</span>';
+  }).join('') + '<button type="button" class="att-more">+00</button>';
+  frame.appendChild(probe);
+  const chips = Array.prototype.slice.call(probe.querySelectorAll('.att-chip'));
+  const widths = chips.map(function (el) { return el.getBoundingClientRect().width; });
+  const more = probe.querySelector('.att-more');
+  const available = Math.max(0, frame.clientWidth - 46);
+  const gap = 8;
+  function rowWidth(count, moreWidth) {
+    let total = 0;
+    for (let i = 0; i < count; i++) total += widths[i];
+    if (count > 0) total += gap * (count - 1);
+    if (moreWidth) total += (count > 0 ? gap : 0) + moreWidth;
+    return total;
+  }
+  let result = { folded: false, visible: list.length };
+  if (rowWidth(list.length, 0) > available) {
+    result = { folded: true, visible: 0 };
+    for (let k = list.length - 1; k >= 0; k--) {
+      more.textContent = '+' + (list.length - k);
+      const moreWidth = more.getBoundingClientRect().width;
+      if (rowWidth(k, moreWidth) <= available) {
+        result = { folded: true, visible: k };
+        break;
+      }
+    }
+  }
+  probe.remove();
+  return result;
+}
+
+function noticeHtml(scene) {
+  if (!scene.notice) return '';
+  return '<div class="notice" role="alert">' + ic('circle-alert') +
+    '<div><b>' + scene.notice.title + '</b><span>' + scene.notice.detail + '</span></div></div>';
+}
+
+function composerHtml(scene, t, fold) {
+  const text = scene.text
+    ? '<div class="ctext">' + scene.text + '</div>'
+    : '<div class="ctext"><span class="ph">' + t.placeholder + '</span></div>';
+  return '<div class="wv-composer wv-composer--solo">' +
+    noticeHtml(scene) +
+    '<div class="composer">' +
+      attRow(scene, t, fold) +
+      text +
+      '<div class="cbar">' +
+        '<div class="left">' +
+          '<span class="plus" aria-hidden="true">' + ic('plus') + '</span>' +
+        '</div>' +
+        '<div class="right">' +
+          '<span class="chip" aria-hidden="true">' + ic('cpu') + '<span>' + t.model + '</span>' + ic('chevron-down', 'caret') + '</span>' +
+          '<span class="chip" aria-hidden="true">' + ic('brain') + '<span>' + t.effort + '</span>' + ic('chevron-down', 'caret') + '</span>' +
+          '<span class="send" aria-hidden="true">' + ic('arrow-up') + '</span>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function previewOverlay(scene, t) {
+  if (!scene.previewOpen || !scene.atts[scene.previewAtt]) return '';
+  const att = scene.atts[scene.previewAtt];
+  const shot = SHOTS[att.shot];
+  return '<div class="overlay" data-act="overlay">' +
+    '<div class="modal" role="dialog" aria-modal="true" aria-label="' + att.name + '">' +
+      '<div class="modal-head">' +
+        '<span class="modal-title">' + att.name + '</span>' +
+        '<button type="button" class="modal-close" data-act="close-preview" aria-label="' + t.close + '">' + ic('x') + '</button>' +
+      '</div>' +
+      '<div class="modal-body"><img src="' + shot + '" alt="' + att.name + '"></div>' +
+      '<div class="modal-foot">' +
+        '<a class="btn-primary" href="' + shot + '" download="' + att.name + '">' + ic('download') + t.download + '</a>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function dialogOverlay(scene, t) {
+  if (!scene.dialogOpen) return '';
+  const rows = t.folders.map(function (name) {
+    return '<div class="tn">' + ic('folder', 'dlg-ic') + '<span>' + name + '</span></div>';
+  }).join('');
+  return '<div class="overlay" data-act="overlay">' +
+    '<div class="modal modal--dialog" role="dialog" aria-modal="true" aria-label="' + t.dialogTitle + '">' +
+      '<div class="modal-head">' +
+        '<span class="modal-title">' + t.dialogTitle + '</span>' +
+        '<button type="button" class="modal-close" data-act="close-dialog" aria-label="' + t.close + '">' + ic('x') + '</button>' +
+      '</div>' +
+      '<div class="modal-body dialog-body">' +
+        '<div class="dlg-file">' + ic('image', 'dlg-ic') + '<span class="mono">' + t.dialogFile + '</span><span class="muted">' + t.dialogSize + '</span></div>' +
+        '<div class="dlg-row"><span>' + t.project + ' <b>' + t.projectName + '</b></span></div>' +
+        '<div class="dlg-tree">' +
+          '<div class="tn on">' + ic('folder', 'dlg-ic') + '<span>' + t.root + '</span><span class="badge">' + t.last + '</span></div>' +
+          rows +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot dlg-foot">' +
+        '<span class="muted">' + t.saveTo + '</span>' +
+        '<span class="actions"><button type="button" class="btn" data-act="close-dialog">' + t.cancel + '</button>' +
+        '<button type="button" class="btn-primary" data-act="close-dialog">' + t.saveUpload + '</button></span>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function frameHtml(scene, t, fold) {
+  return composerHtml(scene, t, fold) +
+    previewOverlay(scene, t) +
+    dialogOverlay(scene, t);
+}
+
+function applyScene(sceneEl) {
+  const scene = stateById.get(sceneEl.dataset.scene);
+  const frame = sceneEl.querySelector('.frame');
+  const t = COPY[scene.lang || 'zh'];
+  const fold = measureFold(scene, frame);
+  scene.foldInfo = fold;
+  if (!scene.expanded && fold.folded) {
+    scene.visibleCount = fold.visible;
+  } else {
+    scene.visibleCount = scene.atts.length;
+  }
+  frame.innerHTML = frameHtml(scene, t, fold);
+}
+
+const statesEl = document.getElementById('states');
+for (const scene of SCENES) {
+  const copy = Object.assign({}, scene, {
+    atts: (scene.atts || []).map(function (a) { return Object.assign({}, a); }),
+    previewOpen: !!scene.previewOpen,
+    previewAtt: typeof scene.previewAtt === 'number' ? scene.previewAtt : 0,
+    dialogOpen: !!scene.dialogOpen,
+    expanded: !!scene.expanded,
+  });
+  stateById.set(copy.id, copy);
+  const section = document.createElement('section');
+  section.className = 'state';
+  section.dataset.scene = copy.id;
+  section.innerHTML = '<p class="caption">' + copy.caption + '</p>';
+  const frame = document.createElement('div');
+  frame.className = 'frame' + (copy.tall ? ' frame--tall' : '');
+  frame.dataset.theme = copy.theme;
+  frame.dataset.scene = copy.id;
+  frame.style.setProperty('--w', copy.w + 'px');
+  section.appendChild(frame);
+  statesEl.appendChild(section);
+  applyScene(section);
+}
+
+let activeScene = null;
+function sceneElOf(node) {
+  return node && node.closest ? node.closest('.state') : null;
+}
+function focusThumb(sceneEl, index) {
+  const btn = sceneEl.querySelector('.att-thumb[data-att="' + index + '"]');
+  if (btn) btn.focus();
+}
+function closeModal(sceneEl, kind) {
+  const scene = stateById.get(sceneEl.dataset.scene);
+  if (kind === 'preview') {
+    const index = scene.previewAtt;
+    scene.previewOpen = false;
+    applyScene(sceneEl);
+    focusThumb(sceneEl, index);
+  } else {
+    scene.dialogOpen = false;
+    applyScene(sceneEl);
+  }
+}
+function trapTab(e, modal) {
+  const focusables = Array.from(modal.querySelectorAll('button, a[href]')).filter(function (el) {
+    return !el.disabled;
+  });
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+document.addEventListener('pointerdown', function (e) {
+  const inside = sceneElOf(e.target);
+  if (inside) activeScene = inside;
+});
+document.addEventListener('focusin', function (e) {
+  const inside = sceneElOf(e.target);
+  if (inside) activeScene = inside;
+});
+
+statesEl.addEventListener('click', function (e) {
+  const sceneEl = sceneElOf(e.target);
+  if (!sceneEl) return;
+  const scene = stateById.get(sceneEl.dataset.scene);
+  const actEl = e.target.closest('[data-act]');
+  if (!actEl) return;
+  const act = actEl.dataset.act;
+  if (act === 'overlay') {
+    if (e.target !== actEl) return;
+    closeModal(sceneEl, scene.previewOpen ? 'preview' : 'dialog');
+    return;
+  }
+  if (act === 'preview') {
+    scene.previewAtt = Number(actEl.dataset.att);
+    scene.previewOpen = true;
+    applyScene(sceneEl);
+    const close = sceneEl.querySelector('.modal-close');
+    if (close) close.focus();
+    return;
+  }
+  if (act === 'remove') {
+    const index = Number(actEl.dataset.att);
+    scene.atts.splice(index, 1);
+    if (scene.previewAtt === index) scene.previewOpen = false;
+    if (scene.previewAtt > index) scene.previewAtt -= 1;
+    applyScene(sceneEl);
+    const next = sceneEl.querySelector('.att-x[data-att="' + Math.min(index, scene.atts.length - 1) + '"]') ||
+      sceneEl.querySelector('[data-act="expand"]') ||
+      sceneEl.querySelector('.att-thumb');
+    if (next) next.focus();
+    return;
+  }
+  if (act === 'expand') {
+    scene.expanded = true;
+    applyScene(sceneEl);
+    const collapse = sceneEl.querySelector('[data-act="collapse"]');
+    if (collapse) collapse.focus();
+    return;
+  }
+  if (act === 'collapse') {
+    scene.expanded = false;
+    applyScene(sceneEl);
+    const more = sceneEl.querySelector('[data-act="expand"]');
+    if (more) more.focus();
+    return;
+  }
+  if (act === 'close-preview') {
+    closeModal(sceneEl, 'preview');
+    return;
+  }
+  if (act === 'close-dialog') {
+    closeModal(sceneEl, 'dialog');
+  }
+});
+
+document.addEventListener('keydown', function (e) {
+  if (!activeScene) return;
+  const scene = stateById.get(activeScene.dataset.scene);
+  const modal = activeScene.querySelector('.modal[role="dialog"]');
+  if (e.key === 'Escape' && modal) {
+    e.preventDefault();
+    closeModal(activeScene, scene.previewOpen ? 'preview' : 'dialog');
+    return;
+  }
+  if (e.key === 'Tab' && modal) trapTab(e, modal);
+});
+
+let resizeTimer = 0;
+window.addEventListener('resize', function () {
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(function () {
+    for (const el of statesEl.querySelectorAll('.state')) applyScene(el);
+  }, 60);
+});
+
+window.vscodePastePrototype = {
+  scenes: SCENES,
+  state: function (id) {
+    const s = stateById.get(id);
+    return s ? {
+      atts: s.atts.map(function (a) { return a.name; }),
+      previewOpen: s.previewOpen,
+      dialogOpen: s.dialogOpen,
+      expanded: !!s.expanded,
+      visible: typeof s.visibleCount === 'number' ? s.visibleCount : s.atts.length,
+      folded: !!(s.foldInfo && s.foldInfo.folded),
+    } : null;
+  },
+};
+</script>
+</body>
+</html>

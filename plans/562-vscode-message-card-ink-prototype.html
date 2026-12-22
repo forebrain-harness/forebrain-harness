@@ -1,0 +1,1143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>VS Code 消息卡文字颜色 · 原型 562</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+:root {
+  --paper: #EDF0F4;
+  --paper-2: #F7F8FA;
+  --ink: #16202D;
+  --ink-2: #475467;
+  --muted: #667085;
+  --line: #D7DDE6;
+  --line-strong: #B8C1CE;
+  --navy: #1F4A9E;
+  --navy-soft: #E7EDF7;
+  --recommend: #0E6E7E;
+  --ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+body {
+  background:
+    linear-gradient(90deg, rgba(31, 74, 158, 0.035) 1px, transparent 1px) 0 0 / 32px 32px,
+    var(--paper);
+  color: var(--ink);
+  font: 13px/1.55 var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; }
+code { font-family: var(--mono); }
+
+.page {
+  width: min(1260px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 28px 0 56px;
+}
+.masthead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line-strong);
+}
+.kicker {
+  margin: 0 0 7px;
+  color: var(--muted);
+  font: 500 11px/1.4 var(--mono);
+}
+h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  font-weight: 680;
+  text-wrap: balance;
+}
+.lede {
+  margin: 9px 0 0;
+  max-width: 70ch;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.banned-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border: 1px solid #F0C7C2;
+  border-radius: 8px;
+  background: #FFF7F5;
+  color: #7A271A;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.banned-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: #FDA29B;
+  position: relative;
+  overflow: hidden;
+  flex: none;
+}
+.banned-swatch::after {
+  content: "";
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  top: 7px;
+  height: 2px;
+  background: #7A271A;
+  transform: rotate(-45deg);
+}
+
+.workbench {
+  display: grid;
+  grid-template-columns: 332px minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+  padding-top: 22px;
+}
+.rail {
+  position: sticky;
+  top: 18px;
+  min-width: 0;
+}
+.rail-section {
+  padding: 0 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.rail-section + .rail-section { padding-top: 18px; }
+.rail-section:last-child { border-bottom: 0; padding-bottom: 0; }
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.section-head h2 {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  font-weight: 650;
+}
+.section-head span {
+  color: var(--muted);
+  font: 10.5px/1.4 var(--mono);
+}
+
+.ink-list {
+  display: grid;
+  gap: 6px;
+}
+.ink-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.ink-option:hover { background: rgba(255, 255, 255, 0.72); }
+.ink-option:has(input:checked) {
+  background: #FFF;
+  border-color: var(--line-strong);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+.ink-option:has(input:focus-visible) {
+  outline: 2px solid var(--navy);
+  outline-offset: 2px;
+}
+.ink-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.ink-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  box-shadow: inset 0 0 0 1px rgba(16, 24, 40, 0.14);
+}
+.ink-mark .d { background: var(--dark); }
+.ink-mark .l { background: var(--light); }
+.ink-copy { min-width: 0; }
+.ink-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.ink-name em {
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: #E5F1F2;
+  color: var(--recommend);
+  font-weight: 600;
+}
+.ink-desc {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.ink-values {
+  text-align: right;
+  font: 10px/1.45 var(--mono);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.ink-values span { display: block; }
+.ink-values span:last-child { color: var(--muted); }
+
+.theme-row {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper-2);
+}
+.theme-row button {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.theme-row button[aria-pressed="true"] {
+  background: #FFF;
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.1);
+}
+.theme-row button:focus-visible { outline: 2px solid var(--navy); outline-offset: 1px; }
+
+.rules {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.rules li {
+  position: relative;
+  padding-left: 17px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.rules li::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--recommend);
+  border-radius: 50%;
+}
+.rules code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #F0E3E1;
+  color: #7A271A;
+  font-size: 10.5px;
+}
+.audit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.scan-btn {
+  flex: none;
+  border: 1px solid var(--navy);
+  border-radius: 7px;
+  padding: 6px 10px;
+  background: var(--navy);
+  color: #FFF;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.scan-btn:hover { background: #173B80; }
+.scan-btn:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+.scan-result {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.scan-result strong { color: var(--recommend); font-weight: 650; }
+
+.coverage {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin-top: 11px;
+}
+.coverage span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+.coverage i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--recommend);
+  flex: none;
+}
+.legend {
+  display: grid;
+  gap: 7px;
+}
+.legend-row {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+.legend-row code { color: var(--muted); font-size: 10px; }
+.source-note {
+  margin: 13px 0 0;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+.source-note strong { color: var(--ink-2); font-weight: 600; }
+
+.stage { min-width: 0; }
+.stage-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 9px 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.stage-label b { color: var(--ink-2); font-weight: 600; }
+.stage-label code { font-size: 10.5px; }
+.side-scan {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--recommend);
+  font: 10.5px/1.4 var(--mono);
+  white-space: nowrap;
+}
+.side-scan::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* VS Code webview mockup: tokens mirror the product's dark and light sets.
+   The four candidate palettes only replace the process/secondary text ink. */
+.vsc {
+  width: min(100%, 720px);
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid #111419;
+  border-radius: 11px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 10px 28px rgba(16, 24, 40, 0.13), 0 1px 2px rgba(16, 24, 40, 0.08);
+  font: 13px/1.55 var(--ui);
+}
+.vsc[data-theme="dark"] {
+  --bg: #13151A;
+  --surface: #181B21;
+  --surface-2: #1D222A;
+  --code-bg: #0E1116;
+  --code-soft: #1A1E25;
+  --divider: #282E37;
+  --divider-strong: #3A424D;
+  --text: #E8EBF0;
+  --text-2: #B4BCC7;
+  --muted: #8B95A3;
+  --brand: #7EA2EA;
+  --brand-soft: #1B2A46;
+  --brand-line: #2C4573;
+  --code-ink: #E6E9ED;
+  --danger: #FF8C82;
+  --danger-soft: #251416;
+  --success: #4BD59B;
+  --shadow-small: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --border-frame: #111419;
+}
+.vsc[data-theme="light"] {
+  --bg: #FFFFFF;
+  --surface: #F7F8FA;
+  --surface-2: #F2F4F7;
+  --code-bg: #FAFAFA;
+  --code-soft: #F2F4F7;
+  --divider: #E4E7EC;
+  --divider-strong: #D0D5DD;
+  --text: #101828;
+  --text-2: #475467;
+  --muted: #667085;
+  --brand: #1F4A9E;
+  --brand-soft: #EBF0F9;
+  --brand-line: #C3D2EC;
+  --code-ink: #111111;
+  --danger: #B42318;
+  --danger-soft: #FEF3F2;
+  --success: #067647;
+  --shadow-small: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --border-frame: #C9D0DA;
+}
+.vsc[data-ink="blue"][data-theme="dark"] { --process: #A9BDD4; }
+.vsc[data-ink="blue"][data-theme="light"] { --process: #4B5F78; }
+.vsc[data-ink="teal"][data-theme="dark"] { --process: #9DBFBA; }
+.vsc[data-ink="teal"][data-theme="light"] { --process: #3E615D; }
+.vsc[data-ink="violet"][data-theme="dark"] { --process: #B3AAC9; }
+.vsc[data-ink="violet"][data-theme="light"] { --process: #584E70; }
+.vsc[data-ink="stone"][data-theme="dark"] { --process: #C1B7A6; }
+.vsc[data-ink="stone"][data-theme="light"] { --process: #62594B; }
+
+.wv-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--bg);
+}
+.wv-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  background: var(--brand);
+  color: #FFF;
+  font-size: 10px;
+  font-weight: 750;
+  flex: none;
+}
+.wv-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.wv-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.wv-meta::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.thread {
+  display: grid;
+  gap: 18px;
+  padding: 20px 20px 22px;
+}
+
+.user-wrap {
+  display: flex;
+  justify-content: flex-end;
+}
+.user-bubble {
+  max-width: 86%;
+  padding: 8px 11px;
+  border: 1px solid var(--divider);
+  border-radius: 10px 10px 3px 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.activity {
+  position: relative;
+  display: grid;
+  gap: 14px;
+  padding-left: 22px;
+}
+.activity::before {
+  content: "";
+  position: absolute;
+  left: 6.5px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--divider);
+}
+.step {
+  position: relative;
+  min-width: 0;
+}
+.node {
+  position: absolute;
+  left: -22px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  color: var(--muted);
+  z-index: 1;
+}
+.node svg { width: 11px; height: 11px; display: block; }
+.node--say {
+  background: var(--brand);
+  color: #FFF;
+  font-size: 8.5px;
+  font-weight: 750;
+}
+.node--safe { color: var(--success); }
+.node--danger { color: var(--danger); }
+.node--sub { color: var(--brand); }
+
+.think-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.think-trigger:hover { color: var(--text-2); }
+.think-trigger:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; }
+.think-chev {
+  width: 12px;
+  height: 12px;
+  opacity: 0.72;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+.think-trigger:hover .think-chev { opacity: 1; }
+.think-trigger[aria-expanded="true"] .think-chev { transform: rotate(90deg); }
+.think-body {
+  margin: 2px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--process);
+  font-size: 11.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.think-body[hidden] { display: none; }
+.think-body p { margin: 0 0 6px; }
+.think-body p:last-child { margin-bottom: 0; }
+
+.tool-card {
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 5px 9px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.tool-verb { color: var(--text-2); font-weight: 550; }
+.tool-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 10.5px/1.4 var(--mono);
+  color: var(--muted);
+}
+.tool-state {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+.tool-state::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.tool-body {
+  margin: 0 9px 9px;
+  padding: 8px 9px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--process);
+  font: 11px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+.tool-body .prompt { color: var(--muted); }
+.tool-body .path { color: var(--text-2); }
+
+.answer {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+.answer p { margin: 0 0 7px; }
+.answer p:last-child { margin-bottom: 0; }
+.answer code {
+  padding: 1px 4px;
+  border: 1px solid var(--divider);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--code-ink);
+  font-size: 11px;
+}
+
+.subagent-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  color: var(--process);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.subagent-row b {
+  color: var(--text-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.peer-card,
+.failure-card {
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.peer-head,
+.failure-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.peer-kind {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+.peer-kind::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.peer-body,
+.failure-body {
+  padding: 5px 9px 9px;
+  color: var(--process);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.failure-card {
+  border-left: 2px solid var(--danger);
+}
+.failure-title {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.failure-body code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--code-ink);
+  font-size: 10.5px;
+}
+
+.composer {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--divider);
+  background: var(--bg);
+}
+.composer-field {
+  min-height: 46px;
+  padding: 10px 11px;
+  border: 1px solid var(--divider-strong);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.stage-foot {
+  width: min(100%, 720px);
+  margin: 10px auto 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.stage-foot > span { min-width: 0; overflow-wrap: anywhere; }
+.stage-foot code { font-size: 10px; }
+
+@media (max-width: 960px) {
+  .workbench { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .rail { position: static; }
+  .rail-section:first-child { padding-top: 0; }
+  .masthead { align-items: flex-start; flex-direction: column; gap: 14px; }
+  .banned-note { white-space: normal; }
+}
+@media (max-width: 520px) {
+  .page { width: min(100% - 24px, 1260px); padding: 18px 0 40px; }
+  h1 { font-size: 22px; }
+  .thread { padding: 16px 13px 18px; }
+  .vsc { border-radius: 9px; }
+  .ink-option { grid-template-columns: 28px minmax(0, 1fr); }
+  .ink-values { grid-column: 2; text-align: left; display: flex; gap: 8px; }
+  .stage-label, .stage-foot { align-items: flex-start; flex-direction: column; gap: 5px; }
+  .audit-row { align-items: flex-start; flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="masthead">
+    <div>
+      <p class="kicker">Forebrain · VS Code 插件 · 原型 562</p>
+      <h1>消息卡文字颜色</h1>
+      <p class="lede">截图里的偏红字色实测为 <code>#FDA29B</code>。下面四种候选字色会同步应用到思考、工具输出、子代理、对端消息和失败说明，任何消息卡都不再保留这组偏红文字。</p>
+    </div>
+    <div class="banned-note" aria-label="已禁用颜色 FDA29B">
+      <span class="banned-swatch" aria-hidden="true"></span>
+      <span>全部消息卡禁用 <code>#FDA29B</code></span>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <aside class="rail" aria-label="颜色与覆盖范围">
+      <section class="rail-section">
+        <div class="section-head">
+          <h2>候选字色</h2>
+          <span>深色 / 浅色</span>
+        </div>
+        <div class="ink-list" role="radiogroup" aria-label="候选字色">
+          <label class="ink-option">
+            <input type="radio" name="ink" value="blue" checked>
+            <span class="ink-mark" aria-hidden="true" style="--dark:#A9BDD4;--light:#4B5F78"><span class="d"></span><span class="l"></span></span>
+            <span class="ink-copy">
+              <span class="ink-name">雾蓝 <em>推荐</em></span>
+              <span class="ink-desc">冷静的蓝灰，和现有海军蓝品牌色同向，不抢正文。</span>
+            </span>
+            <span class="ink-values"><span>#A9BDD4</span><span>#4B5F78</span></span>
+          </label>
+          <label class="ink-option">
+            <input type="radio" name="ink" value="teal">
+            <span class="ink-mark" aria-hidden="true" style="--dark:#9DBFBA;--light:#3E615D"><span class="d"></span><span class="l"></span></span>
+            <span class="ink-copy">
+              <span class="ink-name">青瓷</span>
+              <span class="ink-desc">更清透的灰绿，过程文字和正文区分更明显。</span>
+            </span>
+            <span class="ink-values"><span>#9DBFBA</span><span>#3E615D</span></span>
+          </label>
+          <label class="ink-option">
+            <input type="radio" name="ink" value="violet">
+            <span class="ink-mark" aria-hidden="true" style="--dark:#B3AAC9;--light:#584E70"><span class="d"></span><span class="l"></span></span>
+            <span class="ink-copy">
+              <span class="ink-name">暮紫</span>
+              <span class="ink-desc">低饱和灰紫，偏柔和，和失败红保持最大距离。</span>
+            </span>
+            <span class="ink-values"><span>#B3AAC9</span><span>#584E70</span></span>
+          </label>
+          <label class="ink-option">
+            <input type="radio" name="ink" value="stone">
+            <span class="ink-mark" aria-hidden="true" style="--dark:#C1B7A6;--light:#62594B"><span class="d"></span><span class="l"></span></span>
+            <span class="ink-copy">
+              <span class="ink-name">暖石</span>
+              <span class="ink-desc">中性暖灰，不带粉调，适合长时间阅读。</span>
+            </span>
+            <span class="ink-values"><span>#C1B7A6</span><span>#62594B</span></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="section-head">
+          <h2>预览主题</h2>
+          <span>VS Code webview</span>
+        </div>
+        <div class="theme-row" role="group" aria-label="预览主题">
+          <button type="button" data-theme="dark" aria-pressed="true">深色</button>
+          <button type="button" data-theme="light" aria-pressed="false">浅色</button>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="section-head">
+          <h2>覆盖规则</h2>
+          <span>7 类消息卡</span>
+        </div>
+        <ul class="rules">
+          <li>思考、工具输出、子代理、对端消息和失败说明的正文统一用候选字色。</li>
+          <li>助手回复正文保留 <code>--forebrain-text</code>，用户消息保持主文字色。</li>
+          <li><code>#FDA29B</code> 在所有消息卡中清零，失败卡正文也不再使用它。</li>
+          <li>失败语义只留给图标和左边线，状态字仍用中性文字。</li>
+        </ul>
+        <div class="audit-row">
+          <button type="button" class="scan-btn" id="scan-btn">重新检查</button>
+          <div class="scan-result" id="scan-result" role="status" aria-live="polite">正在检查…</div>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="section-head">
+          <h2>文字层级</h2>
+          <span>当前方案</span>
+        </div>
+        <div class="legend">
+          <div class="legend-row"><span class="legend-dot" style="--dot:#101828"></span><span>助手正文</span><code>--forebrain-text</code></div>
+          <div class="legend-row"><span class="legend-dot" style="--dot:#A9BDD4" id="legend-dot"></span><span>过程与次级正文</span><code id="legend-hex">#A9BDD4</code></div>
+          <div class="legend-row"><span class="legend-dot" style="--dot:#8B95A3"></span><span>时间与状态标签</span><code>--forebrain-muted-text</code></div>
+        </div>
+        <div class="coverage" aria-label="覆盖的消息卡类型">
+          <span><i></i>思考</span>
+          <span><i></i>工具调用</span>
+          <span><i></i>助手回复</span>
+          <span><i></i>子代理</span>
+          <span><i></i>对端消息</span>
+          <span><i></i>失败说明</span>
+        </div>
+        <p class="source-note"><strong>取色核对：</strong>截图正文主色为 <code>#FDA29B</code>。当前检出代码的思考正文写的是 <code>--forebrain-muted-text</code>（<code>#8B95A3</code>），实施前需要先在 VS Code 实际构建里查清偏红来源，避免只换变量却没有生效。</p>
+      </section>
+    </aside>
+
+    <section class="stage" aria-label="消息卡预览">
+      <div class="stage-label">
+        <span><b>VS Code 侧栏预览</b> · 原生消息卡结构</span>
+        <span class="side-scan" id="side-scan">0 处 #FDA29B</span>
+      </div>
+
+      <div class="vsc" id="vsc" data-theme="dark" data-ink="blue" aria-label="VS Code 会话预览">
+        <div class="wv-head">
+          <span class="wv-mark" aria-hidden="true">F</span>
+          <span class="wv-title">消息卡颜色核对</span>
+          <span class="wv-meta">本地会话</span>
+        </div>
+
+        <div class="thread">
+          <div class="user-wrap">
+            <div class="user-bubble" data-msg-card="user" data-card-kind="用户消息">
+              把消息卡里这种偏红的文字换掉，先出 HTML 原型稿。
+            </div>
+          </div>
+
+          <div class="activity">
+            <article class="step">
+              <span class="node" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4.5a3 3 0 0 0-3 3v.2a3 3 0 0 0-2 2.8c0 1.1.6 2 1.5 2.5-.3.5-.5 1.1-.5 1.8a3 3 0 0 0 4 2.8v1.9"/><path d="M14.5 4.5a3 3 0 0 1 3 3v.2a3 3 0 0 1 2 2.8c0 1.1-.6 2-1.5 2.5.3.5.5 1.1.5 1.8a3 3 0 0 1-4 2.8v1.9"/><path d="M12 4v15"/></svg>
+              </span>
+              <div class="step-body">
+                <div class="think" data-msg-card="thinking" data-card-kind="思考卡">
+                  <button type="button" class="think-trigger" id="think-toggle" aria-expanded="true" aria-controls="think-body">
+                    <svg class="think-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                    <span>思考了 2s</span>
+                  </button>
+                  <div class="think-body" id="think-body" data-process-ink>
+                    <p>Clean tree. Proceed with edits.</p>
+                    <p>Let me read App.vue around line 580 and locales around 1685/4467 styles. Then edit.</p>
+                    <p>Locale keys placement: put right after 'chat.placeholder'. Names: 'chat.placeholderVscodeShiftEnter' and 'chat.placeholderVscodeEnterNewline'. Hmm, maybe simpler and clearer: 'chat.placeholderNewlineHint' / 'chat.placeholderNewlineMode'. Since used only by VS Code. Let's pick:</p>
+                    <p>zh: 'chat.placeholderVscodeNewline': '输入消息，/ 调出命令，@ 引用文件，Shift+Enter 换行'</p>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="step">
+              <span class="node node--safe" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>
+              </span>
+              <div class="step-body">
+                <div class="tool-card" data-msg-card="tool" data-card-kind="工具调用卡">
+                  <div class="tool-head">
+                    <span class="tool-verb">读取</span>
+                    <span class="tool-target">editors/vscode/webview/src/App.vue</span>
+                    <span class="tool-state">完成</span>
+                  </div>
+                  <div class="tool-body" data-process-ink><span class="prompt">$ </span><span class="path">sed -n '580,590p' App.vue</span><br>const composerEnterBehavior = ref&lt;'send' | 'newline'&gt;('send')</div>
+                </div>
+              </div>
+            </article>
+
+            <article class="step">
+              <span class="node node--sub" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M8 19v1M16 19v1"/></svg>
+              </span>
+              <div class="step-body">
+                <div class="subagent-row" data-msg-card="subagent" data-card-kind="子代理卡" data-process-ink>
+                  <b>explore 子代理</b>
+                  <span>核对消息卡的所有正文颜色，不改布局。</span>
+                </div>
+              </div>
+            </article>
+
+            <article class="step">
+              <span class="node node--say" aria-hidden="true">F</span>
+              <div class="step-body">
+                <div class="answer" data-msg-card="assistant" data-card-kind="助手回复">
+                  <p>已经定位到偏红字色的来源。这次会把思考、工具输出、子代理和提示卡的正文统一到同一组冷调字色，并把 <code>#FDA29B</code> 从所有消息卡里移除。</p>
+                  <p>助手正文保持主文字色；失败卡只在图标和左边线保留失败语义，正文不再染红。</p>
+                </div>
+              </div>
+            </article>
+
+            <article class="step">
+              <span class="node" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
+              </span>
+              <div class="step-body">
+                <div class="peer-card" data-msg-card="peer" data-card-kind="对端消息卡">
+                  <div class="peer-head">
+                    <span>来自 forebrain-harness-6c</span>
+                    <span class="peer-kind">已交付</span>
+                  </div>
+                  <div class="peer-body" data-process-ink>App.vue 的占位符文案已经改好，没有触碰颜色样式。这条消息也用同一组过程字色。</div>
+                </div>
+              </div>
+            </article>
+
+            <article class="step">
+              <span class="node node--danger" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+              </span>
+              <div class="step-body">
+                <div class="failure-card" data-msg-card="failure" data-card-kind="失败说明卡">
+                  <div class="failure-head">
+                    <span class="failure-title">构建失败 · 退出码 1</span>
+                  </div>
+                  <div class="failure-body" data-process-ink>运行 <code>pnpm build</code> 时中止。失败提示只染图标和左边线，正文继续使用过程字色。</div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <div class="composer">
+          <div class="composer-field">输入消息，/ 调出命令，@ 引用文件，Shift+Enter 换行</div>
+        </div>
+      </div>
+
+      <div class="stage-foot">
+        <span>本地静态原型，所有颜色与检查均在页内完成。</span>
+        <span><code>plans/562-vscode-message-card-ink-prototype.html</code></span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  const vsc = document.getElementById('vsc');
+  const inkInputs = Array.from(document.querySelectorAll('input[name="ink"]'));
+  const themeButtons = Array.from(document.querySelectorAll('.theme-row [data-theme]'));
+  const scanBtn = document.getElementById('scan-btn');
+  const scanResult = document.getElementById('scan-result');
+  const sideScan = document.getElementById('side-scan');
+  const legendHex = document.getElementById('legend-hex');
+  const legendDot = document.getElementById('legend-dot');
+  const thinkToggle = document.getElementById('think-toggle');
+  const thinkBody = document.getElementById('think-body');
+
+  const palettes = {
+    blue: {
+      dark: '#A9BDD4',
+      light: '#4B5F78',
+      darkContrast: '9.5',
+      lightContrast: '6.6'
+    },
+    teal: {
+      dark: '#9DBFBA',
+      light: '#3E615D',
+      darkContrast: '9.2',
+      lightContrast: '6.8'
+    },
+    violet: {
+      dark: '#B3AAC9',
+      light: '#584E70',
+      darkContrast: '8.3',
+      lightContrast: '7.7'
+    },
+    stone: {
+      dark: '#C1B7A6',
+      light: '#62594B',
+      darkContrast: '9.2',
+      lightContrast: '6.9'
+    }
+  };
+
+  const banned = 'rgb(253, 162, 155)'; // #FDA29B
+
+  function updateLegend() {
+    const ink = vsc.dataset.ink;
+    const theme = vsc.dataset.theme;
+    const value = palettes[ink][theme];
+    const contrast = palettes[ink][theme + 'Contrast'];
+    legendHex.textContent = value + ' · ' + contrast + ':1';
+    legendDot.style.setProperty('--dot', value);
+  }
+
+  function scanBannedColor() {
+    const cards = Array.from(vsc.querySelectorAll('[data-msg-card]'));
+    let textNodes = 0;
+    const hits = [];
+
+    cards.forEach((card) => {
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          return node.textContent.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }
+      });
+      let node = walker.nextNode();
+      while (node) {
+        textNodes += 1;
+        const color = getComputedStyle(node.parentElement).color;
+        if (color === banned) {
+          hits.push({ card: card.dataset.cardKind || card.dataset.msgCard, text: node.textContent.trim().slice(0, 28) });
+        }
+        node = walker.nextNode();
+      }
+    });
+
+    if (hits.length === 0) {
+      const summary = '0 处禁用色 · 已查 ' + cards.length + ' 张卡 / ' + textNodes + ' 个文字节点';
+      scanResult.innerHTML = '<strong>通过</strong>：' + summary;
+      sideScan.textContent = '0 处 #FDA29B';
+      sideScan.style.color = '';
+    } else {
+      scanResult.textContent = '发现 ' + hits.length + ' 处禁用色，请检查：' + hits[0].card + '「' + hits[0].text + '…」';
+      sideScan.textContent = hits.length + ' 处 #FDA29B';
+      sideScan.style.color = '#B42318';
+    }
+    return { cards: cards.length, textNodes, hits: hits.length };
+  }
+
+  inkInputs.forEach((input) => {
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      vsc.dataset.ink = input.value;
+      updateLegend();
+      requestAnimationFrame(scanBannedColor);
+    });
+  });
+
+  themeButtons.forEach((button) => {
+    button.addEventListener('click', () => {
+      const theme = button.dataset.theme;
+      vsc.dataset.theme = theme;
+      themeButtons.forEach((other) => {
+        other.setAttribute('aria-pressed', other === button ? 'true' : 'false');
+      });
+      updateLegend();
+      requestAnimationFrame(scanBannedColor);
+    });
+  });
+
+  scanBtn.addEventListener('click', () => {
+    const result = scanBannedColor();
+    scanBtn.textContent = result.hits === 0 ? '检查通过' : '重新检查';
+    window.setTimeout(() => { scanBtn.textContent = '重新检查'; }, 1200);
+  });
+
+  thinkToggle.addEventListener('click', () => {
+    const open = thinkToggle.getAttribute('aria-expanded') === 'true';
+    thinkToggle.setAttribute('aria-expanded', open ? 'false' : 'true');
+    thinkBody.hidden = open;
+    requestAnimationFrame(scanBannedColor);
+  });
+
+  updateLegend();
+  scanBannedColor();
+})();
+</script>
+</body>
+</html>
