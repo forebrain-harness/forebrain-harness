@@ -289,6 +289,9 @@ func StartInstance(ctx context.Context, spec InstanceSpec) (*Instance, error) {
 	if err := i.launchAndInitialize(ctx); err != nil {
 		i.setState(StateStopped)
 		i.finishTerminal()
+		// Nothing will call Shutdown on an instance that never started, so the
+		// log handle opened above is this path's to release.
+		i.log.close()
 		return nil, err
 	}
 	i.mu.Lock()
@@ -1198,6 +1201,10 @@ func (i *Instance) Shutdown(ctx context.Context) error {
 		i.mu.Lock()
 		if i.doneClosed {
 			i.mu.Unlock()
+			// A crash closes done without going through the stop sequence; the
+			// log handle is still this instance's to release, and Windows will
+			// not delete the file until it is.
+			i.log.close()
 			return nil
 		}
 		if i.stopping {

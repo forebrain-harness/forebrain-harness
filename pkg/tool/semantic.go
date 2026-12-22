@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -877,6 +878,12 @@ func FilterPathList(output string) (string, bool) {
 		// `ls -l` rows, tree art, and grep hits are not bare paths.
 		if p == "" || strings.ContainsAny(p, "\t") {
 			return output, false
+		}
+		// A Windows listing spells its separator with a backslash; the fold
+		// below is written against the slash form every platform's tools also
+		// accept.
+		if runtime.GOOS == "windows" {
+			p = strings.ReplaceAll(p, `\`, "/")
 		}
 		if !strings.Contains(p, "/") {
 			// Tolerate a few bare names (find's own root, ls output) but a

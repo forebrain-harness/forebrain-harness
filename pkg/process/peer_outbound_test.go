@@ -476,13 +476,28 @@ func TestPeerSendPacesOneTarget(t *testing.T) {
 		peer.ExtAgent{ID: "cli-far-5", Name: "elsewhere-5", Kind: "primary", Root: t.TempDir(), Status: peer.StatusIdle},
 	))
 
+	started := time.Now()
 	for i := 0; i < int(peer.DefaultLimits.BucketCapacity); i++ {
 		if _, err := f.port.Send(context.Background(), f.caller(), "elsewhere-5", "message"); err != nil {
 			t.Fatalf("send %d of a burst: %v", i+1, err)
 		}
 	}
-	_, err := f.port.Send(context.Background(), f.caller(), "elsewhere-5", "one too many")
-	if err == nil || !strings.Contains(err.Error(), "Not sent: too many messages to elsewhere-5 in a short time.") {
+	// A burst that a loaded machine stretches past a refill — one token every
+	// two seconds — leaves the pacer a token to hand back. Those sends are the
+	// budget working, so the refusal is asked for until it comes, and no more
+	// may go through than the time could have refilled before it does.
+	var err error
+	for sent := 0; ; sent++ {
+		_, err = f.port.Send(context.Background(), f.caller(), "elsewhere-5", "one too many")
+		if err != nil {
+			break
+		}
+		refilled := int(time.Since(started).Seconds()*peer.DefaultLimits.RefillPerSecond) + 1
+		if sent >= refilled || sent >= int(peer.DefaultLimits.BucketCapacity) {
+			t.Fatalf("%d messages past the budget went through in %s, more than the %d tokens that refills", sent+1, time.Since(started).Round(time.Millisecond), refilled)
+		}
+	}
+	if !strings.Contains(err.Error(), "Not sent: too many messages to elsewhere-5 in a short time.") {
 		t.Fatalf("the message past the budget = %v, want the pacing refusal", err)
 	}
 }

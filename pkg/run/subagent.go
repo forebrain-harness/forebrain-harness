@@ -4163,7 +4163,7 @@ func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error 
 								Index: i, Title: title, Task: task, SubagentType: subType, OK: false,
 								Error:    failed.reason(),
 								TaskID:   failed.record.TaskID,
-								RanFor:   tool.FormatDuration(failed.elapsed),
+								RanFor:   formatRanFor(failed.elapsed),
 								ResetsAt: failed.resetsAt(),
 								Next:     failed.advice(),
 								Worktree: failed.record.Worktree,
@@ -4180,7 +4180,7 @@ func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error 
 						Task:         task,
 						SubagentType: subType,
 						TaskID:       taskID,
-						RanFor:       tool.FormatDuration(time.Since(taskStart)),
+						RanFor:       formatRanFor(time.Since(taskStart)),
 						// The raw report: budgeting happens once, where the fanout
 						// text is rendered (renderFanoutReport), never here.
 						Output:   execRes.Output,
@@ -4726,6 +4726,18 @@ func (f *subagentFailure) advice() string {
 	return subagentContinueAdvice
 }
 
+// formatRanFor spells how long a subagent ran for its dispatcher. A task that
+// failed within one clock tick still ran: an empty reading would tell the
+// dispatcher the subagent never started, which is the misreading this account
+// exists to prevent. Only a non-positive measurement gets the shortest
+// reading; FormatDuration keeps its own "unknown is empty" contract elsewhere.
+func formatRanFor(elapsed time.Duration) string {
+	if s := tool.FormatDuration(elapsed); s != "" {
+		return s
+	}
+	return tool.FormatDurationShortest
+}
+
 // subagentFailureForModel is the account a dispatching agent receives when a
 // subagent it awaited started and then failed: which task, how long it ran,
 // why it stopped, and how to pick it up. With only the provider's raw error
@@ -4742,7 +4754,7 @@ func subagentFailureForModel(f *subagentFailure) string {
 	line("task_id", f.record.TaskID)
 	line("subagent_type", f.record.AgentType)
 	line("title", f.record.Title)
-	line("ran_for", tool.FormatDuration(f.elapsed))
+	line("ran_for", formatRanFor(f.elapsed))
 	line("error", f.reason())
 	line("resets_at", f.resetsAt())
 	b.WriteString("\n" + subagentWorkKept)

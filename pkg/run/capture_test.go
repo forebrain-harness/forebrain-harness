@@ -31,8 +31,13 @@ func newCaptureRunnerForTest(t *testing.T, cfg *appcfg.Root) (*Runner, *tool.Sta
 	// refuses to write into some /var/folders/... subdirectories a test binary
 	// has just created ("cannot write file to intended destination", exit 0),
 	// which turns a working capture into a false failure. A production state
-	// root lives in the Forebrain home, not in a temp directory.
-	home, err := os.MkdirTemp("/tmp", "fb-capture-test-")
+	// root lives in the Forebrain home, not in a temp directory. Windows has
+	// no /tmp; the process temp directory has the same role there.
+	tempBase := "/tmp"
+	if runtime.GOOS == "windows" {
+		tempBase = ""
+	}
+	home, err := os.MkdirTemp(tempBase, "fb-capture-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +176,11 @@ func TestCaptureScreenReturnsAPngAndItsPixels(t *testing.T) {
 	authorizeWithoutAsking(st)
 	parts, err := captureResult(t, tl, tool.WithProjectRoot(context.Background(), r.workspaceRoot()), CaptureInput{Mode: "screen"})
 	if err != nil {
+		// The PowerShell capture path exists on Windows, but it needs an
+		// interactive desktop; a service/CI session has no display to capture.
+		if runtime.GOOS == "windows" && strings.Contains(err.Error(), "refused by this machine's display server") {
+			t.Skipf("this session has no interactive desktop for a screen capture: %v", err)
+		}
 		t.Fatalf("screen capture: %v", err)
 	}
 	note, part := captureShares(t, parts, filepath.Join(r.captureDir(), ""))

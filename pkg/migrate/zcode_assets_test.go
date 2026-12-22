@@ -12,6 +12,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 // options returns the importer's options pointed at this fixture home.
@@ -66,7 +67,7 @@ func stubZCodeRoot(t *testing.T, f *fixtureZCodeHome) {
 // never-prompted conversations left out.
 func TestZCodeUnitsParentsFirstDeletedExcludedAndScoped(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +133,7 @@ func TestZCodeUnitsParentsFirstDeletedExcludedAndScoped(t *testing.T) {
 func TestImportZCodeMemoriesWritesProjectNotesAndSkipsTheIndex(t *testing.T) {
 	ctx := context.Background()
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +191,7 @@ func TestImportZCodeMemoriesWritesProjectNotesAndSkipsTheIndex(t *testing.T) {
 // bundled plugin's nor the plugin that was never enabled.
 func TestImportZCodeSkillsCopiesUserRootsAndExternalPluginsOnly(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +260,7 @@ func containsString(list []string, value string) bool {
 // project alone.
 func TestImportZCodePlansAttributeToTheirSessionOrProject(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +300,7 @@ func TestImportZCodePlansAttributeToTheirSessionOrProject(t *testing.T) {
 // (with the plugin's install root resolved), and each project's own file.
 func TestImportZCodeMCPWritesUserPluginAndProjectEntries(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -342,7 +343,8 @@ func TestImportZCodeMCPWritesUserPluginAndProjectEntries(t *testing.T) {
 	if strings.Contains(stored, "${CLAUDE_PLUGIN_ROOT}") {
 		t.Fatalf("the plugin root was not resolved:\n%s", stored)
 	}
-	if !strings.Contains(stored, filepath.Join("ext-mk", "p1", "1.0.0")) {
+	pluginRoot := filepath.Join("ext-mk", "p1", "1.0.0")
+	if !strings.Contains(stored, pluginRoot) && !strings.Contains(stored, strings.ReplaceAll(pluginRoot, `\`, `\\`)) {
 		t.Fatalf("the plugin root was not written:\n%s", stored)
 	}
 
@@ -375,7 +377,7 @@ func TestImportZCodeMCPWritesUserPluginAndProjectEntries(t *testing.T) {
 // written.
 func TestImportZCodeMCPSkipsPluginServersWithForeignPlaceholders(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -412,7 +414,7 @@ func TestImportZCodeMCPSkipsPluginServersWithForeignPlaceholders(t *testing.T) {
 // a second run adds nothing.
 func TestImportZCodeHistoryMergesLines(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +450,7 @@ func TestImportZCodeHistoryMergesLines(t *testing.T) {
 func TestRunSourceDispatchesZCode(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
 	stubZCodeRoot(t, fixture)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	for _, name := range []string{"zcode", " ZCode "} {
 		opts := fixture.options(t, true)
 		report, err := RunSource(context.Background(), name, opts, nil)
@@ -476,7 +478,7 @@ func TestRunZCodeImportsEverythingAndIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	fixture := buildFixtureZCodeHome(t)
 	stubZCodeRoot(t, fixture)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 
 	dryOpts := fixture.options(t, true)
 	dryReport, err := RunZCode(ctx, dryOpts, nil)
@@ -673,7 +675,7 @@ func TestRunZCodeReportMentionsOnlyImported(t *testing.T) {
 	ctx := context.Background()
 	fixture := buildFixtureZCodeHome(t)
 	stubZCodeRoot(t, fixture)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	// Bare words that cannot be part of a path, plus the rendered shape of a
 	// skill line: a two-character needle would also match a temporary
 	// directory name (514's correction).
@@ -723,7 +725,7 @@ func TestRunZCodeProjectFilesNoteOmitsPermissionRules(t *testing.T) {
 	ctx := context.Background()
 	fixture := buildFixtureZCodeHome(t)
 	stubZCodeRoot(t, fixture)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	opts := fixture.options(t, false)
 	opts.Consolidate = func(context.Context, string) error { return nil }
 	plan, _, err := PlanZCode(ctx, opts, nil)

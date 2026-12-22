@@ -15,6 +15,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -76,7 +77,9 @@ func TestSkillCatalogIsInjectedAheadOfTheConversation(t *testing.T) {
 			t.Fatalf("catalog missing %q:\n%s", want, got)
 		}
 	}
-	if !strings.Contains(got, filepath.Join(root, "review-flow", "SKILL.md")) {
+	// The catalog names the skill by the path the filesystem reports, which
+	// is not always the text the temp directory was handed over as.
+	if !strings.Contains(got, filepath.Join(testkit.RealPath(t, root), "review-flow", "SKILL.md")) {
 		t.Fatalf("catalog does not tell the model which file to read:\n%s", got)
 	}
 }
@@ -395,7 +398,7 @@ func TestSkillToolLoadsADiscoveredSkillByName(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	out, _ := exec.Result.(string)
-	for _, want := range []string{"<skill>", "<name>golang-testing</name>", filepath.Join(root, "golang-testing", "SKILL.md"), "body"} {
+	for _, want := range []string{"<skill>", "<name>golang-testing</name>", filepath.Join(testkit.RealPath(t, root), "golang-testing", "SKILL.md"), "body"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("loaded skill is missing %q:\n%s", want, out)
 		}
@@ -956,7 +959,7 @@ func TestRunnerSkillRootsAgreeBetweenCatalogAndDiscovery(t *testing.T) {
 	if !strings.Contains(catalog, "proj-only") || !strings.Contains(catalog, "ws-only") {
 		t.Fatalf("frozen catalog does not describe the discovered skills:\n%s", catalog)
 	}
-	if !strings.Contains(catalog, filepath.Join(project, ".forebrain", "skills", "proj-only", "SKILL.md")) {
+	if !strings.Contains(catalog, filepath.Join(testkit.RealPath(t, project), ".forebrain", "skills", "proj-only", "SKILL.md")) {
 		t.Fatalf("frozen catalog does not point at the project skill's own file:\n%s", catalog)
 	}
 }
@@ -1028,7 +1031,7 @@ func TestSkillToolLoadsTheSessionPinnedVersion(t *testing.T) {
 	if !strings.Contains(out, "body") || strings.Contains(out, "v2 body") {
 		t.Fatalf("session read the wrong version:\n%s", out)
 	}
-	pinnedPath := filepath.Join(root, ".versions", "gateway-ops", "v1", "SKILL.md")
+	pinnedPath := filepath.Join(testkit.RealPath(t, root), ".versions", "gateway-ops", "v1", "SKILL.md")
 	if !strings.Contains(out, pinnedPath) {
 		t.Fatalf("loaded context does not name the version directory:\n%s", out)
 	}
@@ -1171,7 +1174,7 @@ func TestLoadActivationKeepsTheUserPathForAUserOnlySkill(t *testing.T) {
 	if activation.ModelInvocation {
 		t.Fatal("model-invocation: false must reach the activation")
 	}
-	if !strings.Contains(activation.Content, filepath.Join(root, "repo-writer", "SKILL.md")) {
+	if !strings.Contains(activation.Content, filepath.Join(testkit.RealPath(t, root), "repo-writer", "SKILL.md")) {
 		t.Fatalf("the explicit invocation lost its context:\n%s", activation.Content)
 	}
 }
@@ -1632,7 +1635,7 @@ func TestSkillPublishRefusesASkillInAReadOnlyLocation(t *testing.T) {
 	home := t.TempDir()
 	workspace := filepath.Join(home, "workspace")
 	// The cross-tool user roots come from the OS home, not from the service's.
-	t.Setenv("HOME", home)
+	testutil.SetUserHome(t, home)
 	readOnly := filepath.Join(home, ".claude", "skills", "borrowed")
 	if err := os.MkdirAll(readOnly, 0o755); err != nil {
 		t.Fatal(err)

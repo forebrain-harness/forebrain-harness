@@ -2099,10 +2099,10 @@ func TestApplyPatchReportsDiagnosticsOnce(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	st := NewState(root)
-	mustWriteFile(t, root+"/a.txt", "a-one\n")
-	mustWriteFile(t, root+"/b.txt", "b-one\n")
-	mustWriteFile(t, root+"/gone.txt", "delete me\n")
-	mustWriteFile(t, root+"/old.txt", "old\n")
+	mustWriteFile(t, filepath.Join(root, "a.txt"), "a-one\n")
+	mustWriteFile(t, filepath.Join(root, "b.txt"), "b-one\n")
+	mustWriteFile(t, filepath.Join(root, "gone.txt"), "delete me\n")
+	mustWriteFile(t, filepath.Join(root, "old.txt"), "old\n")
 	stub := &editDiagStub{delta: DiagnosticsDelta{
 		Text:    "<diagnostics>\n2 new problems after this edit (gopls)\n</diagnostics>",
 		Summary: event.LSPDiagnosticsSummary{New: 2, Files: 2},
@@ -2151,19 +2151,19 @@ PATCH`
 	if len(byPath) != 5 {
 		t.Fatalf("changes=%d want 5 (a, b, delete, move source, move target): %+v", len(byPath), stub.calls[0].changes)
 	}
-	if c := byPath[root+"/a.txt"]; string(c.Before) != "a-one\n" || string(c.After) != "a-two\n" {
+	if c := byPath[filepath.Join(root, "a.txt")]; string(c.Before) != "a-one\n" || string(c.After) != "a-two\n" {
 		t.Fatalf("a.txt change: %+v", c)
 	}
-	if c := byPath[root+"/b.txt"]; string(c.Before) != "b-one\n" || string(c.After) != "b-two\n" {
+	if c := byPath[filepath.Join(root, "b.txt")]; string(c.Before) != "b-one\n" || string(c.After) != "b-two\n" {
 		t.Fatalf("b.txt change: %+v", c)
 	}
-	if c := byPath[root+"/gone.txt"]; string(c.Before) != "delete me\n" || c.After != nil {
+	if c := byPath[filepath.Join(root, "gone.txt")]; string(c.Before) != "delete me\n" || c.After != nil {
 		t.Fatalf("deleted change: %+v", c)
 	}
-	if c := byPath[root+"/old.txt"]; string(c.Before) != "old\n" || c.After != nil {
+	if c := byPath[filepath.Join(root, "old.txt")]; string(c.Before) != "old\n" || c.After != nil {
 		t.Fatalf("move source change: %+v", c)
 	}
-	if c := byPath[root+"/nested/new.txt"]; c.Before != nil || string(c.After) != "new\n" {
+	if c := byPath[filepath.Join(root, "nested", "new.txt")]; c.Before != nil || string(c.After) != "new\n" {
 		t.Fatalf("move target change: %+v", c)
 	}
 	if stub.calls[0].sid != "sess-patch-diag" {

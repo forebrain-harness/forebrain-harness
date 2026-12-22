@@ -17,6 +17,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestShellBuiltinRequiresApprovalForExpansionAndShellBypassPatterns(t *testing.T) {
@@ -439,7 +440,7 @@ func TestShellToolPlanModeUngatedRunsCommand(t *testing.T) {
 	}
 	target := filepath.Join(projectDir, "written-in-plan-mode.txt")
 	ctx := WithProjectRoot(planModeShellCtx(), projectDir)
-	for _, cmd := range []string{"echo probe > " + target, "python3 -c 'print(1)'"} {
+	for _, cmd := range []string{"echo probe > " + testkit.ShellQuote(target), "python3 -c 'print(1)'"} {
 		if _, handleErr := shellTool.Handle(ctx, `{"command":`+mustJSON(t, cmd)+`}`); handleErr != nil {
 			t.Fatalf("plan-mode shell %q = %v, want it to run ungated", cmd, handleErr)
 		}
@@ -571,7 +572,7 @@ func TestSandboxDeniedCommandRunsAfterPolicyAuthorizesTheRetry(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(outside) })
 	target := filepath.Join(outside, "probe.txt")
-	command := "printf ok > " + target
+	command := "printf ok > " + testkit.ShellQuote(target)
 
 	st := NewState(t.TempDir())
 	rt := &AgentToolRuntime{Cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}}
@@ -709,6 +710,7 @@ func TestShellRewriteIsDeterministicAcrossReplay(t *testing.T) {
 // actually run. The call here escalates from a sandbox, which is a real
 // request; from a session with no sandbox it would add nothing and not ask.
 func TestShellRewriteIsAlwaysOn(t *testing.T) {
+	skipWithoutSandbox(t)
 	ws := t.TempDir()
 	st := NewState(ws)
 

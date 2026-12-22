@@ -13,6 +13,14 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 )
 
+// testPath spells an absolute test path natively: POSIX tests write "/w/a.go",
+// while the store keeps the host's native spelling, which on Windows is
+// "\w.go".
+func testPath(parts ...string) string {
+	all := append([]string{string(filepath.Separator)}, parts...)
+	return filepath.Clean(filepath.Join(all...))
+}
+
 func int32Ptr(v int32) *int32 { return &v }
 
 // prob builds one Problem for the golden tests.
@@ -23,7 +31,7 @@ func prob(path string, sev, line, col int, source, code, message string) Problem
 // reportOpts is the ReportOptions every formatting test starts from.
 func reportOpts() ReportOptions {
 	return ReportOptions{
-		ProjectRoot: "/proj",
+		ProjectRoot: testPath("proj"),
 		MinSeverity: SeverityThreshold("warning"),
 		MaxPerFile:  20,
 		MaxFiles:    10,
@@ -33,7 +41,7 @@ func reportOpts() ReportOptions {
 
 func TestStorePublishGetAndWait(t *testing.T) {
 	s := NewDiagStore()
-	if _, _, _, ok := s.Get("gopls", "/w/a.go"); ok {
+	if _, _, _, ok := s.Get("gopls", testPath("w", "a.go")); ok {
 		t.Fatal("Get before any publish succeeded")
 	}
 
@@ -41,13 +49,13 @@ func TestStorePublishGetAndWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan bool, 1)
-	go func() { done <- s.WaitFor(ctx, "gopls", "/w/a.go", 1, 0) }()
+	go func() { done <- s.WaitFor(ctx, "gopls", testPath("w", "a.go"), 1, 0) }()
 	select {
 	case ok := <-done:
 		t.Fatalf("WaitFor returned %v before the publish", ok)
 	case <-time.After(60 * time.Millisecond):
 	}
-	s.Publish("gopls", "/w/a.go", int32Ptr(1), []Diagnostic{{
+	s.Publish("gopls", testPath("w", "a.go"), int32Ptr(1), []Diagnostic{{
 		Range:    Range{Start: Position{Line: 2, Character: 4}, End: Position{Line: 2, Character: 8}},
 		Severity: 0, // unspecified: stored as error
 		Source:   "fake",
@@ -63,12 +71,12 @@ func TestStorePublishGetAndWait(t *testing.T) {
 		t.Fatal("WaitFor did not return after the publish")
 	}
 
-	problems, version, seq, ok := s.Get("gopls", "/w/a.go")
+	problems, version, seq, ok := s.Get("gopls", testPath("w", "a.go"))
 	if !ok || len(problems) != 1 {
 		t.Fatalf("Get = %v, %v", problems, ok)
 	}
 	p := problems[0]
-	if p.ServerID != "gopls" || p.Path != "/w/a.go" || p.Severity != 1 ||
+	if p.ServerID != "gopls" || p.Path != testPath("w", "a.go") || p.Severity != 1 ||
 		p.Line != 2 || p.Character != 4 || p.Source != "fake" ||
 		p.Code != "42" || p.Message != "boom" {
 		t.Errorf("problem = %+v", p)
@@ -83,7 +91,7 @@ func TestStorePublishGetAndWait(t *testing.T) {
 	// A minVersion no publish satisfies: wait out the context, return false.
 	strict, scancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 	defer scancel()
-	if s.WaitFor(strict, "gopls", "/w/a.go", 5, s.Seq()) {
+	if s.WaitFor(strict, "gopls", testPath("w", "a.go"), 5, s.Seq()) {
 		t.Fatal("WaitFor with an unsatisfiable minVersion returned true")
 	}
 
@@ -91,9 +99,9 @@ func TestStorePublishGetAndWait(t *testing.T) {
 	woken := make(chan bool, 1)
 	wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer wcancel()
-	go func() { woken <- s.WaitFor(wctx, "gopls", "/w/a.go", 5, s.Seq()) }()
+	go func() { woken <- s.WaitFor(wctx, "gopls", testPath("w", "a.go"), 5, s.Seq()) }()
 	time.Sleep(30 * time.Millisecond)
-	s.Publish("gopls", "/w/a.go", int32Ptr(7), nil)
+	s.Publish("gopls", testPath("w", "a.go"), int32Ptr(7), nil)
 	select {
 	case ok := <-woken:
 		if !ok {
@@ -105,9 +113,9 @@ func TestStorePublishGetAndWait(t *testing.T) {
 
 	// PublishedSince: only this server's files published after the marker.
 	marker := s.Seq()
-	s.Publish("gopls", "/w/c.go", nil, nil)
-	s.Publish("other", "/w/d.go", nil, nil)
-	if got := s.PublishedSince("gopls", marker); len(got) != 1 || got[0] != "/w/c.go" {
+	s.Publish("gopls", testPath("w", "c.go"), nil, nil)
+	s.Publish("other", testPath("w", "d.go"), nil, nil)
+	if got := s.PublishedSince("gopls", marker); len(got) != 1 || got[0] != testPath("w", "c.go") {
 		t.Errorf("PublishedSince = %v, want [/w/c.go]", got)
 	}
 
@@ -119,13 +127,14 @@ func TestStorePublishGetAndWait(t *testing.T) {
 		seen = append(seen, serverID+" "+path)
 		mu.Unlock()
 	})
-	s.Publish("gopls", "/w/e.go", nil, []Diagnostic{{Message: "x", Severity: 1}})
+	s.Publish("gopls", testPath("w", "e.go"), nil, []Diagnostic{{Message: "x", Severity: 1}})
 	stop()
-	s.Publish("gopls", "/w/f.go", nil, []Diagnostic{{Message: "w", Severity: 2}})
+	s.Publish("gopls", testPath("w", "f.go"), nil, []Diagnostic{{Message: "w", Severity: 2}})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) != 1 || seen[0] != "gopls /w/e.go" {
-		t.Errorf("subscriber saw %v, want one call for /w/e.go", seen)
+	wantSeen := "gopls " + testPath("w", "e.go")
+	if len(seen) != 1 || seen[0] != wantSeen {
+		t.Errorf("subscriber saw %v, want one call for %s", seen, wantSeen)
 	}
 
 	// Counts: one error (e.go) and one warning (f.go); a.go was emptied by
@@ -136,25 +145,25 @@ func TestStorePublishGetAndWait(t *testing.T) {
 	}
 
 	// Forget drops a file.
-	s.Forget("gopls", "/w/a.go")
-	if _, _, _, ok := s.Get("gopls", "/w/a.go"); ok {
+	s.Forget("gopls", testPath("w", "a.go"))
+	if _, _, _, ok := s.Get("gopls", testPath("w", "a.go")); ok {
 		t.Error("Get after Forget succeeded")
 	}
 }
 
 func TestSnapshotIsACopy(t *testing.T) {
 	s := NewDiagStore()
-	s.Publish("gopls", "/w/a.go", nil, []Diagnostic{{Message: "one", Severity: 1}})
+	s.Publish("gopls", testPath("w", "a.go"), nil, []Diagnostic{{Message: "one", Severity: 1}})
 	snapshot := s.Snapshot("gopls")
-	s.Publish("gopls", "/w/a.go", nil, []Diagnostic{
+	s.Publish("gopls", testPath("w", "a.go"), nil, []Diagnostic{
 		{Message: "one", Severity: 1},
 		{Message: "two", Severity: 1},
 	})
-	if got := snapshot["/w/a.go"]; len(got) != 1 || got[0].Message != "one" {
+	if got := snapshot[testPath("w", "a.go")]; len(got) != 1 || got[0].Message != "one" {
 		t.Errorf("snapshot changed after a later publish: %+v", got)
 	}
-	snapshot["/w/a.go"][0].Message = "mutated"
-	problems, _, _, _ := s.Get("gopls", "/w/a.go")
+	snapshot[testPath("w", "a.go")][0].Message = "mutated"
+	problems, _, _, _ := s.Get("gopls", testPath("w", "a.go"))
 	if len(problems) != 2 || problems[0].Message != "one" {
 		t.Errorf("mutating the snapshot reached the store: %+v", problems)
 	}
@@ -166,9 +175,9 @@ func TestWaitQuiet(t *testing.T) {
 		start := time.Now()
 		go func() {
 			time.Sleep(50 * time.Millisecond)
-			s.Publish("gopls", "/w/a.go", nil, nil)
+			s.Publish("gopls", testPath("w", "a.go"), nil, nil)
 			time.Sleep(50 * time.Millisecond)
-			s.Publish("gopls", "/w/a.go", nil, nil)
+			s.Publish("gopls", testPath("w", "a.go"), nil, nil)
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -182,9 +191,9 @@ func TestWaitQuiet(t *testing.T) {
 		start := time.Now()
 		go func() {
 			time.Sleep(50 * time.Millisecond)
-			s.Publish("gopls", "/w/a.go", nil, nil)
+			s.Publish("gopls", testPath("w", "a.go"), nil, nil)
 			time.Sleep(50 * time.Millisecond)
-			s.Publish("gopls", "/w/a.go", nil, nil)
+			s.Publish("gopls", testPath("w", "a.go"), nil, nil)
 		}()
 		s.WaitQuiet(context.Background(), "gopls", 80*time.Millisecond, start.Add(150*time.Millisecond))
 		elapsed := time.Since(start)
@@ -244,14 +253,14 @@ func TestPullDiagnosticsWithFake(t *testing.T) {
 			"capabilities": map[string]any{"definitionProvider": true},
 		}, nil)
 		store := NewDiagStore()
-		supported, err := PullDiagnostics(context.Background(), inst, store, "fake", "/w/x.go")
+		supported, err := PullDiagnostics(context.Background(), inst, store, "fake", testPath("w", "x.go"))
 		if err != nil {
 			t.Fatalf("PullDiagnostics: %v", err)
 		}
 		if supported {
 			t.Error("PullDiagnostics reported a capability the server does not have")
 		}
-		if _, _, _, ok := store.Get("fake", "/w/x.go"); ok {
+		if _, _, _, ok := store.Get("fake", testPath("w", "x.go")); ok {
 			t.Error("the store was touched without a capability")
 		}
 		if findRecv(readRecord(t, record), "textDocument/diagnostic") != nil {
@@ -400,7 +409,7 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 	t.Run("one problem", func(t *testing.T) {
 		text, summary := FormatEditDiagnostics(
-			[]Problem{prob("/proj/main.go", 1, 2, 9, "compile", "E2", "boom")},
+			[]Problem{prob(testPath("proj", "main.go"), 1, 2, 9, "compile", "E2", "boom")},
 			nil, servers, false, reportOpts())
 		want := "<diagnostics>\n" +
 			"1 new problem after this edit (gopls)\n" +
@@ -423,14 +432,14 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 	t.Run("edited file first, filters applied", func(t *testing.T) {
 		opts := reportOpts()
-		opts.FirstPaths = []string{"/proj/z/edit.go"}
+		opts.FirstPaths = []string{testPath("proj", "z", "edit.go")}
 		opts.MinSeverity = SeverityThreshold("information")
 		text, summary := FormatEditDiagnostics([]Problem{
-			prob("/proj/z/edit.go", 2, 4, 1, "", "", "second"),
-			prob("/proj/z/edit.go", 1, 0, 0, "", "TS1", "first"),
-			prob("/proj/a/x.go", 3, 2, 6, "", "", "third"),
-			prob("/proj/a/x.go", 4, 0, 0, "gopls", "", "dropped hint"),
-			prob("/elsewhere/y.go", 1, 0, 0, "gopls", "", "outside"),
+			prob(testPath("proj", "z", "edit.go"), 2, 4, 1, "", "", "second"),
+			prob(testPath("proj", "z", "edit.go"), 1, 0, 0, "", "TS1", "first"),
+			prob(testPath("proj", "a", "x.go"), 3, 2, 6, "", "", "third"),
+			prob(testPath("proj", "a", "x.go"), 4, 0, 0, "gopls", "", "dropped hint"),
+			prob(testPath("elsewhere", "y.go"), 1, 0, 0, "gopls", "", "outside"),
 		}, nil, []string{"gopls", "tsserver"}, false, opts)
 		want := "<diagnostics>\n" +
 			"3 new problems after this edit (gopls, tsserver)\n" +
@@ -453,10 +462,10 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 	t.Run("brackets and multiline messages", func(t *testing.T) {
 		text, _ := FormatEditDiagnostics([]Problem{
-			prob("/proj/m.go", 1, 0, 0, "src", "42", "m1"),
-			prob("/proj/m.go", 1, 1, 0, "src", "", "m2"),
-			prob("/proj/m.go", 1, 2, 0, "", "E9", "m3"),
-			prob("/proj/m.go", 1, 3, 0, "", "", "line1\r\nline2\nline3"),
+			prob(testPath("proj", "m.go"), 1, 0, 0, "src", "42", "m1"),
+			prob(testPath("proj", "m.go"), 1, 1, 0, "src", "", "m2"),
+			prob(testPath("proj", "m.go"), 1, 2, 0, "", "E9", "m3"),
+			prob(testPath("proj", "m.go"), 1, 3, 0, "", "", "line1\r\nline2\nline3"),
 		}, nil, servers, false, reportOpts())
 		want := "<diagnostics>\n" +
 			"4 new problems after this edit (gopls)\n" +
@@ -475,9 +484,9 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 		opts := reportOpts()
 		opts.MaxPerFile = 2
 		text, summary := FormatEditDiagnostics([]Problem{
-			prob("/proj/f.go", 1, 0, 0, "", "", "a"),
-			prob("/proj/f.go", 1, 1, 0, "", "", "b"),
-			prob("/proj/f.go", 1, 2, 0, "", "", "c"),
+			prob(testPath("proj", "f.go"), 1, 0, 0, "", "", "a"),
+			prob(testPath("proj", "f.go"), 1, 1, 0, "", "", "b"),
+			prob(testPath("proj", "f.go"), 1, 2, 0, "", "", "c"),
 		}, nil, servers, false, opts)
 		want := "<diagnostics>\n" +
 			"3 new problems after this edit (gopls)\n" +
@@ -498,9 +507,9 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 		opts := reportOpts()
 		opts.MaxFiles = 2
 		text, summary := FormatEditDiagnostics([]Problem{
-			prob("/proj/a.go", 1, 0, 0, "", "", "a"),
-			prob("/proj/b.go", 1, 0, 0, "", "", "b"),
-			prob("/proj/c.go", 1, 0, 0, "", "", "c"),
+			prob(testPath("proj", "a.go"), 1, 0, 0, "", "", "a"),
+			prob(testPath("proj", "b.go"), 1, 0, 0, "", "", "b"),
+			prob(testPath("proj", "c.go"), 1, 0, 0, "", "", "c"),
 		}, nil, servers, false, opts)
 		want := "<diagnostics>\n" +
 			"3 new problems after this edit (gopls)\n" +
@@ -520,8 +529,8 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 	t.Run("baseline unavailable", func(t *testing.T) {
 		text, summary := FormatEditDiagnostics([]Problem{
-			prob("/proj/main.go", 1, 2, 9, "compile", "E2", "boom"),
-			prob("/proj/main.go", 1, 8, 0, "", "", "bam"),
+			prob(testPath("proj", "main.go"), 1, 2, 9, "compile", "E2", "boom"),
+			prob(testPath("proj", "main.go"), 1, 8, 0, "", "", "bam"),
 		}, nil, servers, true, reportOpts())
 		want := "<diagnostics>\n" +
 			"2 problems reported after this edit (gopls); earlier problems could not be told apart\n" +
@@ -539,7 +548,7 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 	t.Run("only pending", func(t *testing.T) {
 		text, summary := FormatEditDiagnostics(nil,
-			[]string{"/proj/p1.go", "/proj/p2.go"}, servers, false, reportOpts())
+			[]string{testPath("proj", "p1.go"), testPath("proj", "p2.go")}, servers, false, reportOpts())
 		want := "<diagnostics>\n" +
 			"diagnostics for p1.go are still being computed and will follow\n" +
 			"diagnostics for p2.go are still being computed and will follow\n" +
@@ -555,8 +564,8 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 	t.Run("problems and pending", func(t *testing.T) {
 		text, _ := FormatEditDiagnostics(
-			[]Problem{prob("/proj/main.go", 1, 2, 9, "compile", "E2", "boom")},
-			[]string{"/proj/pending.go"}, servers, false, reportOpts())
+			[]Problem{prob(testPath("proj", "main.go"), 1, 2, 9, "compile", "E2", "boom")},
+			[]string{testPath("proj", "pending.go")}, servers, false, reportOpts())
 		want := "<diagnostics>\n" +
 			"1 new problem after this edit (gopls)\n" +
 			"main.go\n" +
@@ -578,8 +587,8 @@ func TestFormatEditDiagnosticsGolden(t *testing.T) {
 
 func TestFormatLateDiagnosticsGolden(t *testing.T) {
 	text := FormatLateDiagnostics([]LateChange{
-		{Path: "/proj/other/util.go", Cleared: true},
-		{Path: "/proj/main.go", New: []Problem{prob("/proj/main.go", 1, 2, 9, "compile", "E2", "boom")}},
+		{Path: testPath("proj", "other", "util.go"), Cleared: true},
+		{Path: testPath("proj", "main.go"), New: []Problem{prob(testPath("proj", "main.go"), 1, 2, 9, "compile", "E2", "boom")}},
 	}, reportOpts())
 	want := "Language server diagnostics changed for files you edited earlier in this session:\n" +
 		"main.go\n" +
@@ -594,8 +603,8 @@ func TestFormatLateDiagnosticsGolden(t *testing.T) {
 	}
 	// Everything filtered out is also nothing to say.
 	if got := FormatLateDiagnostics([]LateChange{{
-		Path: "/proj/x.go",
-		New:  []Problem{prob("/proj/x.go", 4, 0, 0, "", "", "hint")},
+		Path: testPath("proj", "x.go"),
+		New:  []Problem{prob(testPath("proj", "x.go"), 4, 0, 0, "", "", "hint")},
 	}}, reportOpts()); got != "" {
 		t.Errorf("filtered-out changes gave %q, want empty", got)
 	}
@@ -604,7 +613,7 @@ func TestFormatLateDiagnosticsGolden(t *testing.T) {
 func TestLayoutPositionsComputedOncePerProblem(t *testing.T) {
 	problems := make([]Problem, 0, 16)
 	for i := 0; i < 16; i++ {
-		problems = append(problems, prob("/proj/main.go", 1, 15-i, i, "", "", fmt.Sprintf("problem %d", i)))
+		problems = append(problems, prob(testPath("proj", "main.go"), 1, 15-i, i, "", "", fmt.Sprintf("problem %d", i)))
 	}
 	calls := 0
 	opts := reportOpts()

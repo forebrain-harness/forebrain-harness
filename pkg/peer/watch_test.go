@@ -32,14 +32,16 @@ func (c *watchCounter) count() int { return int(c.n.Load()) }
 // seen instead.
 func (c *watchCounter) waitForCount(t *testing.T, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	// Directory notifications are delivered after the quiesce window and can
+	// queue behind other work on a loaded machine; a second is not a bound.
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if c.count() >= want {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("onChange calls = %d after a second, want %d", c.count(), want)
+	t.Fatalf("onChange calls = %d after five seconds, want %d", c.count(), want)
 }
 
 // startWatch starts a watch on dir, skipping the case on a platform whose

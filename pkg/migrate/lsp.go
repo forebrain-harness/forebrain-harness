@@ -348,6 +348,22 @@ func lspServerID(name, pluginName string) string {
 	return id
 }
 
+// expandPluginRootPath resolves ${CLAUDE_PLUGIN_ROOT} to the plugin's version
+// directory. A value that begins with the placeholder is a filesystem path, so
+// it is cleaned to the host's separator convention; embedded placeholders in
+// larger strings are substituted without touching the rest of the value.
+func expandPluginRootPath(value, root string) string {
+	const placeholder = "${CLAUDE_PLUGIN_ROOT}"
+	if !strings.Contains(value, placeholder) {
+		return value
+	}
+	expanded := strings.ReplaceAll(value, placeholder, root)
+	if strings.HasPrefix(value, placeholder) {
+		return filepath.Clean(expanded)
+	}
+	return expanded
+}
+
 // convertLSPServer maps one plugin server declaration onto forebrain's
 // lsp.servers shape (§5.5): ${CLAUDE_PLUGIN_ROOT} resolves to the plugin's
 // version directory, millisecond timeouts become ceil-seconds, everything
@@ -368,19 +384,19 @@ func convertLSPServer(plugin claudeLSPPlugin, server claudeLSPServer) (appcfg.LS
 	}
 	entry := appcfg.LSPServerConfig{
 		Enabled:         appcfg.BoolPtr(true),
-		Command:         strings.ReplaceAll(server.Command, "${CLAUDE_PLUGIN_ROOT}", plugin.Root),
-		WorkspaceFolder: strings.ReplaceAll(server.WorkspaceFolder, "${CLAUDE_PLUGIN_ROOT}", plugin.Root),
+		Command:         expandPluginRootPath(server.Command, plugin.Root),
+		WorkspaceFolder: expandPluginRootPath(server.WorkspaceFolder, plugin.Root),
 	}
 	if len(server.Args) > 0 {
 		entry.Args = make([]string, len(server.Args))
 		for i, arg := range server.Args {
-			entry.Args[i] = strings.ReplaceAll(arg, "${CLAUDE_PLUGIN_ROOT}", plugin.Root)
+			entry.Args[i] = expandPluginRootPath(arg, plugin.Root)
 		}
 	}
 	if len(server.Env) > 0 {
 		entry.Env = make(map[string]string, len(server.Env))
 		for key, value := range server.Env {
-			entry.Env[key] = strings.ReplaceAll(value, "${CLAUDE_PLUGIN_ROOT}", plugin.Root)
+			entry.Env[key] = expandPluginRootPath(value, plugin.Root)
 		}
 	}
 	if len(server.ExtensionToLanguage) > 0 {

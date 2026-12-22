@@ -657,6 +657,17 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 		source = memory.SessionSourceWebchat
 	}
 	env := &Environment{Root: root, LaunchDir: launchDir, LaunchProject: launchProject, noLaunchProject: opts.NoLaunchProject, SQL: sqlDB, Sandbox: safety.NewManager(), Foreground: session.NewLocker(), Control: run.NewController(), sessionSource: source, telShutdown: shutdownTel, ChannelMigrationNotes: channelMigrationBannerNotes(channelMigrationNotes), configFingerprint: configFingerprint, runtimeConfigFromDB: opts.Config == nil}
+	// From here the environment owns the database handle and every child it
+	// starts. A failure below must release them: Windows keeps the SQLite file
+	// locked until the last handle closes, so a leaked handle turns the caller's
+	// cleanup into an error and, for the multi-host refusal, hides the real
+	// cause behind a busy file.
+	opened := false
+	defer func() {
+		if !opened {
+			env.Close()
+		}
+	}()
 	env.setStepCards(opts.StepCards)
 	env.SetRawConfig(loaded)
 	// The environment's own runner is the primary agent's: it serves no
@@ -904,8 +915,6 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	// Close deregisters it.
 	ownerStop, err := runSvc.HoldOwnerLease(ctx)
 	if err != nil {
-		_ = env.LSP.Close()
-		_ = env.Runner.Close()
 		return nil, fmt.Errorf("register run owner lease: %w", err)
 	}
 	env.ownerLeaseStop = ownerStop
@@ -916,10 +925,9 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	kind, internalAddr := replicaRegistration(opts.ReplicaKind, source, loaded)
 	if err := registerReplica(ctx, runSvc, kind, internalAddr, replicaHost()); err != nil {
 		ownerStop()
-		_ = env.LSP.Close()
-		_ = env.Runner.Close()
 		return nil, fmt.Errorf("register replica: %w", err)
 	}
+	opened = true
 	return env, nil
 }
 

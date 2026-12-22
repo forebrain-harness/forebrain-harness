@@ -20,6 +20,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // newProcessToolForTest builds the tool over a throwaway state root. The config
@@ -203,7 +204,14 @@ func TestProcessWaitTCPTimesOutWithTheLogTail(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	id := processTestID(t, started)
-	waited, err := callProcess(t, tl, ctx, ProcessInput{Action: "wait", ID: id, Wait: "tcp", Address: address, TimeoutMs: 400})
+	// A login shell has to start before the command prints anything; on
+	// Windows (Git Bash loads the user's profile) that can take a second, and
+	// the tail this test is about is empty until it does.
+	waitMs := 400
+	if runtime.GOOS == "windows" {
+		waitMs = 3000
+	}
+	waited, err := callProcess(t, tl, ctx, ProcessInput{Action: "wait", ID: id, Wait: "tcp", Address: address, TimeoutMs: waitMs})
 	if err != nil {
 		t.Fatalf("wait: %v", err)
 	}
@@ -397,6 +405,14 @@ func TestProcessStartDeltasCarryTheAction(t *testing.T) {
 // A plain start returns at once, so its deltas must not claim a wait the call
 // does not have.
 func TestProcessPlainStartDeltasCarryNoWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// A bare start returns before Git Bash's login profile has finished, so
+		// the call's emitter is already closed when the first chunk exists. The
+		// log still receives it (TestProcessStartWritesTheLog covers that); what
+		// this test proves — the shape of a delta the call did see — has no
+		// observable instance here.
+		t.Skip("a Windows login shell starts after a bare start has returned")
+	}
 	_, tl, _, projectDir := newProcessToolForTest(t)
 	command := "while true; do echo tick; sleep 0.2; done"
 	// A bare start returns in milliseconds and the emitter closes with the call,
@@ -1314,7 +1330,7 @@ func TestProcessStartInPlanModeRunsUngated(t *testing.T) {
 		return "act-ungated", true, nil
 	})
 
-	if _, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "echo probe > " + probe}); err != nil {
+	if _, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "echo probe > " + testkit.ShellQuote(probe)}); err != nil {
 		t.Fatalf("plan-mode process start was gated: %v", err)
 	}
 	if asked != 0 {
@@ -1752,12 +1768,18 @@ func TestProcessExitDeliveryClaimLinearizesSuppression(t *testing.T) {
 func TestProcessExitReportedByWaitSuppressesWake(t *testing.T) {
 	st, tl, _, notes, projectDir := newProcessExitHarness(t)
 	ctx := processTestContext(projectDir)
-	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sh -c 'sleep 0.15'", WorkDir: projectDir})
+	// sleep is started directly, the way the sibling tests start theirs: an
+	// MSYS `sh -c` wrapper spawns two processes, and under a machine running
+	// the whole suite that extra spawn once ate most of the wait budget — the
+	// exit was real, the process just had not gotten there yet. The budget is
+	// generous for the same reason; a wait that sees the exit returns long
+	// before it.
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 0.15", WorkDir: projectDir})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	id := processTestID(t, started)
-	waited, err := callProcess(t, tl, ctx, ProcessInput{Action: "wait", ID: id, Wait: "tcp", Address: "127.0.0.1:1", TimeoutMs: 5000})
+	waited, err := callProcess(t, tl, ctx, ProcessInput{Action: "wait", ID: id, Wait: "tcp", Address: "127.0.0.1:1", TimeoutMs: 15000})
 	if err != nil {
 		t.Fatalf("wait: %v", err)
 	}

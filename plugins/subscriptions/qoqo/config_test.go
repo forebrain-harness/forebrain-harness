@@ -49,6 +49,7 @@ func TestQoQoStateDirPerPlatform(t *testing.T) {
 func TestStateDirPrefersQoQoState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", "")
 	t.Setenv("XDG_DATA_HOME", "")
 

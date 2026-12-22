@@ -98,7 +98,7 @@ func resolveVersion(ctx context.Context, res *DetectResult, versionArgs, env []s
 func runVersionCommand(ctx context.Context, path string, args, env []string) (installed bool, version string) {
 	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, path, args...)
+	cmd := scriptCommand(runCtx, path, args)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -171,6 +171,44 @@ func UsableInstallRecipe(srv ServerConfig, env []string, goos string) *InstallRe
 	return nil
 }
 
+// installRecipeCommand builds the command for one recipe.
+func installRecipeCommand(ctx context.Context, recipe *InstallRecipe) *exec.Cmd {
+	return scriptCommand(ctx, recipe.Argv[0], recipe.Argv[1:])
+}
+
+// scriptCommand starts name with args. A Windows batch file — the usual shape
+// of a .bat shim, and what PATHEXT resolves a bare name to — is not a PE image
+// and cannot be started directly; cmd.exe has to run it. This is the one path
+// both the version probe and an install recipe take, so a shim behaves the
+// same to detection and to install.
+func scriptCommand(ctx context.Context, name string, args []string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		resolved := name
+		if path, err := exec.LookPath(name); err == nil {
+			resolved = path
+		}
+		switch strings.ToLower(filepath.Ext(resolved)) {
+		case ".bat", ".cmd":
+			parts := make([]string, 0, len(args)+1)
+			parts = append(parts, quoteWindowsCommandArg(resolved))
+			for _, arg := range args {
+				parts = append(parts, quoteWindowsCommandArg(arg))
+			}
+			return exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", strings.Join(parts, " "))
+		}
+		return exec.CommandContext(ctx, resolved, args...)
+	}
+	return exec.CommandContext(ctx, name, args...)
+}
+
+// quoteWindowsCommandArg quotes one argument for cmd.exe's command line.
+func quoteWindowsCommandArg(arg string) string {
+	if arg != "" && !strings.ContainsAny(arg, " \t\"&|<>^()") {
+		return arg
+	}
+	return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
+}
+
 // Install runs the first usable install recipe for srv as the user, on the
 // host, with the user's full environment (spec §6.5). progress receives each
 // output line (stdout and stderr merged). Only an explicit user action may
@@ -187,7 +225,7 @@ func Install(ctx context.Context, srv ServerConfig, goos, detectCachePath string
 
 	ctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, recipe.Argv[0], recipe.Argv[1:]...)
+	cmd := installRecipeCommand(ctx, recipe)
 	if dir, err := os.UserHomeDir(); err == nil {
 		cmd.Dir = dir
 	}

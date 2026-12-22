@@ -402,7 +402,9 @@ func peerSocketDir(t *testing.T) string {
 // waitForPeerRecord polls this process's record out of dir.
 func waitForPeerRecord(t *testing.T, dir string) *peer.Record {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	// The app-server builds its process environment before it registers; under
+	// a full parallel test run that can take far longer than the old 15s.
+	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, rec := range peer.ReadRecords(dir) {
 			if rec.PID == os.Getpid() {
@@ -411,7 +413,7 @@ func waitForPeerRecord(t *testing.T, dir string) *peer.Record {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("no peer record in %s after 15s", dir)
+	t.Fatalf("no peer record in %s after 90s", dir)
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2441,6 +2442,12 @@ func buildGatewayMCPFixture(t *testing.T) string {
 	mainPath := filepath.Join(dir, "main.go")
 	require.NoError(t, os.WriteFile(mainPath, []byte(gatewayMCPFixtureSource), 0o600))
 	exe := filepath.Join(dir, "mcp-fixture")
+	if runtime.GOOS == "windows" {
+		// go build writes the name exactly as given, but exec.LookPath only
+		// accepts an executable through its PATHEXT spelling, so a command
+		// without the suffix is "not found" however the file is marked.
+		exe += ".exe"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", exe, mainPath)

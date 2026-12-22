@@ -541,9 +541,12 @@ func TestConvertToRuntimeConfigAlwaysAllowsWorkspaceTempRoots(t *testing.T) {
 		SandboxMode: appcfg.SandboxModeWorkspaceWrite,
 	}}, Snapshot{}, cwd, cwd, tempDir, nil)
 	// The sandbox's temp roots are not a setting: a workspace-write command
-	// can always use them (plan 206).
+	// can always use them (plan 206). "/tmp" is a POSIX region; the process
+	// temp root above is the platform-independent half of the same pair.
 	assertContains(t, cfg.Filesystem.AllowWrite, tempDir)
-	assertContains(t, cfg.Filesystem.AllowWrite, "/tmp")
+	if filepath.Separator == '/' {
+		assertContains(t, cfg.Filesystem.AllowWrite, "/tmp")
+	}
 }
 
 // SandboxNetworkInWords has two sentences: the sandbox allows the internet or
@@ -1271,12 +1274,20 @@ func TestMarkTrustedLoadsLegacyStateAndWritesSortedAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(raw)
-	if strings.Count(text, filepath.Clean(first)) != 1 || strings.Count(text, filepath.Clean(second)) != 1 {
-		t.Fatalf("state=%s", text)
+	var saved struct {
+		TrustedDirectories []string `json:"trusted_directories"`
 	}
-	if strings.Index(text, filepath.Clean(first)) > strings.Index(text, filepath.Clean(second)) && filepath.Clean(first) < filepath.Clean(second) {
-		t.Fatalf("state not sorted: %s", text)
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("state is not JSON: %v\n%s", err, raw)
+	}
+	// The file is JSON, so a Windows path is spelled with doubled
+	// backslashes: compare the decoded values, never the raw text. The state
+	// keeps each root the way the filesystem spells it, which is not the way
+	// the temp directory handed it over on every machine.
+	want := []string{testkit.RealPath(t, first), testkit.RealPath(t, second)}
+	slices.Sort(want)
+	if !slices.Equal(saved.TrustedDirectories, want) {
+		t.Fatalf("trusted directories = %v, want the sorted pair %v\nstate=%s", saved.TrustedDirectories, want, raw)
 	}
 	trusted, err := IsTrusted(home, Project{Root: first})
 	if err != nil || !trusted {
@@ -1402,6 +1413,51 @@ func TestFileSystemPermissionSpecialPathsAndGlob(t *testing.T) {
 	}
 	if !pattern.Matches(secret, cwd) {
 		t.Fatalf("glob %q did not match %q", pattern.Pattern, secret)
+	}
+}
+
+// A glob rule can only be compared with a path once both spell the directory
+// they share the same way. The path arrives resolved — a tool resolves it
+// before it asks — so the rule is resolved too: anchored under a symlink to
+// that directory, or under the directory's 8.3 short name on Windows
+// (C:\Users\AB~1\…), it must still cover the files it names. A file that does
+// not exist yet is matched under the spelling of its nearest directory that
+// does, the way one already written is.
+func TestGlobRuleMatchesAcrossSpellingsOfItsDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	if err := os.MkdirAll(filepath.Join(dir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "nested", "value.env")
+	if err := os.WriteFile(existing, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rule := FileSystemPermissionPath{
+		Type:    FileSystemPermissionPathTypeGlobPattern,
+		Pattern: filepath.Join(dir, "**", "*.env"),
+	}
+	if !rule.Matches(testkit.RealPath(t, existing), root) {
+		t.Fatalf("the rule %q did not cover %q in its resolved spelling", rule.Pattern, existing)
+	}
+	if !rule.Matches(filepath.Join(dir, "nested", "new.env"), root) {
+		t.Fatalf("the rule %q did not cover a file not written yet", rule.Pattern)
+	}
+
+	link := filepath.Join(root, "link")
+	testkit.SymlinkOrSkip(t, dir, link)
+	aliased := FileSystemPermissionPath{
+		Type:    FileSystemPermissionPathTypeGlobPattern,
+		Pattern: filepath.Join(link, "**", "*.env"),
+	}
+	if !aliased.Matches(testkit.RealPath(t, existing), root) {
+		t.Fatalf("the rule anchored at the symlink %q did not cover %q", link, existing)
+	}
+	if !aliased.Matches(filepath.Join(link, "nested", "new.env"), root) {
+		t.Fatalf("the rule anchored at the symlink %q did not cover a file not written yet", link)
+	}
+	if rule.Matches(filepath.Join(root, "elsewhere", "value.env"), root) {
+		t.Fatalf("the rule %q covered a file outside its directory", rule.Pattern)
 	}
 }
 

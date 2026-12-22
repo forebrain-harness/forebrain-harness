@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -87,11 +88,16 @@ func newFakePoolIn(t *testing.T, project string, lsp appcfg.LSPSection, servers 
 		records[s.id] = record
 	}
 	lsp.Servers = entries
+	// The pool's cleanup has to run before the directories its instances write
+	// into are removed: TempDir cleanups run last-registered-first, and Windows
+	// cannot delete a log an open instance still holds.
+	home := t.TempDir()
+	agentWorkspace := t.TempDir()
 	p := NewPool(&appcfg.Root{LSP: lsp})
 	t.Cleanup(func() { _ = p.Close() })
 	m := p.NewManager(ManagerOptions{
-		Home:           t.TempDir(),
-		AgentWorkspace: t.TempDir(),
+		Home:           home,
+		AgentWorkspace: agentWorkspace,
 		ProjectRoot:    project,
 		Trusted:        true,
 	})
@@ -135,17 +141,57 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 }
 
-// waitForPoll runs cond until it holds or the deadline passes.
+// waitForPoll runs cond until it holds or the deadline passes. The deadline is
+// generous because the whole repository's suite runs these tests on a loaded
+// machine, where starting a server and waiting for its first publish can take
+// far longer than the behaviour under test needs.
 func waitForPoll(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitForPollDump(t, what, cond, nil)
+}
+
+// waitForPollDump is waitForPoll with a diagnostic the failure carries, so a
+// timeout on a loaded machine says what the state actually was.
+func waitForPollDump(t *testing.T, what string, cond func() bool, dump func() string) {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if dump != nil {
+		t.Fatalf("timed out waiting for %s\n%s", what, dump())
+	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// dumpServers renders what the manager believes about every server, plus the
+// tail of each instance log: a poll that timed out under a loaded machine
+// needs the state it waited on, and the instance's own account of why it is
+// not ready.
+func dumpServers(t *testing.T, m *Manager) string {
+	t.Helper()
+	var b strings.Builder
+	for _, s := range m.Snapshot().Servers {
+		fmt.Fprintf(&b, "server %s state=%s enabled=%v docs=%d errors=%d pids=%v log=%s\n",
+			s.ID, s.State, s.Enabled, s.OpenDocuments, s.Errors, s.PIDs, s.LogPath)
+		if s.LogPath == "" {
+			continue
+		}
+		data, err := os.ReadFile(s.LogPath)
+		if err != nil {
+			fmt.Fprintf(&b, "  log unreadable: %v\n", err)
+			continue
+		}
+		text := string(data)
+		if len(text) > 4000 {
+			text = text[len(text)-4000:]
+		}
+		fmt.Fprintf(&b, "  log tail:\n%s\n", text)
+	}
+	return b.String()
 }
 
 // pidOf reads the fake server's recorded pid.

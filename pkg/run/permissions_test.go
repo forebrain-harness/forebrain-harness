@@ -17,6 +17,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
@@ -125,7 +126,11 @@ func TestCWDFileToolsUseResolvedApprovalPath(t *testing.T) {
 
 func TestSandboxAllowsFileMutationOnlyWhenTargetIsWritable(t *testing.T) {
 	project := t.TempDir()
-	outside := filepath.Join(string(filepath.Separator), "outside-workspace-policy")
+	// The temp root is always writable in workspace-write mode, and
+	// t.TempDir lives under it, so an outside path has to leave it. A sibling
+	// of the volume root does that on every platform, and "\outside" would be
+	// only rooted on Windows — not absolute enough to survive filepath.Abs.
+	outside := filepath.Join(filepath.VolumeName(project)+string(filepath.Separator), "forebrain-outside-workspace-policy")
 	decision := safety.Decision{Behavior: safety.BehaviorAsk, Reason: "default_ask"}
 	ctx := tool.WithProjectRoot(context.Background(), project)
 
@@ -190,8 +195,9 @@ func TestSandboxAllowsFileMutationRequiresEveryPatchPath(t *testing.T) {
 	}, decision) {
 		t.Fatal("all project paths should be writable")
 	}
+	outsidePatch := filepath.Join(filepath.VolumeName(project)+string(filepath.Separator), "forebrain-outside-patch", "b.go")
 	if runner.sandboxAllowsFileMutation(ctx, "edit_file", map[string]any{
-		"resolved_paths": []string{filepath.Join(project, "a.go"), filepath.Join(string(filepath.Separator), "outside", "b.go")},
+		"resolved_paths": []string{filepath.Join(project, "a.go"), outsidePatch},
 	}, decision) {
 		t.Fatal("one outside path must make the whole patch require approval")
 	}
@@ -466,7 +472,7 @@ func applyPatchOutcome(t *testing.T, runner *Runner, ctx context.Context, payloa
 func TestApplyPatchDecisionTable(t *testing.T) {
 	project := t.TempDir()
 	inside := map[string]any{"resolved_paths": []string{filepath.Join(project, "a.go")}}
-	outside := map[string]any{"resolved_paths": []string{filepath.Join(string(filepath.Separator), "outside-workspace", "a.go")}}
+	outside := map[string]any{"resolved_paths": []string{filepath.Join(filepath.VolumeName(project)+string(filepath.Separator), "forebrain-outside-workspace", "a.go")}}
 	ctx := tool.WithProjectRoot(context.Background(), project)
 
 	for _, tc := range []struct {
@@ -995,7 +1001,9 @@ func TestFullAccessMatchesTheYOLOEnvironment(t *testing.T) {
 // the main agent's workspace root.
 func TestPermissionRequestHookCwdIsSessionProjectRoot(t *testing.T) {
 	sink := filepath.Join(t.TempDir(), "hook-input.json")
-	command := "cat > " + sink
+	// The hook runs as shell text; quote the sink so a Windows path keeps its
+	// separators.
+	command := "cat > " + testkit.ShellQuote(sink)
 	cfg := &appcfg.Root{Hooks: appcfg.HooksSettings{
 		hook.EventPermissionRequest: {{Matcher: "Bash", Hooks: []appcfg.HookCommand{{Type: appcfg.HookTypeCommand, Command: command}}}},
 	}}

@@ -332,7 +332,10 @@ func memoryEntryLabel(root string, entry memoryEntry) string {
 		return entry.NoteName
 	}
 	if rel, err := filepath.Rel(root, entry.Path); err == nil && !strings.HasPrefix(rel, "..") {
-		return rel
+		// The label is report text, not an OS path: keep the source file's
+		// slash convention so the render and its tests read the same on every
+		// platform.
+		return filepath.ToSlash(rel)
 	}
 	return entry.Path
 }

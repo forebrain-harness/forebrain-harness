@@ -74,7 +74,7 @@ func TestGuangfaSampleClaudeProjectConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := copyGuangfaFixture(t)
-	claudeJSON := `{"projects": {"` + project + `": {"enabledMcpjsonServers": ["code-review-graph"], "disabledMcpjsonServers": []}}}`
+	claudeJSON := `{"projects": {"` + escapeJSONPath(t, project) + `": {"enabledMcpjsonServers": ["code-review-graph"], "disabledMcpjsonServers": []}}}`
 	if err := os.WriteFile(filepath.Join(home, "..", ".claude.json"), []byte(claudeJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}

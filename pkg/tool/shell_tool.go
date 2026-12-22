@@ -1023,7 +1023,10 @@ func requestSandboxRetryApproval(ctx context.Context, st *State, rt *AgentToolRu
 	}
 }
 
-var sandboxDeniedAbsolutePath = regexp.MustCompile(`(?:open|create|mkdir|rename|unlink|cp:|rm:)\s+["']?(/[^\n"']+)`)
+// sandboxDeniedAbsolutePath finds the target in a denial sentence on every
+// platform: a POSIX path starts with "/", a Windows drive path with a letter
+// and a colon, and a UNC path with a double backslash.
+var sandboxDeniedAbsolutePath = regexp.MustCompile(`(?:open|create|mkdir|rename|unlink|cp:|rm:)\s+["']?((?:[A-Za-z]:[\\/]|\\\\|/)[^\n"']*)`)
 
 func sandboxDeniedWriteRoot(reason string) string {
 	match := sandboxDeniedAbsolutePath.FindStringSubmatch(reason)
@@ -1031,7 +1034,11 @@ func sandboxDeniedWriteRoot(reason string) string {
 		return ""
 	}
 	path := strings.TrimSpace(match[1])
-	for _, marker := range []string{": operation not permitted", ": permission denied", ": read-only file system", ": Operation not permitted", ": Permission denied"} {
+	for _, marker := range []string{
+		": operation not permitted", ": permission denied", ": read-only file system",
+		": Operation not permitted", ": Permission denied",
+		": Access is denied.", ": access is denied.",
+	} {
 		if i := strings.Index(path, marker); i >= 0 {
 			path = path[:i]
 		}
@@ -2051,7 +2058,7 @@ func queryHostGoEnv(parent context.Context) (hostGoEnv, bool) {
 	if err != nil {
 		return hostGoEnv{}, false
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goPath, "env", "-json", "GOCACHE", "GOMODCACHE", "GOPROXY")
 	cmd.Env = home.SafeSubprocessEnv(nil, home.Options{})

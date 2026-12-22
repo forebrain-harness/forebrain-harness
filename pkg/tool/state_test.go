@@ -173,8 +173,14 @@ func recordSpillForTest(st *State, runID string, at time.Time) {
 }
 
 func expireApprovedWriteForTest(st *State, path string) {
+	// Grants are keyed by the normalized path, which on Windows is a native
+	// drive path even when the test names "/p".
+	key := path
+	if normalized := normalizeRootPath(path); normalized != "" {
+		key = normalized
+	}
 	st.mu.Lock()
-	st.approvedWrites[path] = time.Now().Add(-2 * approvedWriteTTL)
+	st.approvedWrites[key] = time.Now().Add(-2 * approvedWriteTTL)
 	st.mu.Unlock()
 }
 

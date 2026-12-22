@@ -818,6 +818,12 @@ func SandboxReasonInWords(code string) string {
 		words = "the Windows sandbox runs only on Windows"
 	case "windows_sandbox_api_unavailable":
 		words = "the Windows sandbox API is not available on this system"
+	case "windows_posix_shell_incompatible":
+		words = "the POSIX shell this build runs commands through (Git Bash / MSYS2) cannot start inside the Windows restricted-token sandbox, so commands run uncontained"
+	case "posix_shell_not_found":
+		words = "no POSIX shell (Git Bash) is installed, so commands cannot run"
+	case "posix_shell_unusable":
+		words = "the POSIX shell (Git Bash) is installed but could not run"
 	case "windows_batch_reads_not_isolated":
 		words = "on Windows a batch task's writes stay inside its own directory, but its reads are not isolated: a restricted token cannot hold an exclusive read set"
 	default:
@@ -925,6 +931,15 @@ func isWSL1() bool {
 // bubblewrap and then blocks the namespaces it needs, so "installed" alone
 // turned every command into a failure (owner 2026-10-31, plan 215 §3.1).
 func backendUnavailableReason(platform Platform) string {
+	// A test may pin the answer for every backend. Windows never consults the
+	// probe (its API check is the answer), so without this a test that forces
+	// "no sandbox" would still run contained there.
+	sandboxProbe.mu.Lock()
+	forced := sandboxProbe.forced
+	sandboxProbe.mu.Unlock()
+	if forced != nil {
+		return *forced
+	}
 	switch platform {
 	case PlatformDarwin:
 		if _, err := exec.LookPath("sandbox-exec"); err != nil {

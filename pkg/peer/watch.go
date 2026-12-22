@@ -7,6 +7,7 @@ package peer
 
 import (
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,6 +70,16 @@ func WatchDir(dir string, onChange func()) (stop func(), ended <-chan struct{}, 
 				if pending {
 					pending = false
 					onChange()
+					// Windows' ReadDirectoryChanges does not report the watched
+					// directory itself going away and keeps waiting on the dead
+					// handle. Every platform promises the watch ends with the
+					// directory, so check the one thing the events cannot say
+					// once the burst is quiet.
+					if _, err := os.Stat(dir); err != nil && os.IsNotExist(err) {
+						stopped.Store(true)
+						closeWatch()
+						return
+					}
 				}
 			}
 		}

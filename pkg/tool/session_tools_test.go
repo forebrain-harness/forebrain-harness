@@ -18,6 +18,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // toolWriteHelperEnv marks the re-executed test binary that plays the "another
@@ -417,7 +418,8 @@ func TestExitPlanModeReportsTheConversationsOwnPlan(t *testing.T) {
 		t.Fatalf("handle: %v", err)
 	}
 	out, _ := raw.(string)
-	if !strings.Contains(out, mine) {
+	// The tool answers in JSON, where a Windows path doubles its backslashes.
+	if !strings.Contains(out, testkit.JSONPath(t, mine)) {
 		t.Fatalf("output should name the conversation's own plan %q: %s", mine, out)
 	}
 	if strings.Contains(out, "999-theirs.md") {

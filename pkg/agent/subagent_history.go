@@ -362,11 +362,18 @@ func ListHistory(workspaceRoot string, q Query) ([]HistoryEntry, error) {
 		return nil, err
 	}
 	defer f.Close()
-	size, err := f.Seek(0, io.SeekEnd)
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	return scanHistory(f, size, q)
+	// A ledger path that is a directory opens and, on some platforms, seeks
+	// to a reported size of zero: no read then fails, and an empty answer
+	// would say the ledger held no records instead of saying it could not be
+	// read. Name the shape explicitly.
+	if info.IsDir() {
+		return nil, fmt.Errorf("subagent history %s is a directory, not a ledger", historyPath(workspaceRoot))
+	}
+	return scanHistory(f, info.Size(), q)
 }
 
 // scanHistory reads the ledger backwards from size, a chunk at a time, and

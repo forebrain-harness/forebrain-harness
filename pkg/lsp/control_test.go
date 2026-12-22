@@ -63,19 +63,24 @@ func TestSnapshotShowsRunningInstance(t *testing.T) {
 		id: "fake", ext: ".fk",
 		script: diagScript(map[string]any{"bad": []any{diagRule("bad thing", 0)}}),
 	})
+	// Start the server before the edit so a loaded machine cannot consume the
+	// diagnostics window with process startup: the snapshot assertions need
+	// the write to be synced, and a window that expires before the first sync
+	// never opens the document.
+	warmInstance(t, env)
 	file := filepath.Join(env.project, "a.fk")
 	mustWrite(t, file, "contains bad\n")
 	if delta := env.manager.DidWrite(context.Background(), "s1", []tool.FileChange{{AbsPath: file, After: []byte("contains bad\n")}}); delta.Text == "" {
 		t.Fatal("DidWrite reported nothing; the server did not run")
 	}
-	waitForPoll(t, "the snapshot to show a ready instance", func() bool {
+	waitForPollDump(t, "the snapshot to show a ready instance", func() bool {
 		for _, s := range env.manager.Snapshot().Servers {
 			if s.ID == "fake" {
-				return s.State == event.LSPStateReady
+				return s.State == event.LSPStateReady && s.OpenDocuments == 1 && s.Errors == 1
 			}
 		}
 		return false
-	})
+	}, func() string { return dumpServers(t, env.manager) })
 	var status event.LSPServerStatus
 	for _, s := range env.manager.Snapshot().Servers {
 		if s.ID == "fake" {
@@ -254,12 +259,17 @@ func (l *recListener) all() []event.LSPRecommendation {
 func newRecManager(t *testing.T, lsp appcfg.LSPSection, install []InstallRecipe) (*Manager, *recListener, string) {
 	t.Helper()
 	overrideRecCatalog(t, install)
+	// The directories come first, the pool's cleanup after them: cleanup runs
+	// last-registered-first, and Windows cannot remove an instance log while
+	// the instance still holds it.
+	project := t.TempDir()
+	home := t.TempDir()
+	agentWorkspace := t.TempDir()
 	p := NewPool(&appcfg.Root{LSP: lsp})
 	t.Cleanup(func() { _ = p.Close() })
-	project := t.TempDir()
 	m := p.NewManager(ManagerOptions{
-		Home:           t.TempDir(),
-		AgentWorkspace: t.TempDir(),
+		Home:           home,
+		AgentWorkspace: agentWorkspace,
 		ProjectRoot:    project,
 		Trusted:        true,
 	})
@@ -665,7 +675,7 @@ func TestDecideUnknownRecommendation(t *testing.T) {
 // The install answer returns at once; the install runs in the background
 // and the switch lands when it succeeds.
 func TestDecideInstallRunsInBackground(t *testing.T) {
-	m, _ := installManager(t, "printf '#!/bin/sh\\ntrue\\n' > \"$TARGET_DIR/fakels-mgr\"\nchmod +x \"$TARGET_DIR/fakels-mgr\"\necho done")
+	m, _ := installManager(t, fakeInstallBody)
 	project := t.TempDir()
 	plantRec(m, "rec-i", project)
 	if err := m.DecideRecommendation("rec-i", event.LSPChoiceInstall); err != nil {
@@ -730,9 +740,20 @@ func installManager(t *testing.T, body string) (*Manager, string) {
 	writeExecutableScript(t, dir, "fake-installer", body)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TARGET_DIR", dir)
+	if runtime.GOOS == "windows" {
+		// The installer body is a POSIX script; the server it leaves behind has
+		// to be something Windows can start. Give the body the shell and a
+		// flag so it can write the .bat shim PATHEXT resolves.
+		if sh, ok := testkit.POSIXShellForWindows(); ok {
+			t.Setenv("FAKE_LSP_WINDOWS", "1")
+			t.Setenv("FAKE_LSP_SH", sh)
+		}
+	}
+	agentWorkspace := t.TempDir()
+	home := t.TempDir()
 	p := NewPool(nil)
 	t.Cleanup(func() { _ = p.Close() })
-	return p.NewManager(ManagerOptions{Trusted: true, AgentWorkspace: t.TempDir(), Home: t.TempDir()}), dir
+	return p.NewManager(ManagerOptions{Trusted: true, AgentWorkspace: agentWorkspace, Home: home}), dir
 }
 
 // installStatus picks one server out of a snapshot.
@@ -755,6 +776,15 @@ func TestManagerInstallUnknownServer(t *testing.T) {
 	waitForBackgroundWriters(t, m)
 }
 
+// fakeInstallBody is a successful installer: it leaves an executable the
+// manager's post-install probe finds, plus Windows' .bat shim when asked.
+const fakeInstallBody = `
+printf '#!/bin/sh\ntrue\n' > "$TARGET_DIR/fakels-mgr"
+chmod +x "$TARGET_DIR/fakels-mgr"
+if [ -n "$FAKE_LSP_WINDOWS" ]; then echo '@"'$FAKE_LSP_SH'" "%~dp0fakels-mgr" %*' > "$TARGET_DIR/fakels-mgr.bat"; fi
+echo done
+`
+
 // installGate is the blocked installer the concurrent tests walk through:
 // one line of output, then it waits for the gate file before finishing.
 const installGateBody = `
@@ -763,6 +793,7 @@ GATE="$TARGET_DIR/gate"
 while [ ! -f "$GATE" ]; do sleep 0.05; done
 printf '#!/bin/sh\ntrue\n' > "$TARGET_DIR/fakels-mgr"
 chmod +x "$TARGET_DIR/fakels-mgr"
+if [ -n "$FAKE_LSP_WINDOWS" ]; then echo '@'"$FAKE_LSP_SH"' "%~dp0fakels-mgr" %*' > "$TARGET_DIR/fakels-mgr.bat"; fi
 echo done
 `
 

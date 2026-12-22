@@ -59,6 +59,56 @@ func windowsSandboxUnavailableReason() string {
 	return ""
 }
 
+// shellSandboxIncompatibleReason is the execution-time answer for the shell
+// half; empty means a sandboxed shell can run here.
+func shellSandboxIncompatibleReason() string {
+	return windowsSandboxShellReason()
+}
+
+// windowsSandboxShellReason reports why the POSIX shell this build runs
+// commands through cannot live inside the restricted-token sandbox.
+//
+// MSYS2 — Git for Windows' sh and every other MSYS shell — creates named
+// shared-memory sections and a signal pipe at startup with a security
+// descriptor that names only the user's SID. A write-restricted token's access
+// check accepts only its restricted SIDs (the write capability SIDs, the logon
+// SID and Everyone), so that creation fails with ERROR_ACCESS_DENIED and every
+// command dies before it runs. Adding the user SID to the restricted list
+// would make the objects reachable, but it would also let the token write every
+// user-owned file, which is the boundary the sandbox exists to hold. There is
+// no third option in the token itself, so the honest answer is that this
+// machine has no usable shell sandbox.
+//
+// The probe is one uncontained `uname -s` per process: a future native POSIX
+// shell (busybox-w32 and the like) answers without MINGW/MSYS and keeps the
+// sandbox.
+var windowsShellCompat struct {
+	once   sync.Once
+	reason string
+}
+
+func windowsSandboxShellReason() string {
+	windowsShellCompat.once.Do(func() {
+		shell := posixShellPath()
+		if shell == "" {
+			windowsShellCompat.reason = "posix_shell_not_found"
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, shell, "-c", "uname -s").Output()
+		if err != nil {
+			windowsShellCompat.reason = "posix_shell_unusable"
+			return
+		}
+		name := strings.TrimSpace(string(out))
+		if strings.HasPrefix(name, "MINGW") || strings.HasPrefix(name, "MSYS") || strings.HasPrefix(name, "CYGWIN") {
+			windowsShellCompat.reason = "windows_posix_shell_incompatible"
+		}
+	})
+	return windowsShellCompat.reason
+}
+
 // runWindowsSandboxCommand runs one command in the restricted-token sandbox.
 // There is one Windows sandbox and nothing to configure (owner 2026-10-31, plan
 // 206): writes are bounded by the task's directories, reads are not isolated
@@ -101,12 +151,12 @@ func startWindowsSandboxCommand(ctx context.Context, _ *appcfg.Root, req Command
 
 	baseToken, err := windowsSandboxBaseToken()
 	if err != nil {
-		return nil, err
+		return nil, &SandboxStartError{Reason: "windows_sandbox_start_failed", Err: err}
 	}
 	restrictedToken, logonSID, cleanupMarkers, err := prepareWindowsSandboxToken(baseToken, req, workDir)
 	if err != nil {
 		_ = baseToken.Close()
-		return nil, err
+		return nil, &SandboxStartError{Reason: "windows_sandbox_start_failed", Err: err}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	sc := &startedCommand{ctx: runCtx, cancel: cancel, killFn: func() { cancel() }}
@@ -138,9 +188,9 @@ func startWindowsSandboxCommand(ctx context.Context, _ *appcfg.Root, req Command
 		// command anybody can wait for.
 		sc.close()
 		if out.err != nil {
-			return nil, out.err
+			return nil, &SandboxStartError{Reason: "windows_sandbox_start_failed", Err: out.err}
 		}
-		return nil, errors.New("windows sandbox process exited before it started")
+		return nil, &SandboxStartError{Reason: "windows_sandbox_start_failed", Err: errors.New("windows sandbox process exited before it started")}
 	}
 	sc.waitFn = func(context.Context) (CommandResult, error) {
 		out := <-outCh
@@ -1052,7 +1102,7 @@ func selectHostShell(command string, pref string) *exec.Cmd {
 	switch strings.ToLower(strings.TrimSpace(pref)) {
 	case "gitbash", "bash", "sh":
 		if sh := posixShellPath(); sh != "" {
-			return exec.Command(sh, "-lc", command)
+			return exec.Command(sh, "-c", command)
 		}
 		// Fall through to auto ordering when the requested shell is missing.
 	case "powershell", "pwsh":
@@ -1066,7 +1116,7 @@ func selectHostShell(command string, pref string) *exec.Cmd {
 	// auto / unset / requested-but-missing: prefer Git Bash, then PowerShell,
 	// then cmd.exe.
 	if sh := posixShellPath(); sh != "" {
-		return exec.Command(sh, "-lc", command)
+		return exec.Command(sh, "-c", command)
 	}
 	if ps := powershellPath(); ps != "" {
 		return exec.Command(ps, "-NoProfile", "-NonInteractive", "-Command", command)

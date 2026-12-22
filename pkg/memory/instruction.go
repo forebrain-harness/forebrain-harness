@@ -78,8 +78,8 @@ const noteWriteGuidanceWithTools = "Write the note with `memories_add_ad_hoc_not
 	"adds the current UTC timestamp when it stores the note.\n"
 
 const noteWriteGuidanceWithFiles = "Write the note as a new file under\n" +
-	"`{{ base_path }}/" + AdHocNotesDir + "/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`\n" +
-	"(or under `{{ global_base_path }}/" + AdHocNotesDir + "/` instead, for a global-scope note),\n" +
+	"`{{ notes_base_path }}/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`\n" +
+	"(or under `{{ global_notes_base_path }}/` instead, for a global-scope note),\n" +
 	"a UTC timestamp followed by a lowercase-hyphen slug naming the lesson, with\n" +
 	"the lesson as the Markdown body.\n"
 
@@ -94,7 +94,7 @@ const noteWriteGuidanceWithToolsGlobalOnly = "Write the note with `memories_add_
 	"stores the note.\n"
 
 const noteWriteGuidanceWithFilesGlobalOnly = "Write the note as a new file under\n" +
-	"`{{ global_base_path }}/" + AdHocNotesDir + "/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`,\n" +
+	"`{{ global_notes_base_path }}/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`,\n" +
 	"a UTC timestamp followed by a lowercase-hyphen slug naming the lesson, with\n" +
 	"the lesson as the Markdown body.\n"
 
@@ -237,7 +237,10 @@ func renderCaptureSection(roots Roots, projectKey string, dedicatedTools bool) s
 		"global_base_path":       globalRoot.MemoryRoot,
 		"scopeless_capture_note": scopelessNote,
 		"note_write_guidance": renderTemplate(guidance, map[string]string{
-			"base_path": basePath, "global_base_path": globalRoot.MemoryRoot,
+			"base_path":              basePath,
+			"global_base_path":       globalRoot.MemoryRoot,
+			"notes_base_path":        filepath.Join(basePath, filepath.FromSlash(AdHocNotesDir)),
+			"global_notes_base_path": filepath.Join(globalRoot.MemoryRoot, filepath.FromSlash(AdHocNotesDir)),
 		}),
 	})
 }

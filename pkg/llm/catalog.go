@@ -384,13 +384,13 @@ func LoadWithSupplement(basePath, supplementPath string) (*Catalog, error) {
 		return nil, err
 	}
 	if baseData == nil {
-		return nil, fmt.Errorf("%w at %q", errNoCatalog, basePath)
+		return nil, fmt.Errorf("%w at %s", errNoCatalog, basePath)
 	}
 	base, err := parseRaw(baseData)
 	if err != nil {
 		// The file is in the build, so a parse failure is a defect in the
 		// data: the error names the path and the byte, never "not found".
-		return nil, fmt.Errorf("%q: %w", basePath, err)
+		return nil, fmt.Errorf("%s: %w", basePath, err)
 	}
 	supplementData, err := readOptionalFile(supplementPath)
 	if err != nil {

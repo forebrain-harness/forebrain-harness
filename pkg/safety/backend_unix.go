@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// shellSandboxIncompatibleReason is Windows' execution-time check; every Unix
+// backend runs the product's POSIX shell inside the sandbox today.
+func shellSandboxIncompatibleReason() string { return "" }
+
 // hostShellCommand builds the host shell invocation for a command string. On
 // Unix this is the canonical login shell `/bin/sh -lc`; the shell preference
 // argument is Windows-only and ignored here.

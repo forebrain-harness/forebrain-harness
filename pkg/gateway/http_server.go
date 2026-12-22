@@ -594,7 +594,10 @@ const gatewayProbeTimeout = 3 * time.Second
 // actually hit are named; anything else passes through as its own text
 // (the ExplainError convention: replace only what can be improved).
 func reachOutcome(err error, addr string) (refused bool, reason string) {
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	// Windows delivers errno 10061 (WSAECONNREFUSED) for a refused dial; it is
+	// not syscall.ECONNREFUSED on that platform. Both spellings name the same
+	// outcome, and an errno of 10061 has no meaning on Unix.
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061)) {
 		return true, "nothing is listening on " + addr
 	}
 	var netErr net.Error

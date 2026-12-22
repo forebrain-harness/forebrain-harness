@@ -367,7 +367,7 @@ func (p FileSystemPermissionPath) Matches(candidate, cwd string) bool {
 		if !filepath.IsAbs(pattern) {
 			pattern = filepath.Join(cwd, pattern)
 		}
-		for _, patternCandidate := range permissionPathCandidates(pattern, false) {
+		for _, patternCandidate := range permissionPatternCandidates(pattern) {
 			for _, pathCandidate := range permissionPathCandidates(candidate, true) {
 				if pathWildcardMatch(filepath.ToSlash(patternCandidate), filepath.ToSlash(pathCandidate)) {
 					return true
@@ -405,6 +405,8 @@ func permissionPathCandidates(path string, resolveSymlinks bool) []string {
 	if resolveSymlinks {
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
 			appendValue(resolved)
+		} else if resolved := resolveExistingAncestor(path); resolved != "" {
+			appendValue(resolved)
 		}
 	}
 	if strings.HasPrefix(path, "/var/") {
@@ -414,6 +416,52 @@ func permissionPathCandidates(path string, resolveSymlinks bool) []string {
 		appendValue(strings.TrimPrefix(path, "/private"))
 	}
 	return values
+}
+
+// resolveExistingAncestor resolves what can be resolved of a path that does
+// not exist yet — a file a rule is consulted about before it is written: its
+// nearest directory that exists, with the remaining segments appended as they
+// are. It answers "" when nothing of the path resolves.
+func resolveExistingAncestor(path string) string {
+	rest := ""
+	for dir := path; ; dir = filepath.Dir(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+	}
+}
+
+// permissionPatternCandidates spells a glob pattern every way the filesystem
+// names the directory it is anchored under. A pattern is not a path — nothing
+// with a wildcard in it can be looked up — but the part before its first
+// wildcard is an ordinary directory, and that directory's resolved spelling
+// names the same files through a symlink or, on Windows, through an 8.3 short
+// name (C:\Users\AB~1\…). The path being checked arrives resolved, so a rule
+// written from the other spelling must be resolved too before it is compared.
+func permissionPatternCandidates(pattern string) []string {
+	pattern = filepath.Clean(strings.TrimSpace(pattern))
+	values := permissionPathCandidates(pattern, false)
+	wildcard := strings.IndexAny(pattern, "*?[")
+	if wildcard < 0 {
+		wildcard = len(pattern)
+	}
+	anchor := strings.LastIndex(pattern[:wildcard], string(filepath.Separator))
+	if anchor <= 0 || strings.HasSuffix(pattern[:anchor], ":") {
+		// The first wildcard is in the first segment, or right under a root
+		// (C:\*.env): there is no directory to resolve before it.
+		return values
+	}
+	head, tail := pattern[:anchor], pattern[anchor:]
+	resolved, err := filepath.EvalSymlinks(head)
+	if err != nil || resolved == head {
+		return values
+	}
+	return append(values, resolved+tail)
 }
 
 type FileSystemPermissionEntry struct {

@@ -14,6 +14,13 @@ type Options struct {
 
 var defaultAllow = []string{
 	"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ", "USER", "SHELL", "TERM",
+	// A Windows child needs the system and profile locations to start at all:
+	// the loader reads SystemRoot, and Go, MSYS2 and package managers resolve
+	// their default caches and configs from USERPROFILE/APPDATA/LOCALAPPDATA.
+	// They are paths, not credentials; the secret filter below still applies.
+	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+	"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+	"PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
 }
 
 // mirrorEnvAllow is the package-mirror and certificate environment a child

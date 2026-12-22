@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -514,7 +515,10 @@ func workbuddyPersistedPath(text string) string {
 		rest = rest[:end]
 	}
 	path := strings.TrimSpace(rest)
-	if !strings.HasPrefix(path, "/") {
+	// Transcripts can be read on a different platform than the one that
+	// wrote them: WorkBuddy on POSIX records "/Users/...", on Windows
+	// "C:\Users\...". Both are absolute and must be inlined.
+	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") {
 		return ""
 	}
 	return path

@@ -20,7 +20,7 @@ const sourceTestPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
 // same file. The part itself is not pointed at that file — it would then be
 // persisted by reference to a temporary file instead of its bytes.
 func TestInlineUserImageIsFollowedByAFileWrittenFromItsBytes(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	setProcessTempDir(t, t.TempDir())
 	msg := llm.UserMessage(llm.Text("like this"), llm.ImageBase64("image/png", sourceTestPNG))
 
 	first := rehydrateMessageMedia(context.Background(), PathResolver{}, msg, nil, llm.NativeMediaKinds{}, nil)
@@ -202,7 +202,7 @@ func TestSubagentAttemptTextImageOnly(t *testing.T) {
 // text that names only a longer path with the same start is a different file
 // and still gets the line — it is the only pointer to this picture.
 func TestImageSourceLineIsSkippedWhenTheTextNamesTheFile(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	setProcessTempDir(t, t.TempDir())
 	img := filepath.Join(t.TempDir(), "shot.png")
 	raw, _ := base64.StdEncoding.DecodeString(sourceTestPNG)
 	if err := os.WriteFile(img, raw, 0o600); err != nil {

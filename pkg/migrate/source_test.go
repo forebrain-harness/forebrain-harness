@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,9 +53,10 @@ func TestValidateSourceRoots(t *testing.T) {
 		t.Fatalf("resolved root %q is not absolute", root)
 	}
 
-	// A missing directory surfaces the underlying error text unchanged.
+	// A missing directory surfaces the underlying error text unchanged: the
+	// platform's own not-exist error, not an invented wrapper.
 	_, missingErr := ValidateSourceRoot(KindClaude, filepath.Join(dir, "no-such-dir"))
-	if missingErr == nil || !strings.Contains(missingErr.Error(), "no such file or directory") {
+	if missingErr == nil || !errors.Is(missingErr, fs.ErrNotExist) {
 		t.Fatalf("missing dir error = %v, want the raw stat error", missingErr)
 	}
 

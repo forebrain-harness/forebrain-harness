@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
+	"time"
 )
 
 // The values this package writes into a record. Claude Code only understands
@@ -136,7 +138,7 @@ func ReadRecords(dir string) []Record {
 		if err != nil || info.Size() > maxRecordSize {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		data, err := readRecordFile(path)
 		if err != nil {
 			continue
 		}
@@ -204,7 +206,7 @@ func writeFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
 			return err
 		}
 		path := filepath.Join(dir, name)
-		if err := os.Rename(tmp, path); err != nil {
+		if err := renameRecord(tmp, path); err != nil {
 			os.Remove(tmp)
 			return err
 		}
@@ -216,6 +218,51 @@ func writeFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
 		return nil
 	}
 	return lastErr
+}
+
+// readRecordFile reads one record, riding out the instant a heartbeat's
+// replacement makes the destination unreadable on Windows: a reader that gave
+// up there would report the peer gone and leave it out of a roster the next
+// heartbeat would have to repair.
+func readRecordFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err == nil || runtime.GOOS != "windows" {
+		return data, err
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		delay := 1 << attempt
+		if delay > 20 {
+			delay = 20
+		}
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		if data, err = os.ReadFile(path); err == nil {
+			return data, nil
+		}
+	}
+	return data, err
+}
+
+// renameRecord replaces path with tmp. A reader or a scanner holding the
+// destination open makes Windows answer "access denied" for the replace even
+// though the replacement is exactly what was asked for, and the heartbeat
+// rewrites the same record every few seconds. A short retry rides that out;
+// Unix answers atomically on the first attempt and never reaches the loop.
+func renameRecord(tmp, path string) error {
+	err := os.Rename(tmp, path)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		delay := 2 << attempt
+		if delay > 20 {
+			delay = 20
+		}
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // randomHex is n random bytes as lowercase hex.

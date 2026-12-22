@@ -446,9 +446,24 @@ func (c *Conn) writeFrame(frame []byte) error {
 // closes w so a write blocked on it returns.
 func (c *Conn) endStalled(cause error) {
 	c.shutdown(cause)
-	if c.wcloser != nil {
-		_ = c.wcloser.Close()
+	c.closeWriteSide()
+}
+
+// closeWriteSide closes w on a goroutine of its own, when closing it is what
+// returns a write the peer never reads. os.File.Close cancels such a write and
+// then waits for it to return, and on Windows it cancels once: a write that
+// enters the kernel after that — the write loop between two chunks when the
+// close came — is never released, and only the peer closing its end frees it.
+// Nothing may wait on that, Close least of all, so the wait is left where it
+// cannot hold anyone up.
+func (c *Conn) closeWriteSide() {
+	if c.wcloser == nil {
+		return
 	}
+	wcloser := c.wcloser
+	go func() {
+		_ = wcloser.Close()
+	}()
 }
 
 // Call sends a request and decodes the result into result (may be nil).
@@ -540,7 +555,7 @@ func (c *Conn) Close() error {
 	if wcloser != nil {
 		// Closing the write side returns a write the peer never read; the
 		// peer sees the end of its input.
-		_ = wcloser.Close()
+		c.closeWriteSide()
 	}
 	if closer == nil {
 		return nil

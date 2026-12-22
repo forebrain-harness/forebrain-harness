@@ -38,7 +38,10 @@ func (c *collector) next(t *testing.T) Inbound {
 	select {
 	case in := <-c.ch:
 		return in
-	case <-time.After(5 * time.Second):
+	// Generous because the whole repository's suite runs this on a loaded
+	// machine, where the connection and the frame behind it can be delayed
+	// far past the behaviour under test.
+	case <-time.After(60 * time.Second):
 		t.Fatal("no frame arrived")
 		return Inbound{}
 	}

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -357,7 +358,7 @@ func TestStartPlanGlobalTheSignInKeepsOnlyTheSessionToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat the Global credential file: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("the Global credential file is %o, want 0600", info.Mode().Perm())
 	}
 	// The state store holds the Global section alone, and the BigModel file

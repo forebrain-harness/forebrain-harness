@@ -4,6 +4,7 @@ package safety
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,6 +271,11 @@ type preparedCommand struct {
 // is then refused exactly as a foreground one is.
 var sandboxStarter func(ctx context.Context, cfg *appcfg.Root, req CommandRequest, workDir string) (*startedCommand, error)
 
+// sandboxCommandRunner is the waiting half; tests replace it to stand a
+// sandbox start failure in the place of a backend that cannot be asked to
+// fail on demand.
+var sandboxCommandRunner = runSandboxCommand
+
 func (m *Manager) prepareCommand(cfg *appcfg.Root, req CommandRequest) (preparedCommand, error) {
 	cfg = m.cfgOrCached(cfg)
 	if strings.TrimSpace(req.Command) == "" {
@@ -341,7 +347,34 @@ func (m *Manager) RunCommand(ctx context.Context, cfg *appcfg.Root, req CommandR
 		finalized, finalizeErr := finalizeCommandResult(res, err)
 		return finalized, decision, finalizeErr
 	}
-	res, err := runSandboxCommand(ctx, decision.Backend, cfg, req, workDirAbs)
+	if reason := shellSandboxIncompatibleReason(); reason != "" {
+		// The configured shell cannot start inside this backend (MSYS2's
+		// shared objects are not reachable through a write-restricted token).
+		// The command still has to run: the approval policy already decided
+		// what the conversation may do, and the result says plainly that this
+		// one command ran without the sandbox.
+		slog.Warn("sandboxed shell cannot start on this platform; running the command on the host",
+			"reason", reason, "command", req.Command)
+		decision.UseSandbox = false
+		decision.Reason = "sandbox_unavailable"
+		decision.UnavailableReason = reason
+		res, err := runHostCommand(ctx, workDirAbs, req.Timeout, req.Command, req.Env, "", req.OnOutput, req.OutputSpoolDir)
+		finalized, finalizeErr := finalizeCommandResult(res, err)
+		return finalized, decision, finalizeErr
+	}
+	res, err := sandboxCommandRunner(ctx, decision.Backend, cfg, req, workDirAbs)
+	if startErr, ok := sandboxStartFailure(err); ok {
+		// The backend could not create the process (a token, desktop or job
+		// object the host refuses), so nothing ran. A sandbox this machine
+		// cannot start is not a reason to make the command unavailable: run it
+		// on the host and say which sandbox start failed.
+		slog.Warn("sandbox could not start; running the command on the host",
+			"reason", startErr.Reason, "err", startErr.Err, "command", req.Command)
+		decision.UseSandbox = false
+		decision.Reason = "sandbox_unavailable"
+		decision.UnavailableReason = startErr.Reason
+		res, err = runHostCommand(ctx, workDirAbs, req.Timeout, req.Command, req.Env, "", req.OnOutput, req.OutputSpoolDir)
+	}
 	finalized, finalizeErr := finalizeCommandResult(res, err)
 	if finalizeErr != nil {
 		return finalized, decision, finalizeErr
@@ -372,7 +405,11 @@ func (m *Manager) StartCommand(ctx context.Context, cfg *appcfg.Root, req Comman
 	}
 	req, decision, workDirAbs := prepared.req, prepared.decision, prepared.workDir
 	lifetime := context.WithoutCancel(ctx)
-	if !decision.UseSandbox {
+	if !decision.UseSandbox || shellSandboxIncompatibleReason() != "" {
+		if decision.UseSandbox {
+			slog.Warn("sandboxed shell cannot start on this platform; starting the process on the host",
+				"reason", shellSandboxIncompatibleReason(), "command", req.Command)
+		}
 		sc, err := startHostCommand(lifetime, workDirAbs, 0, req.Command, req.Env, "", req.OnOutput, req.OutputSpoolDir)
 		if err != nil {
 			return nil, err
@@ -380,6 +417,11 @@ func (m *Manager) StartCommand(ctx context.Context, cfg *appcfg.Root, req Comman
 		return newProcessHandle(sc), nil
 	}
 	sc, err := startSandboxedCommand(lifetime, 0, cfg, req, workDirAbs)
+	if startErr, ok := sandboxStartFailure(err); ok {
+		slog.Warn("sandbox could not start; starting the process on the host",
+			"reason", startErr.Reason, "err", startErr.Err, "command", req.Command)
+		sc, err = startHostCommand(lifetime, workDirAbs, 0, req.Command, req.Env, "", req.OnOutput, req.OutputSpoolDir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -646,6 +688,17 @@ func explicitCommandEnv(explicitEnv []string, extra map[string]string) map[strin
 		explicit[k] = v
 	}
 	return explicit
+}
+
+// sandboxStartFailure unwraps the backend's "the process was never created"
+// answer. Errors after a process exists are command errors, not this type, so
+// falling back on it can never run a command twice.
+func sandboxStartFailure(err error) (*SandboxStartError, bool) {
+	var startErr *SandboxStartError
+	if errors.As(err, &startErr) {
+		return startErr, true
+	}
+	return nil, false
 }
 
 func runSandboxCommand(ctx context.Context, backend BackendName, cfg *appcfg.Root, req CommandRequest, workDir string) (CommandResult, error) {
