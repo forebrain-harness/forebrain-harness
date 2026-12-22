@@ -8794,3 +8794,202 @@ describe('useChatStream peer tree live read', () => {
     }
   })
 })
+
+/**
+ * One user prompt owns one conversation turn (plan 563): a peer letter, a
+ * delivery note and a process exit note are rows of a turn rather than prompt
+ * boundaries of their own, so every row that can start or continue a turn has
+ * to say which it does — on the reload, on the live delivery, and on the
+ * process wake that opens a turn before its assistant host exists.
+ */
+describe('conversation turn boundaries (plan 563)', () => {
+  beforeAll(() => setLocale('en'))
+  afterAll(() => setLocale('en'))
+
+  type Rows = Parameters<typeof conversationFromTranscript>[0]
+
+  const peerRow = (extra: Record<string, unknown>) => ({
+    role: 'user', content: 'letter', origin: 'peer', peerFromName: 'reviewer', peerBody: 'letter', ...extra,
+  })
+  const receiptRow = (extra: Record<string, unknown>) => ({
+    role: 'user', content: 'delivery note', origin: 'peer_status', peerReceipts: [{ name: 'x', status: 'delivered', mark: 'x', tone: 0 }], ...extra,
+  })
+  const processRow = (extra: Record<string, unknown>) => ({
+    role: 'user', content: 'note', origin: 'process', processExitBody: '`job` exited', processExitFailed: false, ...extra,
+  })
+
+  it('marks a same-run peer letter as a continuation and another run as a new implicit turn on reload', () => {
+    const conversation = conversationFromTranscript([
+      { id: 'u1', rowId: 1, role: 'user', content: 'redesign the cards' },
+      { id: 'a1', rowId: 2, role: 'assistant', content: 'checking', runId: 'r1' },
+      peerRow({ id: 'p1', rowId: 3, runId: 'r1' }),
+      { id: 'a2', rowId: 4, role: 'assistant', content: 'the answer', runId: 'r1' },
+      peerRow({ id: 'p2', rowId: 5, runId: 'r2' }),
+      { id: 'a3', rowId: 6, role: 'assistant', content: 'woken', runId: 'r2' },
+    ] as unknown as Rows)
+    expect(conversation.map((message) => [message.id, message.beginsConversationTurn])).toEqual([
+      ['u1', undefined],
+      ['a1', undefined],
+      ['p1', false],
+      ['a2', undefined],
+      ['p2', true],
+      ['a3', undefined],
+    ])
+  })
+
+  it('keeps a runless legacy row with the open turn, a runless receipt in place, and a runless process note after a closed turn as a new one', () => {
+    const conversation = conversationFromTranscript([
+      { id: 'u1', rowId: 1, role: 'user', content: 'run the job' },
+      { id: 'a1', rowId: 2, role: 'assistant', content: 'started', runId: 'r1' },
+      peerRow({ id: 'p1', rowId: 3 }),
+      receiptRow({ id: 'd1', rowId: 4 }),
+      { id: 'w1', rowId: 5, role: 'worked', content: '', runId: 'r1', runFinishedAt: '2026-12-22T08:00:00Z', workedDurationMs: 1200 },
+      processRow({ id: 'x1', rowId: 6 }),
+      { id: 'a2', rowId: 7, role: 'assistant', content: 'checked the log', runId: 'r2' },
+    ] as unknown as Rows)
+    expect(conversation.map((message) => [message.id, message.beginsConversationTurn])).toEqual([
+      ['u1', undefined],
+      ['a1', undefined],
+      ['p1', false],
+      ['d1', false],
+      ['w1', undefined],
+      ['x1', true],
+      ['a2', undefined],
+    ])
+  })
+
+  it('keeps a same-run delivery note and a same-run process note on the turn that failed or was cancelled', () => {
+    const conversation = conversationFromTranscript([
+      { id: 'u1', rowId: 1, role: 'user', content: 'go' },
+      { id: 'a1', rowId: 2, role: 'assistant', content: 'working', runId: 'r1' },
+      { id: 'e1', rowId: 3, role: 'assistant', content: '', runId: 'r1', error: 'boom' },
+      receiptRow({ id: 'd1', rowId: 4, runId: 'r1' }),
+      processRow({ id: 'x1', rowId: 5, runId: 'r1' }),
+      // A later run's note is a new implicit turn whatever ended the last one.
+      processRow({ id: 'x2', rowId: 6, runId: 'r2' }),
+    ] as unknown as Rows)
+    expect(conversation.map((message) => [message.id, message.beginsConversationTurn])).toEqual([
+      ['u1', undefined],
+      ['a1', undefined],
+      ['d1', false],
+      ['x1', false],
+      ['x2', true],
+    ])
+  })
+
+  it('marks a peer letter delivered into the running turn as a continuation on the live path', async () => {
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    FakeChatWebSocket.instances = []
+    const stream = useChatStream()
+    try {
+      stream.sessionId.value = 'live-boundary'
+      const pending = stream.send('run the tests')
+      const socket = FakeChatWebSocket.instances[0]!
+      socket.open()
+      const event = (id: string, sequence: number, runId: string, type: string, payload: Record<string, unknown>) => socket.message({
+        op: 'run_event',
+        data: { id, sequence, type, run_id: runId, session_id: 'live-boundary', created_at: `2026-06-14T00:00:0${sequence}.000Z`, payload },
+      })
+      event('evt-turn', 0, 'run-boundary', 'turn_started', {})
+      event('evt-1', 1, 'run-boundary', 'assistant_delta', { text: 'checking' })
+      event('evt-2', 2, 'run-boundary', 'input_delivered', {
+        text: 'peer letter', origin: 'peer', fromName: 'reviewer', peerMark: 'rv', peerTone: 1, peerBody: 'peer letter',
+      })
+      const letter = stream.messages.value.find((message) => message.origin === 'peer')
+      expect(letter?.runId).toBe('run-boundary')
+      expect(letter?.beginsConversationTurn).toBe(false)
+
+      // A delivery of another run while this page's own run is the one in
+      // hand: it is not this run's work, so it opens a turn of its own.
+      event('evt-3', 3, 'run-other', 'input_delivered', {
+        text: 'other letter', origin: 'peer', fromName: 'reviewer', peerMark: 'rv', peerTone: 1, peerBody: 'other letter',
+      })
+      const other = stream.messages.value.find((message) => message.id === 'user-delivered-evt-3')
+      expect(other?.beginsConversationTurn).toBe(true)
+      expect(other?.runId).toBe('run-other')
+
+      event('evt-done', 4, 'run-boundary', 'turn_completed', { text: 'done' })
+      socket.message({ op: 'run_completed', request_id: 'req-probe', run_id: 'run-boundary', data: { text: 'done' } })
+      await pending
+    } finally {
+      stream.dispose()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('retains the run on the process exit card that wakes an idle conversation and opens a new turn', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const spy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([])
+    const modeSpy = vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' })
+    const eventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+      sessionId: 's1', nextCursor: 0, highWater: 5, hasMore: false, schemaVersion: 1, events: [],
+    } as never)
+    const subSpy = vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] })
+    const stream = useChatStream()
+    try {
+      stream.switchToSession('s1')
+      await vi.waitFor(() => expect(stream.historyLoading.value).toBe(false))
+      const observer = FakeChatWebSocket.instances[0]!
+      observer.open()
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 5 } })
+      observer.message({
+        op: 'run_event',
+        data: {
+          id: 'evt-fired', sequence: 6, type: 'process_exit_fired', run_id: 'run-wake', session_id: 's1',
+          created_at: '2026-12-16T08:00:00Z',
+          payload: { process_exit_body: '`job` exited', process_exit_failed: false, process_exit_code: 0 },
+        },
+      })
+      expect(stream.messages.value[0]).toMatchObject({
+        origin: 'process', runId: 'run-wake', beginsConversationTurn: true, processExitBody: '`job` exited',
+      })
+    } finally {
+      stream.dispose()
+      for (const s of [spy, modeSpy, eventsSpy, subSpy]) s.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('never retracts a settled answer when a process wake arrives on the observer path', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const rows = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'run the job' },
+      { id: 'a1', rowId: 2, role: 'assistant', content: '开始运行', runId: 'run-1' },
+      { id: 'w1', rowId: 3, role: 'worked', content: '', runId: 'run-1', runFinishedAt: '2026-12-16T07:00:00Z', workedDurationMs: 2000 },
+    ]
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue(rows as never),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({ sessionId: 's1', nextCursor: 0, highWater: 5, hasMore: false, schemaVersion: 1, events: [] } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+    ]
+    const stream = useChatStream()
+    try {
+      stream.switchToSession('s1')
+      await vi.waitFor(() => expect(stream.historyLoading.value).toBe(false))
+      const observer = FakeChatWebSocket.instances[0]!
+      observer.open()
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 5 } })
+      observer.message({
+        op: 'run_event',
+        data: {
+          id: 'evt-fired', sequence: 6, type: 'process_exit_fired', run_id: 'run-wake', session_id: 's1',
+          created_at: '2026-12-16T08:00:00Z',
+          payload: { process_exit_body: '`job` exited', process_exit_failed: false, process_exit_code: 0 },
+        },
+      })
+      const answers = stream.messages.value.filter((message) => message.role === 'assistant')
+      expect(answers.map((message) => message.content)).toEqual(['开始运行'])
+      expect(stream.messages.value.at(-1)).toMatchObject({ origin: 'process', runId: 'run-wake', beginsConversationTurn: true })
+    } finally {
+      stream.dispose()
+      for (const s of spies) s.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+})

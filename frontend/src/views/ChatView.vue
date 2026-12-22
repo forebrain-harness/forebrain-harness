@@ -1759,6 +1759,7 @@ const {
   answerPeerHeld,
   lspRecommendation,
   pendingActionsVersion,
+  contextSignals,
   pendingInputPreview,
   subagentPendingInput,
   subagentReturnedDraft,
@@ -3008,11 +3009,19 @@ async function releasePeerMessage(held: PeerHeldRow) {
   const id = `peer-landing-${held.msgId}`
   peerLandingId.value = id
   const body = String(held.peerBody ?? '').trim() || String(held.preview ?? '').trim()
+  // The letter lands in the turn running now when the conversation is mid-run:
+  // it continues that run's turn. Released into an idle conversation it opens
+  // a new implicit turn of its own (plan 563); the engine's canonical delivery
+  // makes the same decision from the event's run.
+  const activeRun = String(contextSignals.value.activeRunId ?? '').trim()
+  const continues = isStreaming.value && activeRun !== ''
   messages.value = [...messages.value, {
     id,
     role: 'user',
     content: body,
     origin: 'peer',
+    ...(continues ? { runId: activeRun } : {}),
+    beginsConversationTurn: !continues,
     peerFromName: held.fromName ?? '',
     peerBody: body,
     peerMark: held.mark,

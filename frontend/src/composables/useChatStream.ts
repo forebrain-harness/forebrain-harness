@@ -107,6 +107,15 @@ export interface ChatMessage {
   /** Who wrote a user message on the person's behalf: 'heartbeat'. */
   origin?: string
   /**
+   * Whether this (activity) row opens a new conversation turn rather than
+   * continuing the one already being built (plan 563). Only a peer letter, a
+   * peer delivery note and a process exit note carry it: a real user prompt
+   * (and its heartbeat/cron twin) is a prompt boundary by its role, never by
+   * this field. It is a UI projection fact — never persisted, never inferred
+   * from prose.
+   */
+  beginsConversationTurn?: boolean
+  /**
    * A peer message's own facts (plan 200 §3), derived by the engine so the page
    * never parses an envelope or hashes a name: who wrote it, the body the
    * envelope carried, and the identity block's two characters and tone. A
@@ -1420,6 +1429,31 @@ export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?
 }
 
 /**
+ * isActivityUserOrigin reports whether a user-role row is a turn's own
+ * activity rather than a prompt the reader (or the scheduler) sent: a peer
+ * letter, a peer delivery note, a background process's exit note (plan 563).
+ */
+export function isActivityUserOrigin(origin: string | undefined): boolean {
+  return origin === 'peer' || origin === 'peer_status' || origin === 'process'
+}
+
+/**
+ * continuesOpenTurn decides whether an activity row belongs to the turn the
+ * previous rows were building, or opens a new implicit one (plan 563).
+ *
+ * The row's run is the turn boundary: the same run continues, a different run
+ * opens a new turn. A legacy row carrying no run id continues an open
+ * accumulator (the run it belongs to is the one being built), while a runless
+ * peer receipt always stays with the context it reports on — and a runless
+ * process note after a closed turn opens the turn its exit started.
+ */
+export function continuesOpenTurn(origin: string, rowRunId: string, openRunId: string, hasOpenTurn: boolean): boolean {
+  if (rowRunId) return openRunId ? rowRunId === openRunId : hasOpenTurn
+  if (origin === 'peer_status') return true
+  return hasOpenTurn
+}
+
+/**
  * conversationFromTranscript rebuilds the conversation from stored rows.
  *
  * A turn is one message, whatever number of rows the runtime wrote for it: the
@@ -1474,6 +1508,11 @@ export function conversationFromTranscript(
 
   const out: ChatMessage[] = []
   let turn: ChatMessage | null = null
+  // The run the conversation turn being rebuilt belongs to (plan 563): a
+  // peer, delivery or process row compares its own run with this one. It
+  // outlives the assistant accumulator, because a peer row closes that
+  // accumulator while the turn it sits in goes on.
+  let turnRunId = ''
   const drawn = new Set<string>()
   // Where the blocks of the last assistant row that issued calls begin: the
   // reasoning of that response is written after the row (the calls are flushed
@@ -1504,6 +1543,17 @@ export function conversationFromTranscript(
   rows.forEach((row, index) => {
     const role = roleOf(row)
     if (role === 'user') {
+      // A peer letter, a delivery note and a process exit note are activity
+      // rows of a turn, not prompts (plan 563): the reload has to keep which of
+      // them continues the run's turn and which opens a new implicit turn.
+      const origin = String(row.origin ?? '').trim()
+      const rowRunId = String(row.runId ?? '').trim()
+      const activityRow = isActivityUserOrigin(origin)
+      const begins = activityRow
+        ? !continuesOpenTurn(origin, rowRunId, turnRunId, Boolean(turn))
+        : undefined
+      if (!activityRow) turnRunId = ''
+      else if (begins) turnRunId = rowRunId
       closeTurn()
       const attachments = row.attachments ?? []
       out.push({
@@ -1512,6 +1562,7 @@ export function conversationFromTranscript(
         content: row.content ?? '',
         rowId: Number(row.rowId) || undefined,
         runId: String(row.runId ?? '').trim() || undefined,
+        ...(begins !== undefined ? { beginsConversationTurn: begins } : {}),
         ...(attachments.length ? { attachments } : {}),
         ...(row.memoryCitation ? { memoryCitation: row.memoryCitation } : {}),
         ...(row.origin ? { origin: row.origin } : {}),
@@ -1530,6 +1581,10 @@ export function conversationFromTranscript(
       })
       return
     }
+    // Every other row of a run keeps the turn's run in hand (plan 563): a peer
+    // or process row that follows compares its run with it.
+    const rowRun = String(row.runId ?? '').trim()
+    if (rowRun) turnRunId = rowRun
     if (role === 'goal') {
       // The server places each of a goal's lines where the live conversation
       // drew it; all of them belong to the turn working toward the goal.
@@ -4116,11 +4171,17 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     const failed = rawFailed === true
     const exitCode = optionalNumber(payload.processExitCode ?? payload.process_exit_code)
     const exitSignal = optionalNumber(payload.processExitSignal ?? payload.process_exit_signal)
+    // The note opens the turn its exit started: it names that turn's run, and
+    // the projection reads it as the first activity of a new turn even before
+    // the assistant host for that run has arrived (plan 563).
+    const runId = String(evt.runId ?? '').trim()
     const card: ChatMessage = {
       id: `process-exit-${String(evt.id ?? '').trim() || Date.now()}`,
       role: 'user',
       content: body,
       origin: 'process',
+      ...(runId ? { runId } : {}),
+      beginsConversationTurn: true,
       processExitBody: body,
       processExitFailed: failed,
       ...(exitCode !== undefined ? { processExitCode: exitCode } : {}),
@@ -4129,7 +4190,6 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     // The turn it started may already have its answer row (the announcement
     // arriving after turn_started, an out-of-order replay): the note is the
     // turn's first line either way, so it goes ahead of that row.
-    const runId = String(evt.runId ?? '').trim()
     const hostIndex = runId
       ? messages.value.findIndex((message) => message.role === 'assistant' && String(message.runId ?? '').trim() === runId)
       : -1
@@ -6226,12 +6286,24 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
         const processExitFailed = rawProcessFailed === undefined ? undefined : rawProcessFailed === true
         const processExitCode = optionalNumber(payload.processExitCode ?? payload.process_exit_code)
         const processExitSignal = optionalNumber(payload.processExitSignal ?? payload.process_exit_signal)
+        // A peer letter, delivery note or process exit note delivered into a
+        // running turn continues that turn; one delivered to an idle
+        // conversation opens a new implicit turn of its own (plan 563). The
+        // run's ownership is read off the answer the page is already holding
+        // for it — before its first token, too — or off the run this page's
+        // own send claimed.
+        const activityRow = isActivityUserOrigin(origin)
+        const hostRunId = String(messages.value.find((message) => message.id === assistantMessageId)?.runId ?? '').trim()
+        const continuesTurn = activityRow && (
+          !runId || hostRunId === runId || activeRunId === runId || sendOwnedRunIds.has(runId)
+        )
         const inserted: ChatMessage[] = [
           {
             id: userId,
             role: 'user',
             content: delivered.text,
             runId,
+            ...(activityRow ? { beginsConversationTurn: !continuesTurn } : {}),
             ...(origin ? { origin } : {}),
             ...(peerFromName ? { peerFromName } : {}),
             ...(peerBody ? { peerBody } : {}),
