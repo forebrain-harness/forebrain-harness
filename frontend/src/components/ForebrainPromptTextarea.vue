@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import type { HTMLAttributes } from 'vue'
-import { PromptInputAttachment, usePromptInput } from '@repo/elements/prompt-input'
+import { usePromptInput } from '@repo/elements/prompt-input'
 import { cn } from '@repo/shadcn-vue/lib/utils'
-import { Bot, ChevronLeft, ChevronRight, FileText, Folder, Image as ImageIcon, Paperclip, X } from 'lucide-vue-next'
-import { computed, nextTick, ref, watch } from 'vue'
+import { Bot, ChevronLeft, ChevronRight, FileText, Folder } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import AttachmentPreviewDialog from '@/components/chat/AttachmentPreviewDialog.vue'
+import ComposerAttachmentChip from '@/components/chat/ComposerAttachmentChip.vue'
 import { forebrainApi, type MentionCandidate, type SlashCommandRecord, type WorkspaceScope } from '@/lib/api'
 import { acceptSlash, parseMention, parseSlash } from '@/lib/composerTokens'
 import { mergeSubmissions, type ComposerSubmission, type PickedFile, type SubmittedAttachment } from '@/lib/composerSubmission'
@@ -259,6 +261,53 @@ function uploadedAttachmentLabel(attachment: SubmittedAttachment): string {
 function mentionImageLabel(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path
 }
+
+// A picture waiting in the composer — picked or uploaded — opens the shared
+// preview from its thumbnail, never a hover card over the text.
+const previewing = ref<{ name: string; url: string } | null>(null)
+function openPreview(name: string, url: string | undefined) {
+  if (url) previewing.value = { name, url }
+}
+
+// An upload's thumbnail is read through the app's own fetch seam (so the VS
+// Code panel draws it too, the way it draws every other gateway file) and
+// revoked with the chip.
+const uploadedPreviews = ref<Record<string, string>>({})
+const previewLoads = new Set<string>()
+async function loadUploadedPreview(attachment: SubmittedAttachment) {
+  const { fileId, mediaType } = attachment
+  if (!fileId || !mediaType.toLowerCase().startsWith('image/')) return
+  if (uploadedPreviews.value[fileId] || previewLoads.has(fileId)) return
+  previewLoads.add(fileId)
+  try {
+    const url = await forebrainApi.filePreviewUrl(fileId)
+    if (!url) return
+    if (!uploadedAttachments.value.some((item) => item.fileId === fileId)) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    uploadedPreviews.value = { ...uploadedPreviews.value, [fileId]: url }
+  } catch {
+    // No bytes: the chip keeps its plain image glyph.
+  } finally {
+    previewLoads.delete(fileId)
+  }
+}
+watch(uploadedAttachments, (list) => {
+  const live = new Set(list.map((attachment) => attachment.fileId))
+  for (const [fileId, url] of Object.entries(uploadedPreviews.value)) {
+    if (live.has(fileId)) continue
+    URL.revokeObjectURL(url)
+    const rest = { ...uploadedPreviews.value }
+    delete rest[fileId]
+    uploadedPreviews.value = rest
+  }
+  for (const attachment of list) void loadUploadedPreview(attachment)
+}, { immediate: true })
+onBeforeUnmount(() => {
+  for (const url of Object.values(uploadedPreviews.value)) URL.revokeObjectURL(url)
+  uploadedPreviews.value = {}
+})
 
 /** Put the caret in the composer, for a caller that has just moved the reader's
  *  attention there (an ask card's「和它聊聊」). */
@@ -834,30 +883,32 @@ function onRootRowClick(e: MouseEvent) {
     <ul v-if="files.length || uploadedAttachments.length || mentionImages.length" class="flex flex-wrap items-center gap-2 px-3 pt-3"
       :aria-label="t('prompt.attached')">
       <li v-for="file in files" :key="file.id">
-        <PromptInputAttachment :file="file" :remove-label="t('composer.removeAttachment')" />
+        <ComposerAttachmentChip
+          :name="file.filename || t('chat.attachment')"
+          :kind="(file.mediaType || '').startsWith('image/') ? 'image' : 'file'"
+          :preview-url="file.url ?? ''"
+          :preview-label="t('chat.attachmentPreview', { name: file.filename || t('chat.attachment') })"
+          :remove-label="t('composer.removeAttachment')"
+          @preview="openPreview(file.filename || t('chat.attachment'), file.url)"
+          @remove="removeFile(file.id)" />
       </li>
-      <li v-for="attachment in uploadedAttachments" :key="attachment.fileId"
-        class="inline-flex h-[26px] items-center gap-1.5 rounded-md border border-border bg-[var(--forebrain-bg-alt)] pl-2 pr-1 font-mono text-[11.5px] text-[var(--forebrain-text-2)]">
-        <ImageIcon v-if="attachment.mediaType.startsWith('image/')" class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <Paperclip v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span class="min-w-0 truncate" v-tip:top.trunc="uploadedAttachmentLabel(attachment)">{{ uploadedAttachmentLabel(attachment) }}</span>
-        <button type="button"
-          class="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-          :aria-label="t('prompt.removeAttached', { name: uploadedAttachmentLabel(attachment) })"
-          @click="removeUploadedAttachment(attachment.fileId)">
-          <X class="size-3.5" aria-hidden="true" />
-        </button>
+      <li v-for="attachment in uploadedAttachments" :key="attachment.fileId">
+        <ComposerAttachmentChip
+          :name="uploadedAttachmentLabel(attachment)"
+          :kind="attachment.mediaType.toLowerCase().startsWith('image/') ? 'image' : 'file'"
+          :preview-url="uploadedPreviews[attachment.fileId] ?? ''"
+          :preview-label="t('chat.attachmentPreview', { name: uploadedAttachmentLabel(attachment) })"
+          :remove-label="t('composer.removeAttachment')"
+          @preview="openPreview(uploadedAttachmentLabel(attachment), uploadedPreviews[attachment.fileId])"
+          @remove="removeUploadedAttachment(attachment.fileId)" />
       </li>
-      <li v-for="path in mentionImages" :key="path"
-        class="inline-flex h-[26px] items-center gap-1.5 rounded-md border border-border bg-[var(--forebrain-bg-alt)] pl-2 pr-1 font-mono text-[11.5px] text-[var(--forebrain-text-2)]">
-        <ImageIcon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span class="min-w-0 truncate" v-tip:top.trunc="path">{{ mentionImageLabel(path) }}</span>
-        <button type="button"
-          class="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-          :aria-label="t('prompt.removeAttached', { name: mentionImageLabel(path) })"
-          @click="removeMentionImage(path)">
-          <X class="size-3.5" aria-hidden="true" />
-        </button>
+      <li v-for="path in mentionImages" :key="path">
+        <ComposerAttachmentChip
+          :name="mentionImageLabel(path)"
+          kind="image"
+          :tip="path"
+          :remove-label="t('composer.removeAttachment')"
+          @remove="removeMentionImage(path)" />
       </li>
     </ul>
     <div class="relative">
@@ -986,5 +1037,9 @@ function onRootRowClick(e: MouseEvent) {
         </div>
       </template>
     </div>
+    <AttachmentPreviewDialog v-if="previewing"
+      :name="previewing.name" kind="image"
+      :url="previewing.url" :inline-url="previewing.url"
+      @close="previewing = null" />
   </div>
 </template>

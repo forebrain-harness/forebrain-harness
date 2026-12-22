@@ -4229,6 +4229,19 @@ export const forebrainApi = {
     return ''
   },
 
+  /**
+   * One uploaded image's bytes as an object URL a composer chip can draw and
+   * preview. It goes through the app's own fetch seam rather than an <img>
+   * URL, so the VS Code panel — which reaches the gateway only over its host
+   * bridge — gets the same picture the browser tab does.
+   */
+  async filePreviewUrl(fileId: string): Promise<string> {
+    if (!fileId) return ''
+    const res = await gatewayFetch(`/api/files/${encodeURIComponent(fileId)}/download?disposition=inline`)
+    if (!res.ok) throw new GatewayHttpError(res.status, await res.text())
+    return URL.createObjectURL(await res.blob())
+  },
+
   workspaceFileRawUrl(scope: WorkspaceScope, path: string): string {
     const params = new URLSearchParams({ path, ...workspaceScopeParams(scope) })
     return `/api/workspace/file/raw?${params.toString()}`

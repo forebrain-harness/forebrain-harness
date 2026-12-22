@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { PromptInputProvider, usePromptInput, type PromptInputContext } from '@repo/elements/prompt-input'
 
@@ -100,6 +100,74 @@ describe('ForebrainPromptTextarea', () => {
     await nextTick()
     expect(composer.vm.hasAttached()).toBe(false)
     expect(composer.findAll('li')).toHaveLength(0)
+  })
+
+  it('previews a picked picture from its thumbnail in the shared dialog', async () => {
+    const { wrapper, composer, context } = mountComposer()
+    context().addFiles([new File(['x'], 'shot.png', { type: 'image/png' })])
+    await nextTick()
+
+    const thumb = composer.get('button[aria-label="Preview shot.png"]')
+    expect(thumb.get('img').attributes('src')).toBe('blob:composer')
+    await thumb.trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[data-testid="attachment-preview-dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.querySelector('img')?.getAttribute('src')).toBe('blob:composer')
+    wrapper.unmount()
+  })
+
+  it('draws a plain image glyph, not a broken picture, when a picked picture cannot load', async () => {
+    const { wrapper, composer, context } = mountComposer()
+    context().addFiles([new File(['x'], 'shot.png', { type: 'image/png' })])
+    await nextTick()
+    await composer.get('img').trigger('error')
+    expect(composer.find('button[aria-label="Preview shot.png"]').exists()).toBe(false)
+    expect(composer.find('li').text()).toBe('shot.png')
+    wrapper.unmount()
+  })
+
+  it('draws an uploaded picture from its bytes and previews it from the thumbnail', async () => {
+    const preview = vi.spyOn(forebrainApi, 'filePreviewUrl').mockResolvedValue('blob:uploaded')
+    try {
+      const { wrapper, composer } = mountComposer()
+      composer.vm.restoreSubmission({
+        text: '',
+        attachments: [{ fileId: 'file-1', filename: 'shot.png', mediaType: 'image/png' }],
+        mentionImages: [],
+      })
+      await nextTick()
+      await flushPromises()
+      const thumb = composer.get('button[aria-label="Preview shot.png"]')
+      expect(thumb.get('img').attributes('src')).toBe('blob:uploaded')
+      await thumb.trigger('click')
+      await flushPromises()
+      const dialog = document.querySelector('[data-testid="attachment-preview-dialog"]')
+      expect(dialog?.querySelector('img')?.getAttribute('src')).toBe('blob:uploaded')
+      expect(preview).toHaveBeenCalledWith('file-1')
+      wrapper.unmount()
+    } finally {
+      preview.mockRestore()
+    }
+  })
+
+  it('keeps the plain glyph when an uploaded picture cannot be read', async () => {
+    const preview = vi.spyOn(forebrainApi, 'filePreviewUrl').mockRejectedValue(new Error('gone'))
+    try {
+      const { wrapper, composer } = mountComposer()
+      composer.vm.restoreSubmission({
+        text: '',
+        attachments: [{ fileId: 'file-1', filename: 'shot.png', mediaType: 'image/png' }],
+        mentionImages: [],
+      })
+      await nextTick()
+      await flushPromises()
+      expect(composer.find('button[aria-label="Preview shot.png"]').exists()).toBe(false)
+      expect(composer.find('li').text()).toBe('shot.png')
+      wrapper.unmount()
+    } finally {
+      preview.mockRestore()
+    }
   })
 
   // Pressing "/" opens the skill picker: the web offers no built-in command,

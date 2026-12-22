@@ -29,6 +29,8 @@ test('the native loader points assets at the webview base and seals them with a 
   assert.ok(out.includes('href="https://file+.vscode.resource/base/assets/index-def456.css"'));
   assert.ok(out.includes('script-src vscode-webview://webview'));
   assert.ok(out.includes("default-src 'none'"));
+  // A pasted or picked picture previews in place from a blob URL.
+  assert.match(out, /img-src vscode-webview:\/\/webview data: blob:/);
   // The CSP sits inside the head, before anything loads.
   assert.ok(out.indexOf('Content-Security-Policy') < out.indexOf('<script'));
   assert.ok(!out.includes('token='), 'the loader carries no token');

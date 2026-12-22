@@ -98,7 +98,7 @@ export function rewriteIndexHtml(html: string, cspSource: string, baseUrl: strin
     .split('href="./assets/').join(`href="${baseUrl}/assets/`);
   const csp =
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ` +
-    `script-src ${cspSource}; style-src ${cspSource} 'unsafe-inline'; img-src ${cspSource} data:; font-src ${cspSource}">`;
+    `script-src ${cspSource}; style-src ${cspSource} 'unsafe-inline'; img-src ${cspSource} data: blob:; font-src ${cspSource}">`;
   return withUris.includes('<head>') ? withUris.replace('<head>', `<head>${csp}`) : `${csp}${withUris}`;
 }
 

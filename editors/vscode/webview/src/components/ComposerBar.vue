@@ -59,6 +59,7 @@
               :suggestion="suggestion"
               :disabled="composerLocked"
               :scope="scope"
+              attach-save
               @queue-follow-up="emit('queue-follow-up')"
               @edit-last-queued="emit('edit-last-queued')"
               @interrupt-run="emit('interrupt-run')"

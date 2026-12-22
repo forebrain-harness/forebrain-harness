@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import ComposerBar from './ComposerBar.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
@@ -267,5 +267,23 @@ describe('the webview composer', () => {
     const line = wrapper.get('[data-testid="run-status-line"]')
     expect(line.text()).toContain('工作中')
     expect(line.text()).not.toContain('首 token')
+  })
+
+  it('hands a pasted screenshot to the save-to flow instead of keeping it in the composer', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:paste')
+    URL.revokeObjectURL = vi.fn()
+    const wrapper = bar()
+    const shot = new File(['png'], 'shot.png', { type: 'image/png' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { items: [{ kind: 'file', getAsFile: () => shot }] },
+    })
+    wrapper.get('textarea').element.dispatchEvent(paste)
+    await nextTick()
+
+    const picked = wrapper.emitted('files-picked')
+    expect(picked, 'the panel uploads it through its save-to dialog').toBeTruthy()
+    expect(picked![0][0]).toMatchObject([{ file: shot, filename: 'shot.png', mediaType: 'image/png', fromClipboard: true }])
+    expect(wrapper.find('button[aria-label="移除 shot.png"]').exists(), 'it is not left waiting in the composer').toBe(false)
   })
 })
