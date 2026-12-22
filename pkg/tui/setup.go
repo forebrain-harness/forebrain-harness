@@ -381,6 +381,115 @@ func providerChoiceHint(endpoint appcfg.ProviderEndpoint) string {
 	return strings.TrimSpace(endpoint.BaseURL)
 }
 
+// registryEndpointForChoice finds the registry endpoint a generated choice
+// stands for, matched by its base URL. The multi-endpoint sub-page reads its
+// columns from the registry rather than from choice.Label/Hint, so
+// providerChoice keeps its identity fields (choice memory, review, logs).
+func registryEndpointForChoice(choice providerChoice) (appcfg.ProviderEndpoint, bool) {
+	row, ok := appcfg.BuiltinProviderByID(choice.Provider)
+	if !ok {
+		return appcfg.ProviderEndpoint{}, false
+	}
+	want := strings.TrimRight(strings.TrimSpace(choice.DefaultBaseURL), "/")
+	for _, ep := range row.Endpoints {
+		if strings.TrimRight(ep.BaseURL, "/") == want {
+			return ep, true
+		}
+	}
+	return appcfg.ProviderEndpoint{}, false
+}
+
+// orderedEndpointChoices lays group.Options out contiguously under each
+// category's first-appearance order so richPickerState draws one heading per
+// category. Relative order within a category (and every order when the group
+// has no categories) stays the registry's.
+func orderedEndpointChoices(options []providerChoice) []providerChoice {
+	catOrder := make([]string, 0)
+	seen := map[string]bool{}
+	for _, o := range options {
+		c := ""
+		if ep, ok := registryEndpointForChoice(o); ok {
+			c = strings.TrimSpace(ep.Category)
+		}
+		if c != "" && !seen[c] {
+			seen[c] = true
+			catOrder = append(catOrder, c)
+		}
+	}
+	if len(catOrder) == 0 {
+		return append([]providerChoice(nil), options...)
+	}
+	out := make([]providerChoice, 0, len(options))
+	categoryOf := func(o providerChoice) string {
+		if ep, ok := registryEndpointForChoice(o); ok {
+			return strings.TrimSpace(ep.Category)
+		}
+		return ""
+	}
+	for _, cat := range catOrder {
+		for _, o := range options {
+			if categoryOf(o) == cat {
+				out = append(out, o)
+			}
+		}
+	}
+	for _, o := range options {
+		if categoryOf(o) == "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// providerEndpointSelectItem is one row of a multi-endpoint sub-page
+// (owner 2026-12-23, approved prototype opt1): Category is the plan group
+// heading, Label the short region (or cleaned label), Protocol the short
+// protocol tag from APIPath and Description the full request URL
+// ModelEndpointLabel(base, apiPath, false). ElideTail keeps apiPath whole if
+// even the narrowest URL form must be elided.
+func providerEndpointSelectItem(choice providerChoice) SelectItem {
+	apiPath := appcfg.APIPathChatCompletions
+	proto := "OpenAI"
+	if !choice.SupportsAPIPath {
+		apiPath = appcfg.APIPathAnthropicMessages
+		proto = "Anthropic"
+	}
+	label := choice.Label
+	category := ""
+	base := choice.DefaultBaseURL
+	if ep, ok := registryEndpointForChoice(choice); ok {
+		base = ep.BaseURL
+		if ep.APIPath != "" {
+			apiPath = ep.APIPath
+		}
+		proto = "OpenAI"
+		if apiPath == appcfg.APIPathAnthropicMessages {
+			proto = "Anthropic"
+		}
+		category = strings.TrimSpace(ep.Category)
+		label = strings.TrimSpace(ep.Region)
+		if label == "" {
+			label = strings.TrimSpace(ep.Label)
+		}
+		if apiPath == appcfg.APIPathChatCompletions {
+			label = strings.TrimSpace(strings.TrimSuffix(label, " (OpenAI Chat Completions)"))
+		}
+		if apiPath == appcfg.APIPathAnthropicMessages {
+			label = strings.TrimSpace(strings.TrimSuffix(label, " (Anthropic)"))
+		}
+		if label == "" {
+			label = choice.Label
+		}
+	}
+	return SelectItem{
+		Label:       label,
+		Description: turn.ModelEndpointLabel(base, apiPath, false),
+		Category:    category,
+		ElideTail:   apiPath,
+		Protocol:    proto,
+	}
+}
+
 // The model setup's pages. A flow walks the ones its choice needs, in the order
 // flowPages lists them, so the custom form's extra steps never appear for a
 // provider reached with a key, and a subscription ends on the models it offers.
@@ -1366,40 +1475,56 @@ func (s *llmSetup) pickProvider() (bool, error) {
 	rows := s.providerRows()
 	items := make([]SelectItem, len(rows))
 	chosen := -1 // the provider picked before, when the user came back here
+	groupRow := -1
 	for i, row := range rows {
 		items[i] = row.item
 		if providerRowHolds(row, s.choice) {
 			chosen = i
+			if row.group != nil && len(row.group.Options) > 1 {
+				groupRow = i
+			}
 		}
 	}
+	// Stepping back from a later page (such as the API key page) returns to the
+	// screen the person was last on: the multi-endpoint sub-page they picked
+	// from, with its cursor on that endpoint — not the provider list above it.
+	// Esc there then steps to the provider list on the group, and Esc on the
+	// provider list closes the setup (owner 2026-12-23: Esc goes back one page).
+	openEndpoints := s.back && groupRow >= 0
 	for {
-		idx, ok, err := s.cfg.Selector.SelectRich(title, items, chosen)
-		if err != nil || !ok || idx < 0 || idx >= len(rows) {
-			return false, err
+		if !openEndpoints {
+			idx, ok, err := s.cfg.Selector.SelectRich(title, items, chosen)
+			if err != nil || !ok || idx < 0 || idx >= len(rows) {
+				return false, err
+			}
+			chosen = idx
+			if rows[idx].group == nil {
+				s.setChoice(rows[idx].choice)
+				return true, nil
+			}
+			groupRow = idx
 		}
-		chosen = idx
-		if rows[idx].group == nil {
-			s.setChoice(rows[idx].choice)
-			return true, nil
-		}
-		group := *rows[idx].group
-		methods := make([]SelectItem, 0, len(group.Options))
+		group := *rows[groupRow].group
+		choices := orderedEndpointChoices(group.Options)
+		methods := make([]SelectItem, len(choices))
 		method := -1
-		for i, option := range group.Options {
-			methods = append(methods, SelectItem{Label: option.Label, Description: option.Hint})
+		for i, option := range choices {
+			methods[i] = providerEndpointSelectItem(option)
 			if option.Group == s.choice.Group && option.Label == s.choice.Label {
 				method = i
 			}
 		}
-		idx, ok, err = s.cfg.Selector.SelectRich(group.Label, methods, method)
+		idx, ok, err := selectEndpointPage(s.cfg.Selector, group.Label, methods, method)
 		if err != nil {
 			return false, err
 		}
-		if ok && idx >= 0 && idx < len(group.Options) {
-			s.setChoice(group.Options[idx])
+		if ok && idx >= 0 && idx < len(choices) {
+			s.setChoice(choices[idx])
 			return true, nil
 		}
-		// Esc on the endpoints goes back to the providers.
+		// Esc on the endpoints goes back to the providers, on this group.
+		chosen = groupRow
+		openEndpoints = false
 	}
 }
 

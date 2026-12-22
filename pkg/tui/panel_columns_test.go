@@ -349,3 +349,105 @@ func TestPanelChipsWrapWhole(t *testing.T) {
 		t.Fatalf("width 30 row 1 = %q", got)
 	}
 }
+
+// Endpoint sub-page rows stay one line per option at every width, with the
+// label in plain foreground, protocol in accent and URL in faint — even at
+// widths where ordinary two-column rows would stack into bright pairs.
+func TestEndpointPickerRowsStayOneLineAndStyled(t *testing.T) {
+	useANSI256ColorProfile(t)
+	var zaiGroup providerGroup
+	for _, g := range providerGroups {
+		if g.Label == "Z.AI" {
+			zaiGroup = g
+		}
+	}
+	choices := orderedEndpointChoices(zaiGroup.Options)
+	items := make([]SelectItem, len(choices))
+	for i, c := range choices {
+		items[i] = providerEndpointSelectItem(c)
+	}
+	p := &richPickerState{items: items, selectable: make([]int, 0, len(items)), noFilter: true, esc: "Esc to cancel", endpoint: true}
+	p.rebuildSelectable()
+	panel := p.panel("Z.AI")
+
+	for _, tc := range []struct{ width, rowsBudget int }{
+		{118, 19}, {86, 19}, {70, 19}, {118, 15}, {86, 15}, {70, 15},
+	} {
+		lay := panel.layout(tc.width, tc.rowsBudget, 0, true)
+		assertRowsFit(t, lay.lines, tc.width)
+		optionLines := 0
+		standardHeads, codingHeads := 0, 0
+		for _, raw := range lay.lines {
+			plain := stripANSI(raw)
+			if strings.Contains(plain, "·") {
+				t.Fatalf("middle dot connector on endpoint panel: %q", plain)
+			}
+			if strings.Contains(plain, "OpenAI") || strings.Contains(plain, "Anthropic") {
+				optionLines++
+				if !strings.Contains(plain, ".ai/") && !strings.Contains(plain, ".cn/") {
+					t.Fatalf("protocol and URL not on one line (width %d): %q", tc.width, plain)
+				}
+				if strings.Index(raw, "38;5;110") < 0 || strings.Index(raw, "\x1b[2m") < 0 {
+					t.Fatalf("row lacks accent protocol or faint URL SGR (width %d): %q", tc.width, raw)
+				}
+				if strings.Index(raw, "\x1b[2m") < strings.Index(raw, "38;5;110") {
+					t.Fatalf("faint style starts before protocol column: %q", raw)
+				}
+			}
+			if strings.TrimSpace(plain) == "Standard" {
+				standardHeads++
+			}
+			if strings.TrimSpace(plain) == "Coding Plan" {
+				codingHeads++
+			}
+		}
+		if optionLines != 6 || standardHeads != 1 || codingHeads != 1 {
+			t.Fatalf("width %d rows %d: optionLines=%d standardHeads=%d codingHeads=%d, want 6/1/1", tc.width, tc.rowsBudget, optionLines, standardHeads, codingHeads)
+		}
+		plainAll := stripANSI(strings.Join(lay.lines, "\n"))
+		if tc.width >= 86 {
+			for _, it := range items {
+				if !strings.Contains(plainAll, it.Description) {
+					t.Fatalf("width %d dropped full request URL %q:\n%s", tc.width, it.Description, plainAll)
+				}
+			}
+		}
+		if tc.rowsBudget == 15 && lay.maxTop != 0 {
+			t.Fatalf("width %d height-32 budget should fit 9 body rows without scrolling, maxTop=%d", tc.width, lay.maxTop)
+		}
+	}
+}
+
+// Two categories that share a best match rank must not interleave when their
+// rows have different individual ranks — interleaving would draw one group
+// heading twice.
+func TestRichPickerFilterCategoryOrderIsTransitive(t *testing.T) {
+	items := []SelectItem{
+		{Label: "zzz-a", Description: "contains an inside", Category: "A"},
+		{Label: "canary", Category: "B"},
+		{Label: "banana", Category: "A"},
+	}
+	p := &richPickerState{items: items, selectable: make([]int, 0, len(items)), noFilter: false}
+	p.filter.text = "an"
+	p.rebuildSelectable()
+	gotCats := []string{}
+	for _, idx := range p.selectable {
+		gotCats = append(gotCats, p.items[idx].Category)
+	}
+	if strings.Join(gotCats, ",") != "A,A,B" {
+		t.Fatalf("filtered category sequence = %v, want [A A B]", gotCats)
+	}
+	lay := p.panel("Test").layout(80, 0, 0, false)
+	countA, countB := 0, 0
+	for _, raw := range lay.lines {
+		switch strings.TrimSpace(stripANSI(raw)) {
+		case "A":
+			countA++
+		case "B":
+			countB++
+		}
+	}
+	if countA != 1 || countB != 1 {
+		t.Fatalf("category headings drawn A=%d B=%d, want 1 each", countA, countB)
+	}
+}

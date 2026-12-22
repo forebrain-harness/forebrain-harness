@@ -44,6 +44,13 @@ type ProviderEndpoint struct {
 	ChoiceLabel string
 	// Hint is the line under that choice. "" derives the endpoint's host.
 	Hint string
+	// Category and Region lay out the terminal's multi-endpoint sub-page
+	// (owner 2026-12-23 endpoint picker redesign): Category is the section
+	// heading ("" draws no heading) and Region is the row's short label in its
+	// own column ("" falls back to a cleaned Label). Other surfaces read
+	// Label/BaseURL/APIPath only and ignore both fields.
+	Category string
+	Region   string
 }
 
 // BuiltinModel is capability data for a provider the model catalog does not
@@ -175,21 +182,21 @@ var builtinProviders = []BuiltinProvider{
 		ID: "alibaba", Label: "Qwen Cloud", LabelZH: "通义千问",
 		APIKeyLabel: "Qwen API key",
 		Endpoints: []ProviderEndpoint{
-			{Label: "Standard China", LabelZH: "标准版国内", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIPath: APIPathChatCompletions},
-			{Label: "Standard Global", LabelZH: "标准版国际", BaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", APIPath: APIPathChatCompletions},
-			{Label: "Coding Plan China", LabelZH: "编程套餐国内", BaseURL: "https://coding.dashscope.aliyuncs.com/v1", APIPath: APIPathChatCompletions},
-			{Label: "Coding Plan Global", LabelZH: "编程套餐国际", BaseURL: "https://coding-intl.dashscope.aliyuncs.com/v1", APIPath: APIPathChatCompletions},
+			{Label: "Standard China", LabelZH: "标准版国内", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIPath: APIPathChatCompletions, Category: "Standard", Region: "China"},
+			{Label: "Standard Global", LabelZH: "标准版国际", BaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", APIPath: APIPathChatCompletions, Category: "Standard", Region: "Global"},
+			{Label: "Coding Plan China", LabelZH: "编程套餐国内", BaseURL: "https://coding.dashscope.aliyuncs.com/v1", APIPath: APIPathChatCompletions, Category: "Coding Plan", Region: "China"},
+			{Label: "Coding Plan Global", LabelZH: "编程套餐国际", BaseURL: "https://coding-intl.dashscope.aliyuncs.com/v1", APIPath: APIPathChatCompletions, Category: "Coding Plan", Region: "Global"},
 			// The same two clouds again as Messages endpoints (owner
 			// 2026-12-03): a plan's Anthropic-compatible twin is a separate
 			// choice, because the request shape is what the endpoint decides.
-			{Label: "Anthropic China", LabelZH: "Anthropic 兼容国内", BaseURL: "https://dashscope.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Anthropic Global", LabelZH: "Anthropic 兼容国际", BaseURL: "https://dashscope-intl.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan (Anthropic)", LabelZH: "编程套餐（Anthropic 兼容）", BaseURL: "https://coding.dashscope.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages},
+			{Label: "Anthropic China", LabelZH: "Anthropic 兼容国内", BaseURL: "https://dashscope.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages, Category: "Standard", Region: "China"},
+			{Label: "Anthropic Global", LabelZH: "Anthropic 兼容国际", BaseURL: "https://dashscope-intl.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages, Category: "Standard", Region: "Global"},
+			{Label: "Coding Plan (Anthropic)", LabelZH: "编程套餐（Anthropic 兼容）", BaseURL: "https://coding.dashscope.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages, Category: "Coding Plan", Region: "China"},
 			// Token Plan lives on its own host, keyed sk-sp-…; the workspace's
 			// own domain ({WorkspaceId}.cn-beijing.maas.aliyuncs.com) is issued
 			// per account and is reached through the custom form instead.
-			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", APIPath: APIPathChatCompletions},
-			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages},
+			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", APIPath: APIPathChatCompletions, Category: "Token Plan", Region: "China"},
+			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", APIPath: APIPathAnthropicMessages, Category: "Token Plan", Region: "China"},
 		},
 	},
 	{
@@ -238,30 +245,36 @@ var builtinProviders = []BuiltinProvider{
 			// The row a person picks names the model family, the key page
 			// names the vendor: both are today's wording.
 			ChoiceLabel: "Kimi API key",
+			Category:    "Open Platform", Region: "Global",
 		}, {
 			// The open platform's own domestic host (kimi.com/code/docs:
 			// 「Platform Comparison › Kimi 开放平台 › 国内」).
 			Label: "China", LabelZH: "国内",
-			BaseURL: "https://api.moonshot.cn/v1",
-			APIPath: APIPathChatCompletions,
+			BaseURL:  "https://api.moonshot.cn/v1",
+			APIPath:  APIPathChatCompletions,
+			Category: "Open Platform", Region: "China",
 		}, {
 			// Kimi Code is the membership plan, on hosts of its own, in both
 			// protocols (owner 2026-12-03: coding plans are registered too).
 			Label: "Kimi Code China", LabelZH: "Kimi Code 国内",
-			BaseURL: "https://api.kimi.com/coding/v1",
-			APIPath: APIPathChatCompletions,
+			BaseURL:  "https://api.kimi.com/coding/v1",
+			APIPath:  APIPathChatCompletions,
+			Category: "Kimi Code", Region: "China",
 		}, {
 			Label: "Kimi Code China (Anthropic)", LabelZH: "Kimi Code 国内（Anthropic 兼容）",
-			BaseURL: "https://api.kimi.com/coding",
-			APIPath: APIPathAnthropicMessages,
+			BaseURL:  "https://api.kimi.com/coding",
+			APIPath:  APIPathAnthropicMessages,
+			Category: "Kimi Code", Region: "China",
 		}, {
 			Label: "Kimi Code Global", LabelZH: "Kimi Code 国际",
-			BaseURL: "https://api.kimi.ai/coding/v1",
-			APIPath: APIPathChatCompletions,
+			BaseURL:  "https://api.kimi.ai/coding/v1",
+			APIPath:  APIPathChatCompletions,
+			Category: "Kimi Code", Region: "Global",
 		}, {
 			Label: "Kimi Code Global (Anthropic)", LabelZH: "Kimi Code 国际（Anthropic 兼容）",
-			BaseURL: "https://api.kimi.ai/coding",
-			APIPath: APIPathAnthropicMessages,
+			BaseURL:  "https://api.kimi.ai/coding",
+			APIPath:  APIPathAnthropicMessages,
+			Category: "Kimi Code", Region: "Global",
 		}},
 	},
 	{
@@ -272,26 +285,26 @@ var builtinProviders = []BuiltinProvider{
 		// protocol rather than as chat-compatible ones.
 		ID: "zhipuai", Label: "Z.AI", LabelZH: "智谱",
 		Endpoints: []ProviderEndpoint{
-			{BaseURL: "https://api.z.ai/api/paas/v4", APIPath: APIPathChatCompletions, Hint: "GLM via OpenAI-compatible endpoint"},
-			{Label: "Coding Plan Global", LabelZH: "Coding Plan国际", BaseURL: "https://api.z.ai/api/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan Global (OpenAI Chat Completions)", LabelZH: "Coding Plan国际（OpenAI Chat Completions）", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: APIPathChatCompletions},
-			{Label: "Coding Plan China", LabelZH: "Coding Plan国内", BaseURL: "https://open.bigmodel.cn/api/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan China (OpenAI Chat Completions)", LabelZH: "Coding Plan国内（OpenAI Chat Completions）", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", APIPath: APIPathChatCompletions},
-			{Label: "Standard China", LabelZH: "标准国内", BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIPath: APIPathChatCompletions},
+			{BaseURL: "https://api.z.ai/api/paas/v4", APIPath: APIPathChatCompletions, Hint: "GLM via OpenAI-compatible endpoint", Category: "Standard", Region: "Global"},
+			{Label: "Coding Plan Global", LabelZH: "Coding Plan国际", BaseURL: "https://api.z.ai/api/anthropic", APIPath: APIPathAnthropicMessages, Category: "Coding Plan", Region: "Global"},
+			{Label: "Coding Plan Global (OpenAI Chat Completions)", LabelZH: "Coding Plan国际（OpenAI Chat Completions）", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: APIPathChatCompletions, Category: "Coding Plan", Region: "Global"},
+			{Label: "Coding Plan China", LabelZH: "Coding Plan国内", BaseURL: "https://open.bigmodel.cn/api/anthropic", APIPath: APIPathAnthropicMessages, Category: "Coding Plan", Region: "China"},
+			{Label: "Coding Plan China (OpenAI Chat Completions)", LabelZH: "Coding Plan国内（OpenAI Chat Completions）", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", APIPath: APIPathChatCompletions, Category: "Coding Plan", Region: "China"},
+			{Label: "Standard China", LabelZH: "标准国内", BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIPath: APIPathChatCompletions, Category: "Standard", Region: "China"},
 		},
 	},
 	{
 		ID: "minimax", Label: "MiniMax", LabelZH: "MiniMax",
 		Endpoints: []ProviderEndpoint{
-			{Label: "Global", LabelZH: "国际站", BaseURL: "https://api.minimax.io/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (Global)"},
+			{Label: "Global", LabelZH: "国际站", BaseURL: "https://api.minimax.io/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (Global)", Region: "Global"},
 			// The domestic pay-as-you-go host and the M Plan subscription share
 			// api.minimax.cn (the keys differ: sk-… and sk-cp-…), so it is one
 			// pair of endpoints rather than a row per plan (owner 2026-12-03).
 			// api.minimaxi.com is the host the docs replaced; it gains no row
 			// (platform.minimax.cn/docs/m-plan/other-tools, owner 2026-12-04).
-			{Label: "CN", LabelZH: "国内", BaseURL: "https://api.minimax.cn/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (CN)"},
-			{Label: "CN (OpenAI Chat Completions)", LabelZH: "国内（OpenAI Chat Completions）", BaseURL: "https://api.minimax.cn/v1", APIPath: APIPathChatCompletions},
-			{Label: "Global (OpenAI Chat Completions)", LabelZH: "国际站（OpenAI Chat Completions）", BaseURL: "https://api.minimax.io/v1", APIPath: APIPathChatCompletions},
+			{Label: "CN", LabelZH: "国内", BaseURL: "https://api.minimax.cn/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (CN)", Region: "China"},
+			{Label: "CN (OpenAI Chat Completions)", LabelZH: "国内（OpenAI Chat Completions）", BaseURL: "https://api.minimax.cn/v1", APIPath: APIPathChatCompletions, Region: "China"},
+			{Label: "Global (OpenAI Chat Completions)", LabelZH: "国际站（OpenAI Chat Completions）", BaseURL: "https://api.minimax.io/v1", APIPath: APIPathChatCompletions, Region: "Global"},
 		},
 	},
 	{
@@ -299,8 +312,8 @@ var builtinProviders = []BuiltinProvider{
 		// longcat-2.5-preview, so no Models data is needed here.
 		ID: "meituan", Label: "Meituan LongCat", LabelZH: "美团 LongCat",
 		Endpoints: []ProviderEndpoint{
-			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
-			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages},
+			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions, Region: "Default"},
+			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages, Region: "Default"},
 		},
 	},
 	{
@@ -309,12 +322,12 @@ var builtinProviders = []BuiltinProvider{
 		// endpoint, and the manual acceptance list verifies it with a real key.
 		ID: "tencent", Label: "Tencent Cloud TokenHub", LabelZH: "腾讯云 TokenHub",
 		Endpoints: []ProviderEndpoint{
-			{Label: "China", LabelZH: "国内", BaseURL: "https://tokenhub.tencentmaas.com/v1", APIPath: APIPathChatCompletions},
-			{Label: "Global", LabelZH: "国际站", BaseURL: "https://tokenhub-intl.tencentmaas.com/v1", APIPath: APIPathChatCompletions},
+			{Label: "China", LabelZH: "国内", BaseURL: "https://tokenhub.tencentmaas.com/v1", APIPath: APIPathChatCompletions, Category: "Standard", Region: "China"},
+			{Label: "Global", LabelZH: "国际站", BaseURL: "https://tokenhub-intl.tencentmaas.com/v1", APIPath: APIPathChatCompletions, Category: "Standard", Region: "Global"},
 			// Token Plan is the subscription plan, on its own hosts and keyed
 			// sk-tp-… (cloud.tencent.com/document/product/1823/130119).
-			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://tokenhub.tencentmaas.com/plan/v3", APIPath: APIPathChatCompletions},
-			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://tokenhub.tencentmaas.com/plan/anthropic", APIPath: APIPathAnthropicMessages},
+			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://tokenhub.tencentmaas.com/plan/v3", APIPath: APIPathChatCompletions, Category: "Token Plan", Region: "China"},
+			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://tokenhub.tencentmaas.com/plan/anthropic", APIPath: APIPathAnthropicMessages, Category: "Token Plan", Region: "China"},
 		},
 	},
 	{
@@ -340,9 +353,9 @@ var builtinProviders = []BuiltinProvider{
 		ID: "stepfun", Label: "StepFun", LabelZH: "阶跃星辰",
 		APIKeyLabel: "Step API key",
 		Endpoints: []ProviderEndpoint{
-			{Label: "Pay-as-you-go", LabelZH: "按量付费", BaseURL: "https://api.stepfun.com/v1", APIPath: APIPathChatCompletions},
-			{Label: "Step Plan", LabelZH: "Step Plan", BaseURL: "https://api.stepfun.com/step_plan/v1", APIPath: APIPathChatCompletions},
-			{Label: "Step Plan (Anthropic)", LabelZH: "Step Plan（Anthropic 兼容）", BaseURL: "https://api.stepfun.com/step_plan", APIPath: APIPathAnthropicMessages},
+			{Label: "Pay-as-you-go", LabelZH: "按量付费", BaseURL: "https://api.stepfun.com/v1", APIPath: APIPathChatCompletions, Category: "Pay as you go", Region: "China"},
+			{Label: "Step Plan", LabelZH: "Step Plan", BaseURL: "https://api.stepfun.com/step_plan/v1", APIPath: APIPathChatCompletions, Category: "Step Plan", Region: "China"},
+			{Label: "Step Plan (Anthropic)", LabelZH: "Step Plan（Anthropic 兼容）", BaseURL: "https://api.stepfun.com/step_plan", APIPath: APIPathAnthropicMessages, Category: "Step Plan", Region: "China"},
 		},
 	},
 	{
@@ -352,11 +365,11 @@ var builtinProviders = []BuiltinProvider{
 		// plan model table is capability data here.
 		ID: "volcengine", Label: "Volcengine Ark", LabelZH: "火山方舟",
 		Endpoints: []ProviderEndpoint{
-			{Label: "Coding Plan", LabelZH: "Coding Plan", BaseURL: "https://ark.cn-beijing.volces.com/api/coding", APIPath: APIPathAnthropicMessages},
-			{Label: "Agent Plan", LabelZH: "Agent Plan", BaseURL: "https://ark.cn-beijing.volces.com/api/plan", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan OpenAI", LabelZH: "Coding Plan OpenAI Chat Completions", BaseURL: "https://ark.cn-beijing.volces.com/api/coding/v3", APIPath: APIPathChatCompletions},
-			{Label: "Agent Plan OpenAI", LabelZH: "Agent Plan OpenAI Chat Completions", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3", APIPath: APIPathChatCompletions},
-			{Label: "Pay as you go", LabelZH: "按量付费", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIPath: APIPathChatCompletions},
+			{Label: "Coding Plan", LabelZH: "Coding Plan", BaseURL: "https://ark.cn-beijing.volces.com/api/coding", APIPath: APIPathAnthropicMessages, Category: "Coding Plan", Region: "China"},
+			{Label: "Agent Plan", LabelZH: "Agent Plan", BaseURL: "https://ark.cn-beijing.volces.com/api/plan", APIPath: APIPathAnthropicMessages, Category: "Agent Plan", Region: "China"},
+			{Label: "Coding Plan OpenAI", LabelZH: "Coding Plan OpenAI Chat Completions", BaseURL: "https://ark.cn-beijing.volces.com/api/coding/v3", APIPath: APIPathChatCompletions, Category: "Coding Plan", Region: "China"},
+			{Label: "Agent Plan OpenAI", LabelZH: "Agent Plan OpenAI Chat Completions", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3", APIPath: APIPathChatCompletions, Category: "Agent Plan", Region: "China"},
+			{Label: "Pay as you go", LabelZH: "按量付费", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIPath: APIPathChatCompletions, Category: "Pay as you go", Region: "China"},
 		},
 		Models: []BuiltinModel{
 			{ID: "doubao-seed-evolving", ContextWindow: 1024000, MaxOutput: 256000, Images: true},

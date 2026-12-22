@@ -90,15 +90,15 @@ func TestBuiltinProviderRegistryShape(t *testing.T) {
 func TestBuiltinProviderNewProviderEndpoints(t *testing.T) {
 	cases := map[string][]ProviderEndpoint{
 		"meituan": {
-			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
-			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages},
+			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions, Region: "Default"},
+			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages, Region: "Default"},
 		},
 		"tencent": {
-			{Label: "China", LabelZH: "国内", BaseURL: "https://tokenhub.tencentmaas.com/v1", APIPath: APIPathChatCompletions},
-			{Label: "Global", LabelZH: "国际站", BaseURL: "https://tokenhub-intl.tencentmaas.com/v1", APIPath: APIPathChatCompletions},
+			{Label: "China", LabelZH: "国内", BaseURL: "https://tokenhub.tencentmaas.com/v1", APIPath: APIPathChatCompletions, Category: "Standard", Region: "China"},
+			{Label: "Global", LabelZH: "国际站", BaseURL: "https://tokenhub-intl.tencentmaas.com/v1", APIPath: APIPathChatCompletions, Category: "Standard", Region: "Global"},
 			// The Token Plan hosts plan 434 added, in the registry's order.
-			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://tokenhub.tencentmaas.com/plan/v3", APIPath: APIPathChatCompletions},
-			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://tokenhub.tencentmaas.com/plan/anthropic", APIPath: APIPathAnthropicMessages},
+			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://tokenhub.tencentmaas.com/plan/v3", APIPath: APIPathChatCompletions, Category: "Token Plan", Region: "China"},
+			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://tokenhub.tencentmaas.com/plan/anthropic", APIPath: APIPathAnthropicMessages, Category: "Token Plan", Region: "China"},
 		},
 	}
 	for id, want := range cases {

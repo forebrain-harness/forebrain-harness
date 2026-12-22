@@ -1,0 +1,1126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Forebrain Harness /connect Z.AI 接入点选择器重设计原型</title>
+<style>
+:root{
+  --page:#0c1015;--card:#11161d;--line:#222b37;--ink:#d6dee8;--mut:#8794a5;
+  --acc:#87afd7;--acc-dim:#5c7a99;--ok:#5faf00;--warn:#ffaf00;--bad:#ff5f5f;
+  --tbg:#101318;--lh:20px;
+}
+*{box-sizing:border-box}
+
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.65 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif}
+button{font:inherit;cursor:pointer}
+button:focus-visible,.term:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;color:var(--acc);background:#161d27;padding:1px 5px;border-radius:4px}
+.wrap{max-width:1460px;margin:0 auto;padding:28px 26px 64px}
+header.top{margin-bottom:20px}
+.eyebrow{font-size:11px;letter-spacing:.14em;color:var(--acc-dim);margin-bottom:6px}
+h1{font-size:23px;line-height:1.3;margin:0 0 8px;letter-spacing:.2px}
+.badge{display:inline-block;border:1px solid #624a27;color:#d9ae70;background:#292116;border-radius:4px;font-size:11px;padding:2px 8px;margin-left:10px;vertical-align:3px;letter-spacing:0}
+.sub{color:var(--mut);max-width:1080px}
+.layout{display:grid;grid-template-columns:268px minmax(0,1fr);gap:22px;align-items:start}
+nav{position:sticky;top:18px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 10px;max-height:calc(100vh - 36px);overflow:auto}
+nav .g{color:var(--acc-dim);font-size:11px;letter-spacing:.12em;margin:14px 8px 6px}
+nav .g:first-child{margin-top:2px}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ink);font-size:13px;padding:8px 9px;border-radius:7px;line-height:1.45}
+nav button:hover{background:#18202b}
+nav button.on{background:#1b2634;color:#fff;box-shadow:inset 2px 0 0 var(--acc)}
+nav .tag{display:inline-block;font-size:11px;color:var(--acc);border:1px solid #2c4358;border-radius:4px;padding:0 5px;margin-left:6px;vertical-align:1px}
+nav .nav-foot{border-top:1px solid var(--line);margin:14px 8px 0;padding-top:10px;font-size:12px;color:var(--mut)}
+.stage{min-width:0}
+.bar{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.bar h2{font-size:16px;margin:0;font-weight:600}
+.dims{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--mut);font-size:12px;flex-wrap:wrap}
+.dims button,.small-btn{background:var(--card);border:1px solid var(--line);color:var(--mut);border-radius:6px;padding:3px 9px;font-size:12px}
+.dims button.on,.small-btn.on{color:var(--acc);border-color:var(--acc-dim);background:#15202c}
+.toolbar{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px;display:flex;flex-direction:column;gap:8px}
+.trow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--mut)}
+.trow .lbl{min-width:96px;color:var(--ink);font-weight:500}
+.seg{display:inline-flex;flex-wrap:wrap;gap:6px}
+.seg button{background:#141b24;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:4px 10px;font-size:12px}
+.seg button:hover{border-color:var(--acc-dim)}
+.seg button.on{background:#1b2a3b;border-color:var(--acc-dim);color:var(--acc);font-weight:600}
+.term{background:var(--tbg);border:1px solid #26303d;border-radius:12px;overflow:hidden;box-shadow:0 18px 50px #0007;width:100%;max-width:100%}
+.thead{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid #1e2631;color:var(--mut);font-size:12px;background:#0e1218}
+.dot{width:9px;height:9px;border-radius:50%;background:#2c3745}
+.tt{margin-left:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.kb{margin-left:auto;color:var(--acc-dim);font-size:12px}
+.screen{padding:10px 0 12px;overflow-x:auto}
+.grid{font-family:ui-monospace,SFMono-Regular,"SF Mono","Fira Code",Menlo,Consolas,monospace;font-size:13px;line-height:var(--lh);width:max-content;min-width:100%;font-variant-ligatures:none}
+.row{white-space:pre;height:var(--lh);padding:0 8px}
+.row[data-vi]{cursor:pointer}
+.row[data-vi]:hover{background:#17202b}
+.fg110{color:#87afd7}.fg245{color:#8a8a8a}.fg244{color:#808080}.fg249{color:#b2b2b2}.fg252{color:#d0d0d0}.fg90{color:#808080}
+.fg70{color:#5faf00}.fg214{color:#ffaf00}.fg203{color:#ff5f5f}
+.bg238{background:#444444}
+.b{font-weight:700}
+.ft{opacity:.52}
+.rev{background:#d0d0d0;color:#101318;opacity:1}
+.metrics{margin-top:10px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:12px;color:var(--mut);display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 18px}
+.metrics b{color:var(--ink);font-weight:600}
+.pill{display:inline-block;border-radius:4px;padding:0 6px;font-size:11px;margin-right:4px}
+.pill.ok{background:#182b12;color:#8fd460;border:1px solid #2f5222}
+.pill.warn{background:#2b2210;color:#f2bf63;border:1px solid #5c451d}
+.pill.bad{background:#2d1717;color:#ff8c8c;border:1px solid #5c2b2b}
+.cap{margin-top:12px;color:var(--mut);font-size:13px;max-width:1080px}
+.cap b{color:var(--ink);font-weight:600}
+.keys{margin-top:10px;color:var(--acc-dim);font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.key{background:#18202b;border:1px solid #2a3542;border-bottom-width:2px;border-radius:4px;padding:1px 9px;font:12px ui-monospace,Menlo,monospace;color:var(--ink)}
+.key:hover{border-color:var(--acc-dim)}
+h3.sec{font-size:15px;margin:30px 0 12px;color:var(--ink)}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card h4{font-size:13px;color:var(--acc);margin:0 0 8px}
+.card p,.card li{font-size:12.5px;color:var(--mut);margin:6px 0}
+.card ul{padding-left:18px;margin:6px 0}
+.tblwrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+table.cmp{border-collapse:collapse;width:100%;min-width:860px;font-size:12.5px}
+table.cmp th,table.cmp td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+table.cmp th{color:var(--acc);font-weight:600;background:#141b24;white-space:nowrap}
+table.cmp tr:last-child td{border-bottom:0}
+table.cmp td{color:var(--mut)}
+table.cmp td b{color:var(--ink)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:980px){.layout{grid-template-columns:1fr}nav{position:static;max-height:250px}.wrap{padding:20px 14px 44px}.dims{margin-left:0}.kb{display:none}.lbl{min-width:0!important}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="eyebrow">FOREBRAIN HARNESS / TUI PROTOTYPE REVIEW</div>
+    <h1>/connect Z.AI 接入点（API key 子页）选择器重设计<span class="badge">方案 1 已实施 · 当前现状参照</span></h1>
+    <div class="sub">
+      owner 已确认并实施：<b>方案 1（套餐分组三列）+ 完整请求 URL + Key 页保持现状不回显地址</b>。默认打开即当前生产效果；方案 2/3 与「现状对照」保留作未采用方案参考。
+      不动 <code>/connect</code> 首页结构，也不改 endpoint 的 BaseURL / APIPath / 保存语义。下方终端可直接点击聚焦后按 <code>↑</code> <code>↓</code> <code>Enter</code> <code>Esc</code>（≥8 行分组支持直接打字过滤），也可点击行选中、再点一次确认。
+      本页不联网、不读取或写入真实配置，API key 仅内存掩码演示，请勿输入真实密钥。
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav id="nav" aria-label="原型场景"></nav>
+    <main class="stage">
+      <div class="bar">
+        <h2 id="scene-title"></h2>
+        <div class="dims" aria-label="终端尺寸">
+          <span>宽</span>
+          <button type="button" data-cols="120">120 列</button>
+          <button type="button" data-cols="88">88 列</button>
+          <button type="button" data-cols="72">72 列</button>
+          <span style="margin-left:6px">高</span>
+          <button type="button" data-rows="40">40 行</button>
+          <button type="button" data-rows="32">32 行</button>
+        </div>
+      </div>
+
+      <div class="toolbar" aria-label="方案与显示参数">
+        <div class="trow">
+          <span class="lbl">Z.AI 方案切换</span>
+          <div class="seg" id="opt-switch">
+            <button type="button" data-opt="opt1">方案 1：套餐分组三列（已实施）</button>
+            <button type="button" data-opt="opt2">方案 2：平铺紧凑三列（未采用）</button>
+            <button type="button" data-opt="opt3">方案 3：地域分组两行块（未采用）</button>
+            <button type="button" data-opt="before">旧版对照（重设计前）</button>
+          </div>
+          <button type="button" class="small-btn" id="reset-btn" style="margin-left:auto">重置当前流程</button>
+        </div>
+        <div class="trow">
+          <span class="lbl">地址列内容</span>
+          <div class="seg" id="url-switch">
+            <button type="button" data-urlmode="full">完整请求 URL（base + apiPath）</button>
+            <button type="button" data-urlmode="base">Base URL（协议已在左列）</button>
+          </div>
+        </div>
+        <div class="trow">
+          <span class="lbl">Key 页地址回显</span>
+          <div class="seg" id="keyecho-switch">
+            <button type="button" data-keyecho="0">关闭（已确认保持现状）</button>
+            <button type="button" data-keyecho="1">开启（仅对照，未实施）</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="term" id="terminal" tabindex="0" role="application" aria-label="可交互的 Forebrain TUI 原型。方向键移动，回车确认，Esc 返回。">
+        <div class="thead">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="tt" id="terminal-title">forebrain</span>
+          <span class="kb">点击此处后可直接按键盘</span>
+        </div>
+        <div class="screen"><div class="grid" id="grid"></div></div>
+      </div>
+
+      <div class="metrics" id="metrics" aria-label="原型辅助指标"></div>
+      <div class="cap" id="caption"></div>
+
+      <div class="keys" aria-label="模拟按键">
+        <span>模拟按键</span>
+        <button type="button" class="key" data-key="Up">↑</button>
+        <button type="button" class="key" data-key="Down">↓</button>
+        <button type="button" class="key" data-key="Enter">Enter</button>
+        <button type="button" class="key" data-key="Esc">Esc</button>
+        <button type="button" class="key" data-key="Backspace">⌫</button>
+        <span id="keys-note">点击终端或上方按键操作；在带过滤框的分组里可直接按字母数字过滤。</span>
+      </div>
+    </main>
+  </div>
+
+  <h3 class="sec">为什么现在这么乱：源码根因（已逐行核对，非终端太窄）</h3>
+  <div class="grid3">
+    <section class="card">
+      <h4>1. 一条长标签把整列拖成上下堆叠</h4>
+      <p><code>slashPanel.layout</code>（<code>pkg/tui/render.go</code>）规定：只要任何一行的 <code>col</code> 宽于 <code>colW = min(colWidth, (width-leadW)*2/5)</code>，整列所有行都走 <code>columnRowsStacked</code>。</p>
+      <p>Z.AI 第 3 项 <code>Coding Plan Global (OpenAI Chat Completions)</code> 长达 <b>43 格</b>，而列宽上限 <code>panelNameColumnMax = 40</code>：<code>colW</code> 永远 ≤ 40 &lt; 43。所以<b>无论终端拉多宽，Z.AI 子页都强制 6 项变 12 行</b>，不是窗口窄才发生。</p>
+    </section>
+    <section class="card">
+      <h4>2. 说明列没上 faint 样式，和标题同色同左缘</h4>
+      <p>子页调用 <code>selectableColumnsValue</code> 时 <code>panelLine.style</code> 为 <code>nil</code>，于是堆叠后的第二行（hint）用终端默认亮色绘制，和第一行 label 颜色完全一样；且 <code>columnRowsStacked</code> 让第二行缩进与 label 左缘对齐（同样 2 格）。</p>
+      <p>结果就是你截图里的效果：12 行等亮白字，唯一线索只剩哪一行左边有 <code>❯</code>，上下行极易错配成「上一项的说明属于下一项」。</p>
+    </section>
+    <section class="card">
+      <h4>3. 数据被压扁成混乱字符串，协议反而看不见</h4>
+      <p>Z.AI 的 6 条线路本质是三个独立维度的组合：<b>套餐</b>（Standard 按量 / Coding Plan）× <b>地域</b>（Global / China）× <b>协议</b>（Anthropic Messages / OpenAI Chat Completions）。</p>
+      <p>现状 label 有的写 <code>Z.AI API key</code>（不含地域和套餐），有的把 <code>(OpenAI Chat Completions)</code> 26 格括号塞进名字；而 <code>providerChoiceHint</code> 有 Hint 显示句子、没 Hint 只显示裸 host——<code>Coding Plan Global</code> 实际是 Anthropic 协议却只标 <code>api.z.ai</code>，与同 host 的 OpenAI 线路无法靠 hint 区分。</p>
+    </section>
+  </div>
+
+  <h3 class="sec">三个方案横向对比</h3>
+  <div class="tblwrap">
+    <table class="cmp">
+      <thead>
+        <tr><th>维度</th><th>方案 1（推荐）套餐分组三列</th><th>方案 2 平铺紧凑三列</th><th>方案 3 地域分组两行块</th><th>现状</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><b>信息组织</b></td><td><code>Category</code> 组标题放套餐（Standard / Coding Plan），组内 <code>Label</code> 只写地域（Global / China），协议独立成列，URL 在 faint 列</td><td>无组标题，<code>Label</code> 为规范化的套餐+地域短名（去掉协议括号后缀），协议独立成列，URL 在 faint 列</td><td><code>Category</code> 组标题放地域（Global / China），每项两行：第一行 bold accent 的「套餐 协议」，第二行 faint 完整地址</td><td>扁平列表，label 与 hint 混排</td></tr>
+        <tr><td><b>视觉分层</b></td><td>白字地域 ｜ 蓝字协议 ｜ 暗色 URL，三种角色一眼可辨</td><td>同左；额外靠列对齐，无组头跳读</td><td>蓝粗体标题行 vs 暗色 URL 行（<code>panelTitleStyle</code> / <code>panelHintStyle</code> 对比强烈）</td><td>全部默认亮色、同左缘</td></tr>
+        <tr><td><b>正文行数（Z.AI）</b></td><td>9 行（2 组头 + 1 空行 + 6 选项）</td><td><b>6 行</b>（最省半屏预算）</td><td>15 行（2 组头 + 2 空行 + 12 内容行）</td><td>12 行（6 项全被堆成两行）</td></tr>
+        <tr><td><b>40 行高终端（预算 15 行）</b></td><td>不滚动，余 6 行</td><td>不滚动，余 9 行</td><td>刚好塞满 15 行，无任何余量</td><td>不滚动，余 3 行</td></tr>
+        <tr><td><b>32 行高终端（预算 11 行）</b></td><td><b>不滚动</b></td><td><b>不滚动</b></td><td>正文超预算 4 行，出现 ↑/↓ more 滚动提示，非焦点地域组被挤出视野</td><td>正文超预算 1 行，需滚动才能同屏看全</td></tr>
+        <tr><td><b>选项文字是否唯一可辨</b></td><td>组内 Global/China 会重复出现，但同行协议列立即区分（Coding Plan 下 Global Anthropic vs Global OpenAI 一目了然）</td><td>Coding Plan Global 两行标签相同，靠紧邻的蓝色协议列区分；无跨行误读风险</td><td>每行标题自带套餐+协议，单行标题即唯一</td><td>两行拆开看易错配；Global 协议缺失</td></tr>
+        <tr><td><b>推广到其它厂商</b></td><td>套餐×地域×协议结构清晰的厂商（Z.AI、Qwen、Volcengine）最顺；MiniMax 等无套餐分组时退化为无组三列</td><td><b>最通用</b>：规则只依赖 <code>endpoint.Label</code> 去括号后缀 + <code>endpoint.APIPath</code> 推导协议，无需逐厂商设计分组</td><td>通用但所有厂商子页行数翻倍</td><td>—</td></tr>
+        <tr><td><b>生产改动面</b></td><td>除通用三列外，还需给子页设置 <code>SelectItem.Category</code>（<code>richPickerState</code> 原生已支持分组标题）</td><td>最小：集中在 <code>setup.go</code> 子页 items 组装 + 一个三列/不堆叠渲染开关 + 描述 faint 样式</td><td>复用现有 <code>selectableBlock</code> 思路（需加组 Category、调详情缩进、禁用堆叠），改动中等</td><td>—</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 class="sec">实施红线与待确认决策（确认原型后一并锁进计划）</h3>
+  <div class="grid3">
+    <section class="card">
+      <h4>已遵守的历史裁决与文案红线</h4>
+      <ul>
+        <li><b>首页不加右侧说明</b>：本原型首页仅作导航演示，API-key 组行只显示名字；本次设计对象是二级接入点子页。</li>
+        <li><b>子页标题只写组名</b>：标题就是 <code>Z.AI</code>，不恢复副标题（2026-11-16 判副标题冗余删除）。</li>
+        <li><b>无 <code>·</code> 连接符</b>：列之间用空格列距分隔，全文案零中点。</li>
+        <li><b>底部按键提示全小写且名实相符</b>：端点子页底部为 <code>↑/↓ to navigate enter to confirm esc to go back</code>（owner 2026-12-23 确认由 <code>esc to cancel</code> 改为 <code>esc to go back</code>），首页仍为 <code>esc to cancel</code>。</li>
+        <li><b>地址说明用 <code>ModelEndpointLabel</code></b>：默认展示完整请求 URL（含 <code>/chat/completions</code> 或 <code>/v1/messages</code>），不再退化为裸 host；窄屏统一降级为去 <code>https://</code> 或 Base URL，仍单行不折行。</li>
+        <li><b>Esc 逐页返回与光标记忆（已修复并真机核对）</b>：修复了原先把两个全屏 picker 塞进同一 <code>setupPageProvider</code> 索引导致 Key 页 Esc 跳过子页的缺陷，并启用原先只写不读的 <code>s.back</code>。现在 Key 页 Esc → 端点子页光标在刚选线路；子页 Esc → 首页光标在 Z.AI；首页 Esc → 关闭。单线路厂商（无子页）仍回首页。</li>
+        <li><b>过滤框阈值不变</b>：<code>pickerFilterMinRows = 8</code>，Z.AI 6 行不出过滤框，Qwen 9 行自动出过滤框（⌕，bg238，失焦时隐藏行 <code>❯</code>）。</li>
+      </ul>
+    </section>
+    <section class="card">
+      <h4>实际生产落点（已按此实施）</h4>
+      <ul>
+        <li><code>pkg/config/provider_registry.go</code>：<code>ProviderEndpoint</code> 新增 <code>Category</code> / <code>Region</code> 两个 TUI 展示字段；BaseURL / APIPath / Label / ChoiceLabel / Hint 全不动，gateway Web API 投影不受影响。</li>
+        <li><code>pkg/tui/setup.go</code>：子页经 <code>orderedEndpointChoices</code> 按套餐首次出现顺序聚组，<code>providerEndpointSelectItem</code> 生成 <code>SelectItem</code>（Label=Region，Protocol 由 APIPath 推导，Description=<code>ModelEndpointLabel</code> 完整请求 URL，Category=套餐）；返回索引经 <code>choices</code> 映射回选项，<code>method</code> 默认光标仍按原身份字段匹配。</li>
+        <li><code>pkg/tui/tabbed_picker.go</code> / <code>overlays.go</code>：新增 <code>SelectEndpointPage</code> 能力接口与回退探测（无此能力的 selector 走原 <code>SelectRich</code>）；<code>richPickerState.endpoint</code> 只作用于该子页，过滤匹配额外纳入 Category 与 Protocol。</li>
+        <li><code>pkg/tui/panel_columns.go</code> / <code>render.go</code>：新增 <code>selectableEndpoint</code> 与 <code>endpointRow</code>（名字默认色、协议 accent 蓝、URL faint；整页统一列宽与 URL 三档降级，永不堆叠换行），<b>未改全局 <code>selectableColumnsValue</code></b>，<code>/config</code> 与 <code>/model</code> 行样式不变。</li>
+        <li><code>pkg/tui/channels.go</code>：<code>SelectItem</code> 新增可选 <code>Protocol</code> 字段（仅端点子页填写）。</li>
+      </ul>
+    </section>
+    <section class="card">
+      <h4>owner 最终裁决（已实施）与本期一并修复项</h4>
+      <ul>
+        <li><b>最终方案</b>：方案 1（套餐分组三列）+ 完整请求 URL（<code>ModelEndpointLabel</code>，窄屏才逐级去 scheme / 去 apiPath）+ <b>Key 页保持现状不回显地址</b>。上方开关仅供对照，默认状态即生产行为。</li>
+        <li><b>相邻修复 1（分类排序传递性）</b>：<code>rebuildSelectable</code> 原先在两个分类最佳 rank 相同时按组内 item rank 混排，过滤可能导致分类交错、重复画组标题；现改为跨分类恒按 <code>(categoryRank, categoryOrder)</code> 排序，端点分组页与订阅模型选择器同时受益。</li>
+        <li><b>相邻修复 2（标签列去重与一致）</b>：Meituan 补 <code>Region: "Default"</code>（不再让 <code>OpenAI Chat Completions</code> 标签与协议列重复），MiniMax 地域统一用 <code>China</code>（原为 <code>CN</code>）。</li>
+        <li><b>相邻修复 3（预存失败测试）</b>：<code>TestSetupPickModelListsTheProvidersModels</code> 在 HEAD 基线（overlay 验证）上就因脚本漏给后续页面答案必报 <code>unknown reasoning effort</code>，已改为脚本只给前三个 SelectRich 答案、后续 Select 走页面默认值。</li>
+      </ul>
+    </section>
+  </div>
+</div>
+<div id="announcement" class="sr-only" aria-live="polite"></div>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const charWidth = c => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1;
+const dispW = s => [...String(s)].reduce((n, c) => n + charWidth(c), 0);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rep = (s, n) => s.repeat(Math.max(0, n));
+const API_CHAT = '/chat/completions';
+const API_MSG = '/v1/messages';
+
+/* 面板调色板（pkg/tui/render.go）：110 accent、默认前景、faint 提示。 */
+const TXT = '', ACC = 'fg110', TITLE = 'fg110 b', HINT = 'ft', FG90 = 'fg90', FG244 = 'fg244', FG245 = 'fg245', FG70 = 'fg70', FG214 = 'fg214';
+
+/* 真实注册表数据（pkg/config/provider_registry.go，逐条抄录 BaseURL / APIPath / Label / Hint / ChoiceLabel）。 */
+function ep(o) { return Object.assign({ apiPath: API_CHAT, label: '', choiceLabel: '', hint: '', plan: 'Standard', region: 'Global' }, o); }
+const PROVIDER_GROUPS = [
+  { id: 'openai', label: 'OpenAI', keyLabel: 'OpenAI API key', eps: [ep({ base: 'https://api.openai.com/v1' })] },
+  { id: 'anthropic', label: 'Anthropic', keyLabel: 'Anthropic API key', eps: [ep({ base: 'https://api.anthropic.com', apiPath: API_MSG })] },
+  { id: 'alibaba', label: 'Qwen Cloud', keyLabel: 'Qwen API key', eps: [
+    ep({ label: 'Standard China', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', plan: 'Standard', region: 'China' }),
+    ep({ label: 'Standard Global', base: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', plan: 'Standard', region: 'Global' }),
+    ep({ label: 'Coding Plan China', base: 'https://coding.dashscope.aliyuncs.com/v1', plan: 'Coding Plan', region: 'China' }),
+    ep({ label: 'Coding Plan Global', base: 'https://coding-intl.dashscope.aliyuncs.com/v1', plan: 'Coding Plan', region: 'Global' }),
+    ep({ label: 'Anthropic China', base: 'https://dashscope.aliyuncs.com/apps/anthropic', apiPath: API_MSG, plan: 'Standard', region: 'China' }),
+    ep({ label: 'Anthropic Global', base: 'https://dashscope-intl.aliyuncs.com/apps/anthropic', apiPath: API_MSG, plan: 'Standard', region: 'Global' }),
+    ep({ label: 'Coding Plan (Anthropic)', base: 'https://coding.dashscope.aliyuncs.com/apps/anthropic', apiPath: API_MSG, plan: 'Coding Plan', region: 'China' }),
+    ep({ label: 'Token Plan', base: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', plan: 'Token Plan', region: 'China' }),
+    ep({ label: 'Token Plan (Anthropic)', base: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', apiPath: API_MSG, plan: 'Token Plan', region: 'China' }),
+  ] },
+  { id: 'google', label: 'Google', keyLabel: 'Google Gemini API key', eps: [ep({ hint: 'Gemini via OpenAI-compatible endpoint', base: 'https://generativelanguage.googleapis.com/v1beta/openai' })] },
+  { id: 'deepseek', label: 'DeepSeek', keyLabel: 'DeepSeek API key', eps: [ep({ hint: 'DeepSeek chat/reasoner models', base: 'https://api.deepseek.com' })] },
+  { id: 'xai', label: 'xAI', keyLabel: 'xAI API key', eps: [ep({ hint: 'Grok via OpenAI-compatible endpoint', base: 'https://api.x.ai/v1' })] },
+  { id: 'mistral', label: 'Mistral AI', keyLabel: 'Mistral API key', eps: [ep({ hint: 'Mistral via OpenAI-compatible endpoint', base: 'https://api.mistral.ai/v1' })] },
+  { id: 'moonshotai', label: 'Moonshot AI', keyLabel: 'Moonshot API key', eps: [
+    ep({ choiceLabel: 'Kimi API key', hint: 'Moonshot/Kimi OpenAI-compatible endpoint', base: 'https://api.moonshot.ai/v1', plan: 'Open Platform', region: 'Global' }),
+    ep({ label: 'China', base: 'https://api.moonshot.cn/v1', plan: 'Open Platform', region: 'China' }),
+    ep({ label: 'Kimi Code China', base: 'https://api.kimi.com/coding/v1', plan: 'Kimi Code', region: 'China' }),
+    ep({ label: 'Kimi Code China (Anthropic)', base: 'https://api.kimi.com/coding', apiPath: API_MSG, plan: 'Kimi Code', region: 'China' }),
+    ep({ label: 'Kimi Code Global', base: 'https://api.kimi.ai/coding/v1', plan: 'Kimi Code', region: 'Global' }),
+    ep({ label: 'Kimi Code Global (Anthropic)', base: 'https://api.kimi.ai/coding', apiPath: API_MSG, plan: 'Kimi Code', region: 'Global' }),
+  ] },
+  { id: 'zhipuai', label: 'Z.AI', keyLabel: 'Z.AI API key', eps: [
+    ep({ id: 'z0', base: 'https://api.z.ai/api/paas/v4', hint: 'GLM via OpenAI-compatible endpoint', plan: 'Standard', region: 'Global' }),
+    ep({ id: 'z1', label: 'Coding Plan Global', base: 'https://api.z.ai/api/anthropic', apiPath: API_MSG, plan: 'Coding Plan', region: 'Global' }),
+    ep({ id: 'z2', label: 'Coding Plan Global (OpenAI Chat Completions)', base: 'https://api.z.ai/api/coding/paas/v4', plan: 'Coding Plan', region: 'Global' }),
+    ep({ id: 'z3', label: 'Coding Plan China', base: 'https://open.bigmodel.cn/api/anthropic', apiPath: API_MSG, plan: 'Coding Plan', region: 'China' }),
+    ep({ id: 'z4', label: 'Coding Plan China (OpenAI Chat Completions)', base: 'https://open.bigmodel.cn/api/coding/paas/v4', plan: 'Coding Plan', region: 'China' }),
+    ep({ id: 'z5', label: 'Standard China', base: 'https://open.bigmodel.cn/api/paas/v4', plan: 'Standard', region: 'China' }),
+  ] },
+  { id: 'minimax', label: 'MiniMax', keyLabel: 'MiniMax API key', eps: [
+    ep({ label: 'Global', choiceLabel: 'MiniMax API key (Global)', base: 'https://api.minimax.io/anthropic', apiPath: API_MSG, plan: '', region: 'Global' }),
+    ep({ label: 'CN', choiceLabel: 'MiniMax API key (CN)', base: 'https://api.minimax.cn/anthropic', apiPath: API_MSG, plan: '', region: 'China' }),
+    ep({ label: 'CN (OpenAI Chat Completions)', base: 'https://api.minimax.cn/v1', plan: '', region: 'China' }),
+    ep({ label: 'Global (OpenAI Chat Completions)', base: 'https://api.minimax.io/v1', plan: '', region: 'Global' }),
+  ] },
+  { id: 'meituan', label: 'Meituan LongCat', keyLabel: 'Meituan LongCat API key', eps: [
+    ep({ label: 'OpenAI Chat Completions', base: 'https://api.longcat.chat/openai/v1', plan: '', region: 'Default' }),
+    ep({ label: 'Anthropic compatible', base: 'https://api.longcat.chat/anthropic', apiPath: API_MSG, plan: '', region: 'Default' }),
+  ] },
+  { id: 'tencent', label: 'Tencent Cloud TokenHub', keyLabel: 'Tencent Cloud TokenHub API key', eps: [
+    ep({ label: 'China', base: 'https://tokenhub.tencentmaas.com/v1', plan: 'Standard', region: 'China' }),
+    ep({ label: 'Global', base: 'https://tokenhub-intl.tencentmaas.com/v1', plan: 'Standard', region: 'Global' }),
+    ep({ label: 'Token Plan', base: 'https://tokenhub.tencentmaas.com/plan/v3', plan: 'Token Plan', region: 'China' }),
+    ep({ label: 'Token Plan (Anthropic)', base: 'https://tokenhub.tencentmaas.com/plan/anthropic', apiPath: API_MSG, plan: 'Token Plan', region: 'China' }),
+  ] },
+  { id: 'qianfan', label: 'Qianfan', keyLabel: 'Qianfan API key', eps: [ep({ label: 'Pay-as-you-go', base: 'https://qianfan.baidubce.com/v2' })] },
+  { id: 'stepfun', label: 'StepFun', keyLabel: 'Step API key', eps: [
+    ep({ label: 'Pay-as-you-go', base: 'https://api.stepfun.com/v1', plan: 'Pay as you go', region: 'China' }),
+    ep({ label: 'Step Plan', base: 'https://api.stepfun.com/step_plan/v1', plan: 'Step Plan', region: 'China' }),
+    ep({ label: 'Step Plan (Anthropic)', base: 'https://api.stepfun.com/step_plan', apiPath: API_MSG, plan: 'Step Plan', region: 'China' }),
+  ] },
+  { id: 'volcengine', label: 'Volcengine Ark', keyLabel: 'Volcengine Ark API key', eps: [
+    ep({ label: 'Coding Plan', base: 'https://ark.cn-beijing.volces.com/api/coding', apiPath: API_MSG, plan: 'Coding Plan', region: 'China' }),
+    ep({ label: 'Agent Plan', base: 'https://ark.cn-beijing.volces.com/api/plan', apiPath: API_MSG, plan: 'Agent Plan', region: 'China' }),
+    ep({ label: 'Coding Plan OpenAI', base: 'https://ark.cn-beijing.volces.com/api/coding/v3', plan: 'Coding Plan', region: 'China' }),
+    ep({ label: 'Agent Plan OpenAI', base: 'https://ark.cn-beijing.volces.com/api/plan/v3', plan: 'Agent Plan', region: 'China' }),
+    ep({ label: 'Pay as you go', base: 'https://ark.cn-beijing.volces.com/api/v3', plan: 'Pay as you go', region: 'China' }),
+  ] },
+];
+PROVIDER_GROUPS.forEach(g => g.eps.forEach((e, i) => { if (!e.id) e.id = g.id + '-' + i; }));
+
+const SUBS_DEMO = [
+  { label: 'ChatGPT', desc: 'not signed in' },
+  { label: 'ZCode GLM Coding Plan', desc: 'not signed in' },
+  { label: 'OpenCode Go', desc: 'not signed in' },
+];
+
+/* 工具函数：与 Go 侧对应实现保持一致。 */
+function hostOf(base) { try { return new URL(base).host; } catch (_) { return base; } }
+function pathOf(base) { try { return new URL(base).pathname; } catch (_) { return ''; } }
+function stripScheme(u) { return u.replace(/^https?:\/\//, ''); }
+function reqURL(e) { return e.base + e.apiPath; } // appcfg.ModelEndpointLabel(base, apiPath, false)
+function protoShort(apiPath) { return apiPath === API_MSG ? 'Anthropic' : 'OpenAI'; }
+function protoFull(apiPath) { return apiPath === API_MSG ? 'Anthropic Messages' : 'OpenAI Chat Completions'; }
+function prodLabel(g, e) { return (e.choiceLabel || '').trim() || (e.label || '').trim() || g.keyLabel; }
+function prodHint(e) { return (e.hint || '').trim() || hostOf(e.base); }
+function flatLabel(e) {
+  // 只去掉与自身 APIPath 一致的协议括号后缀；Z.AI 首条补 Standard Global（对应 registry 补 Label）。
+  if (e.id === 'z0') return 'Standard Global';
+  let l = (e.label || '').trim();
+  if (!l) l = prodLabel({ keyLabel: '' }, e);
+  if (e.apiPath === API_CHAT) l = l.replace(/ \(OpenAI Chat Completions\)$/, '');
+  if (e.apiPath === API_MSG) l = l.replace(/ \(Anthropic\)$/, '');
+  return l || 'Default';
+}
+function opt1Label(e) { return e.region || flatLabel(e); }
+
+/* elideEndpoint（pkg/tui/panel_columns.go 移植，单行省略保留尾部）。 */
+function elideEndpoint(url, tail, width) {
+  if (width < 1) return url;
+  if (dispW(url) <= width) return url;
+  tail = (tail || '').trim();
+  if (!tail || dispW(tail) + 1 >= width) {
+    let out = '';
+    for (const ch of (tail || url)) { if (dispW(out + ch) > width) break; out += ch; }
+    return out;
+  }
+  const room = width - dispW(tail) - 1;
+  const trimmed = url.endsWith(tail) ? url.slice(0, url.length - tail.length) : url;
+  let front = '';
+  for (const ch of trimmed) { if (dispW(front + ch) > room) break; front += ch; }
+  return front + '…' + tail;
+}
+
+/* 选择器过滤与排序（pickerMatchRank + rebuildSelectable）。 */
+function matchRank(label, desc, q) {
+  if (!q) return 0;
+  label = label.toLowerCase();
+  const at = label.indexOf(q);
+  if (label === q) return 0;
+  if (at === 0) return 1;
+  if (at > 0) return /[a-z0-9]/i.test(label[at - 1]) ? 3 : 2;
+  if (desc.toLowerCase().includes(q)) return 4;
+  return -1;
+}
+function buildView(items, filter) {
+  const q = filter.trim().toLowerCase();
+  const view = [], ranks = {}, catRank = {};
+  items.forEach((it, i) => {
+    const r = matchRank(it.label, it.search || it.desc || '', q);
+    if (r < 0) return;
+    view.push(i); ranks[i] = r;
+    const c = it.cat || '';
+    if (!(c in catRank) || r < catRank[c]) catRank[c] = r;
+  });
+  view.sort((a, b) => {
+    const ca = items[a].cat || '', cb = items[b].cat || '';
+    if (ca !== cb) return catRank[ca] - catRank[cb];
+    return ranks[a] - ranks[b];
+  });
+  return view;
+}
+function navigatePicker(p, count, delta, hasFilter) {
+  if (p.inFilter) {
+    if (delta > 0 && count > 0) { p.inFilter = false; p.cursor = 0; }
+    return;
+  }
+  if (delta < 0 && p.cursor <= 0 && hasFilter) { p.inFilter = true; p.cursor = 0; return; }
+  p.cursor = clamp(p.cursor + delta, 0, Math.max(0, count - 1));
+}
+
+/* 面板文本换行（wrapPanelWords 简化等价版，供 Before/首页原生两列使用）。 */
+function wrapWords(text, width) {
+  width = Math.max(1, width);
+  const lines = [];
+  let cur = '', curW = 0;
+  for (const word of String(text).split(' ')) {
+    if (!word) continue;
+    const w = dispW(word);
+    if (w > width) {
+      if (cur) { lines.push(cur); cur = ''; curW = 0; }
+      for (const ch of word) {
+        if (dispW(cur + ch) > width) { lines.push(cur); cur = ch; } else cur += ch;
+      }
+      curW = dispW(cur);
+      continue;
+    }
+    if (!cur) { cur = word; curW = w; }
+    else if (curW + 1 + w <= width) { cur += ' ' + word; curW += 1 + w; }
+    else { lines.push(cur); cur = word; curW = w; }
+  }
+  if (cur || !lines.length) lines.push(cur);
+  return lines;
+}
+
+/* Seg 工具：一行是 [{t, c}] 片段序列。 */
+function segLine(parts) {
+  const out = [];
+  for (const [t, c] of parts) if (t) out.push({ t: String(t), c: c || '' });
+  return out;
+}
+function lineWidth(segs) { return segs.reduce((n, s) => n + dispW(s.t), 0); }
+function renderRowHTML(segs, vi) {
+  let html = segs.map(s => s.c ? `<span class="${s.c}">${esc(s.t)}</span>` : esc(s.t)).join('');
+  if (!html) html = ' ';
+  const attr = vi !== undefined && vi !== null ? ` data-vi="${vi}"` : '';
+  return `<div class="row"${attr}>${html}</div>`;
+}
+
+/* 原生两列（Before / 首页用，精确复刻 nameWidth=40 与整列 stackColumns 行为）。 */
+function nativeRows(items, view, cursor, inFilter, width) {
+  let maxLabel = 0;
+  items.forEach(it => { maxLabel = Math.max(maxLabel, dispW(it.label)); });
+  const colWidth = Math.min(maxLabel, 40);
+  let stackColumns = false;
+  for (const l of view.map(v => items[v])) {
+    const desc = (l.desc || '').trim();
+    if (!desc) continue;
+    const leadW = 2;
+    const colW = Math.min(colWidth, Math.max(1, Math.floor((width - leadW) * 2 / 5)));
+    if (dispW(l.label) > colW) { stackColumns = true; break; }
+  }
+  const body = [];
+  const focusRange = { start: 0, end: 0 };
+  let cat = '', groupHeadIdx = -1;
+  view.forEach((idx, vi) => {
+    const it = items[idx];
+    const c = it.cat || '';
+    if (c && c !== cat) {
+      if (body.length) body.push({ segs: [], vi: null });
+      groupHeadIdx = body.length;
+      body.push({ segs: segLine([['  ', ''], [c, ACC]]), vi: null });
+      cat = c;
+    } else if (!c) groupHeadIdx = -1;
+    const lead = vi === cursor && !inFilter ? [['❯ ', ACC]] : [['  ', '']];
+    const leadW = 2;
+    const startIdx = body.length;
+    const desc = (it.desc || '').trim();
+    if (!desc) {
+      const segs = segLine(lead.concat([[it.label, '']]));
+      body.push({ segs, vi });
+    } else {
+      const colW = Math.min(colWidth, Math.max(1, Math.floor((width - leadW) * 2 / 5)));
+      const texts = wrapWords(desc, Math.max(1, width - leadW - colW - 2));
+      if (!stackColumns && dispW(it.label) <= colW) {
+        body.push({ segs: segLine(lead.concat([[it.label, ''], [rep(' ', colW - dispW(it.label) + 2), ''], [texts[0], '']])), vi });
+        for (const extra of texts.slice(1)) body.push({ segs: segLine([[rep(' ', leadW + colW + 2), ''], [extra, '']]), vi });
+      } else {
+        // columnRowsStacked：第二行 style=nil，同色、缩进等于 leadW，正是问题所在。
+        wrapWords(it.label, Math.max(1, width - leadW)).forEach((chunk, ci) => {
+          body.push({ segs: segLine(ci === 0 ? lead.concat([[chunk, '']]) : [[rep(' ', leadW), ''], [chunk, '']]), vi });
+        });
+        for (const chunk of wrapWords(desc, Math.max(1, width - leadW))) {
+          body.push({ segs: segLine([[rep(' ', leadW), ''], [chunk, '']]), vi });
+        }
+      }
+    }
+    if (vi === cursor) {
+      focusRange.start = groupHeadIdx >= 0 ? groupHeadIdx : startIdx;
+      focusRange.end = body.length;
+    }
+  });
+  if (!view.length) body.push({ segs: segLine([['  ', ''], ['No matches', '']]), vi: null });
+  // 把 group heading 的点击映射到该组首行 vi
+  for (let i = 0; i < body.length; i++) {
+    if (body[i].vi === null && body[i].segs.length && i + 1 < body.length && body[i + 1].vi !== null) {
+      body[i].vi = body[i + 1].vi;
+    }
+  }
+  return { body, focusRange, stackColumns, colWidth };
+}
+
+/* 新三列 URL 档位：优先完整 URL，逐级降级保证单行不折行、不做生硬中段乱切。 */
+function urlPlan(items, availW, urlMode) {
+  availW = Math.max(8, availW);
+  const forms = [];
+  if (urlMode === 'base') {
+    forms.push({ label: 'Base URL（含 https://）', text: e => e.base, tail: e => pathOf(e.base) });
+    forms.push({ label: 'Base URL（窄屏去 https://）', text: e => stripScheme(e.base), tail: e => pathOf(e.base) });
+  } else {
+    forms.push({ label: '完整请求 URL（含 https:// 与 apiPath）', text: e => reqURL(e), tail: e => e.apiPath });
+    forms.push({ label: '完整请求 URL（窄屏去 https://）', text: e => stripScheme(reqURL(e)), tail: e => e.apiPath });
+    forms.push({ label: 'Base URL（窄屏去 https:// 与 apiPath）', text: e => stripScheme(e.base), tail: e => pathOf(e.base) });
+  }
+  for (const f of forms) {
+    let widest = 0;
+    items.forEach(it => { widest = Math.max(widest, dispW(f.text(it.ep))); });
+    if (widest <= availW) return { text: f.text, tail: f.tail, label: f.label, elided: false };
+  }
+  const last = forms[forms.length - 1];
+  return { text: e => elideEndpoint(last.text(e), last.tail(e), availW), tail: last.tail, label: last.label + '（超窄省略中段保尾）', elided: true };
+}
+
+/* 方案 1/2 单行三列、方案 3 两行块。 */
+function customRows(items, view, cursor, inFilter, width, opt, urlMode) {
+  const body = [];
+  const focusRange = { start: 0, end: 0 };
+  let col1W = 0, col2W = 9;
+  items.forEach(it => {
+    col1W = Math.max(col1W, dispW(it.label));
+    if (opt === 'opt1' || opt === 'opt2') col2W = Math.max(col2W, dispW(it.proto || ''));
+  });
+  const prefixW = 2 + col1W + 2 + col2W + 2;
+  const availUrl = Math.max(8, width - prefixW);
+  const plan = urlPlan(items, opt === 'opt3' ? Math.max(8, width - 4) : availUrl, urlMode);
+  let cat = '', groupHeadIdx = -1;
+  view.forEach((idx, vi) => {
+    const it = items[idx];
+    const c = it.cat || '';
+    if (c && c !== cat) {
+      if (body.length) body.push({ segs: [], vi: null });
+      groupHeadIdx = body.length;
+      body.push({ segs: segLine([['  ', ''], [c, ACC]]), vi: null });
+      cat = c;
+    } else if (!c) groupHeadIdx = -1;
+    const lead = vi === cursor && !inFilter ? [['❯ ', ACC]] : [['  ', '']];
+    const startIdx = body.length;
+    if (opt === 'opt3') {
+      // 与三列一致的 urlPlan 降级逻辑，第二行 faint 完整显示或保尾省略。
+      body.push({ segs: segLine(lead.concat([[it.label, TITLE]])), vi });
+      body.push({ segs: segLine([[rep(' ', 4), ''], [plan.text(it.ep), HINT]]), vi });
+    } else {
+      const u = plan.text(it.ep);
+      body.push({
+        segs: segLine(lead.concat([
+          [it.label, ''], [rep(' ', col1W - dispW(it.label) + 2), ''],
+          [it.proto, ACC], [rep(' ', col2W - dispW(it.proto) + 2), ''],
+          [u, HINT],
+        ])),
+        vi,
+      });
+    }
+    if (vi === cursor) {
+      focusRange.start = groupHeadIdx >= 0 ? groupHeadIdx : startIdx;
+      focusRange.end = body.length;
+    }
+  });
+  if (!view.length) body.push({ segs: segLine([['  ', ''], ['No matches', '']]), vi: null });
+  for (let i = 0; i < body.length; i++) {
+    if (body[i].vi === null && body[i].segs.length && i + 1 < body.length && body[i + 1].vi !== null) {
+      body[i].vi = body[i + 1].vi;
+    }
+  }
+  return { body, focusRange, stackColumns: false, planLabel: plan.label, colWidth: col1W };
+}
+
+function fieldSegs(text, cursor, placeholder, glyph, blurred, width, secretCount) {
+  const bg = 'bg238';
+  const glyphCls = blurred ? FG245 : ACC;
+  const textCls = blurred ? 'fg249' : 'fg252';
+  const inner = [];
+  inner.push(['  ', bg]); // panelFieldPad
+  inner.push([glyph, bg + ' ' + glyphCls]);
+  inner.push(['  ', bg]); // panelFieldGap
+
+  if (secretCount !== null) {
+    const cs = rep('•', secretCount).split('');
+    cursor = clamp(cursor, 0, cs.length);
+    const before = cs.slice(0, cursor).join('');
+    const at = cs[cursor] || '';
+    const after = cs.slice(cursor + 1).join('');
+    inner.push([before, bg + ' ' + textCls]);
+    if (!blurred) inner.push([at || ' ', 'rev']);
+    else if (at) inner.push([at, bg + ' ' + textCls]);
+    inner.push([after, bg + ' ' + textCls]);
+  } else if (!text.length && placeholder) {
+    // 空过滤框聚焦时，软件光标落在占位符首字上（对齐 caretCol = textCol）。
+    const pcs = [...placeholder];
+    inner.push([pcs[0], blurred ? (bg + ' ' + FG244) : ('rev ' + FG244)]);
+    inner.push([pcs.slice(1).join(''), bg + ' ' + FG244]);
+  } else {
+    const cs = [...text];
+    cursor = clamp(cursor, 0, cs.length);
+    const before = cs.slice(0, cursor).join('');
+    const at = cs[cursor] || '';
+    const after = cs.slice(cursor + 1).join('');
+    inner.push([before, bg + ' ' + textCls]);
+    if (!blurred) inner.push([at || ' ', 'rev']);
+    else if (at) inner.push([at, bg + ' ' + textCls]);
+    inner.push([after, bg + ' ' + textCls]);
+  }
+
+  // 左侧已占 panelIndent(2) + inner 宽度，右侧填满到 width 列。
+  const innerW = inner.reduce((n, s) => n + dispW(s[0]), 0);
+  const pad = Math.max(0, (width - 2) - innerW);
+  inner.push([rep(' ', pad), bg]);
+  const padRow = segLine([['  ', ''], [rep(' ', Math.max(0, width - 2)), bg]]);
+  const row = segLine([['  ', '']].concat(inner));
+  return [padRow, row, padRow];
+}
+
+/* slashPanel.layout 等价：面板固定占半屏，输出 termH/2 行（含顶部 1 行分隔线）。 */
+function assemblePanel(headSegs, bodyInfo, pstate, hasFilter, hintText, termRows) {
+  const width = COLS - 2;
+  const headOut = headSegs.slice();
+  if (hasFilter) {
+    const text = pstate.filter, fc = pstate.fc;
+    headOut.push(segLine([]));
+    fieldSegs(text, fc, 'Type to filter', '⌕', !pstate.inFilter, width, null).forEach(s => headOut.push(s));
+  }
+  headOut.push(segLine([]));
+
+  const rowsBudget = Math.max(1, Math.floor(termRows / 2) - 1);
+  const room = Math.max(1, rowsBudget - headOut.length - 1 - 1);
+  const body = bodyInfo.body;
+  let top = clamp(pstate.top || 0, 0, Math.max(0, body.length - room));
+  if (bodyInfo.focusEnd !== undefined && bodyInfo.focusEnd > top + room) top = bodyInfo.focusEnd - room;
+  if (bodyInfo.focusStart !== undefined && bodyInfo.focusStart < top) top = bodyInfo.focusStart;
+  top = clamp(top, 0, Math.max(0, body.length - room));
+  pstate.top = top;
+
+  const shownReal = body.slice(top, top + room);
+  const lines = [segLine([[rep('─', width), FG90]])].concat(headOut);
+  const hits = new Array(lines.length).fill(null); // 先含顶部横线与 headOut，再对齐 body 行
+  shownReal.forEach(b => { hits.push(b.vi); lines.push(b.segs); });
+  for (let i = shownReal.length; i < room; i++) { lines.push(segLine([])); hits.push(null); }
+
+  const parts = [];
+  if (top > 0) parts.push('↑ ' + top + ' more');
+  const below = Math.max(0, body.length - top - shownReal.length);
+  if (below > 0) parts.push('↓ ' + below + ' more');
+  lines.push(parts.length ? segLine([['  ', ''], [parts.join(' '), HINT]]) : segLine([]));
+  hits.push(null);
+  lines.push(segLine([['  ', ''], [hintText.toLowerCase(), HINT]]));
+  hits.push(null);
+  return {
+    lines, hits,
+    meta: {
+      room, bodyCount: body.length, top, below,
+      stackColumns: !!bodyInfo.stackColumns,
+      planLabel: bodyInfo.planLabel || '原生两列（label + hint）',
+    },
+  };
+}
+
+/* 构造某个分组在指定方案下的 SelectItem 列表。 */
+function endpointItems(g, opt) {
+  if (opt === 'before') {
+    return g.eps.map(e => ({ id: e.id, ep: e, label: prodLabel(g, e), desc: prodHint(e), cat: '', search: prodHint(e) }));
+  }
+  if (opt === 'opt1') {
+    // 与 Go orderedEndpointChoices 一致：按套餐首次出现顺序聚组，组内保持注册表原顺序，未分组项排末。
+    const planOrder = [];
+    g.eps.forEach(e => { const c = e.plan || ''; if (c && !planOrder.includes(c)) planOrder.push(c); });
+    const ordered = [];
+    planOrder.forEach(p => g.eps.forEach(e => { if ((e.plan || '') === p) ordered.push(e); }));
+    g.eps.forEach(e => { if (!e.plan) ordered.push(e); });
+    return ordered.map(e => ({
+      id: e.id, ep: e, label: opt1Label(e), proto: protoShort(e.apiPath), cat: e.plan || '', desc: '',
+      search: [reqURL(e), e.plan || '', protoShort(e.apiPath)].join(' '),
+    }));
+  }
+  if (opt === 'opt3') {
+    return g.eps.map(e => ({
+      id: e.id, ep: e, label: e.plan ? e.plan + ' ' + protoShort(e.apiPath) : flatLabel(e) + ' ' + protoShort(e.apiPath),
+      cat: e.region || '', desc: reqURL(e),
+      search: [e.plan, e.region, protoFull(e.apiPath), reqURL(e)].join(' '),
+    }));
+  }
+  return g.eps.map(e => ({
+    id: e.id, ep: e, label: flatLabel(e), proto: protoShort(e.apiPath), cat: '', desc: '',
+    search: [e.label, protoFull(e.apiPath), reqURL(e)].join(' '),
+  }));
+}
+
+function homeItems() {
+  const out = [];
+  SUBS_DEMO.forEach(s => out.push({ label: s.label, cat: 'Sign in with a subscription', desc: s.desc, sub: true }));
+  PROVIDER_GROUPS.forEach(g => out.push({ label: g.label, cat: 'Use an API key', desc: '', group: g }));
+  out.push({ label: 'Custom model', cat: 'Custom', desc: '', custom: true });
+  return out;
+}
+const HOME_ITEMS = homeItems();
+
+const SCENES = [
+  { id: 'opt1', group: 'A · Z.AI 方案对比（真实 6 线路）', title: '方案 1：按套餐分组 + 单行三列（已实施）', opt: 'opt1', providerId: 'zhipuai' },
+  { id: 'opt2', group: 'A · Z.AI 方案对比（真实 6 线路）', title: '方案 2：平铺紧凑三列（不分组）', opt: 'opt2', providerId: 'zhipuai' },
+  { id: 'opt3', group: 'A · Z.AI 方案对比（真实 6 线路）', title: '方案 3：按地域分组 + 两行块', opt: 'opt3', providerId: 'zhipuai' },
+  { id: 'before', group: 'A · Z.AI 方案对比（真实 6 线路）', title: '现状对照：整列堆叠、同色同左缘', opt: 'before', providerId: 'zhipuai' },
+  { id: 'qwen-opt1', group: 'B · 其它分组通用性验证', title: 'Qwen Cloud（9 线路）· 方案 1 分组三列 + 过滤框', opt: 'opt1', providerId: 'alibaba' },
+  { id: 'qwen-opt2', group: 'B · 其它分组通用性验证', title: 'Qwen Cloud（9 线路）· 方案 2 平铺三列 + 过滤框', opt: 'opt2', providerId: 'alibaba' },
+  { id: 'minimax-opt2', group: 'B · 其它分组通用性验证', title: 'MiniMax（4 线路）· 方案 2 去括号后缀 + 协议列', opt: 'opt2', providerId: 'minimax' },
+  { id: 'moonshot-opt2', group: 'B · 其它分组通用性验证', title: 'Moonshot AI（6 线路）· 方案 2 平铺三列', opt: 'opt2', providerId: 'moonshotai' },
+  { id: 'home-demo', group: 'C · 首页边界验证', title: '/connect 首页（验证首页行结构未改）', opt: 'opt1', providerId: 'zhipuai', startHome: true },
+];
+
+function defaultEpCursor(g) {
+  const opts = g.eps;
+  const idx = opts.findIndex(e => e.id === 'z5');
+  return idx >= 0 ? idx : 0;
+}
+function newFlowState(scene) {
+  const g = PROVIDER_GROUPS.find(x => x.id === scene.providerId) || PROVIDER_GROUPS[0];
+  const items = endpointItems(g, scene.opt);
+  const ep = { cursor: 0, filter: '', fc: 0, inFilter: false, top: 0, items };
+  // 对齐截图：默认光标在 Standard China（若无则在首行）。
+  const targetId = g.id === 'zhipuai' ? 'z5' : null;
+  ep.cursor = cursorForItem(ep, targetId);
+  const hCursor = HOME_ITEMS.findIndex(it => it.group && it.group.id === 'zhipuai');
+  return {
+    stage: scene.startHome ? 'home' : 'endpoint',
+    group: g,
+    ep,
+    home: { cursor: hCursor, filter: '', fc: 0, inFilter: false, top: 0, items: HOME_ITEMS },
+    chosen: null,
+    keyText: '', keyCur: 0,
+    boundary: null,
+  };
+}
+
+function cursorForItem(ps, itemId) {
+  if (!itemId) return clamp(ps.cursor, 0, Math.max(0, ps.items.length - 1));
+  const view = buildView(ps.items, ps.filter);
+  const idx = view.findIndex(i => ps.items[i].id === itemId);
+  return idx >= 0 ? idx : 0;
+}
+
+let COLS = 88, ROWS = 40, URLMODE = 'full', KEYECHO = false;
+let sceneId = 'opt1', S = null, LAST_PANEL = null;
+
+function currentScene() { return SCENES.find(s => s.id === sceneId) || SCENES[0]; }
+function resetFlow() { S = newFlowState(currentScene()); renderAll(); }
+
+function loadScene(id, preserveCursor) {
+  const prev = S, prevScene = currentScene();
+  sceneId = id;
+  S = newFlowState(currentScene());
+  // 在 Z.AI 的方案按钮之间切换时，保持停留的页与当前线路，方便同位置对比。
+  if (preserveCursor && prev && prevScene.providerId === currentScene().providerId && prev.group && prev.group.id === currentScene().providerId) {
+    if (prev.stage === 'endpoint' && S.stage === 'endpoint') {
+      const view = buildView(prev.ep.items, prev.ep.filter);
+      const curItem = prev.ep.items[view[prev.ep.cursor]] || prev.ep.items[0];
+      S.ep.cursor = cursorForItem(S.ep, curItem ? curItem.id : null);
+      S.chosen = prev.chosen;
+    } else if (prev.stage === 'key' || prev.stage === 'boundary') {
+      S.stage = prev.stage;
+      S.chosen = prev.chosen || S.group.eps[0];
+      S.keyText = prev.keyText; S.keyCur = prev.keyCur;
+      S.boundary = prev.boundary;
+      S.ep.cursor = cursorForItem(S.ep, S.chosen.id);
+    }
+  }
+  renderAll();
+}
+
+function switchOpt(opt) {
+  if (S && (S.stage === 'endpoint' || S.stage === 'key') && S.group.id === 'zhipuai') {
+    const view = buildView(S.ep.items, S.ep.filter);
+    const cur = S.ep.items[view[S.ep.cursor]] || S.ep.items[0];
+    const keepStage = S.stage, keepChosen = S.chosen, keepKey = S.keyText, keepKeyCur = S.keyCur;
+    const targetScene = SCENES.find(s => s.id === opt);
+    sceneId = targetScene.id;
+    const newS = newFlowState(targetScene);
+    newS.stage = keepStage;
+    newS.ep.cursor = cursorForItem(newS.ep, cur.id);
+    newS.chosen = keepChosen; newS.keyText = keepKey; newS.keyCur = keepKeyCur;
+    S = newS;
+    renderAll();
+  } else {
+    loadScene(opt, false);
+  }
+}
+
+function pickerEsc(p) {
+  if (p.inFilter) { p.inFilter = false; return true; }
+  return false;
+}
+
+function handleKey(k) {
+  if (!S) return;
+  if (S.stage === 'closed') {
+    if (k === 'Enter' || k === 'Esc') { S.stage = 'home'; S.home.cursor = HOME_ITEMS.findIndex(it => it.group && it.group.id === 'zhipuai'); renderAll(); announce('已重新打开 Connect a model'); }
+    return;
+  }
+  if (S.stage === 'endpoint' || S.stage === 'home') {
+    const isHome = S.stage === 'home';
+    const ps = isHome ? S.home : S.ep;
+    const hasFilter = ps.items.length >= 8;
+    ps.view = buildView(ps.items, ps.filter);
+    if (ps.cursor >= ps.view.length) ps.cursor = Math.max(0, ps.view.length - 1);
+    if (k === 'Up' || k === 'Down') {
+      navigatePicker(ps, ps.view.length, k === 'Up' ? -1 : 1, hasFilter);
+      renderAll(); return;
+    }
+    if (k === 'Esc') {
+      if (!isHome && pickerEsc(ps)) { renderAll(); return; }
+      if (isHome && pickerEsc(ps)) { renderAll(); return; }
+      if (isHome) { S.stage = 'closed'; renderAll(); announce('面板已关闭，未保存任何修改'); return; }
+      // 子页 Esc 回首页，光标停在 Z.AI 行
+      ps.inFilter = false; ps.filter = ''; ps.fc = 0; ps.top = 0;
+      S.home.cursor = HOME_ITEMS.findIndex(it => it.group && it.group.id === S.group.id);
+      S.home.inFilter = false;
+      S.stage = 'home';
+      renderAll(); announce('返回 Connect a model'); return;
+    }
+    if (k === 'Enter') {
+      if (hasFilter && ps.inFilter) { ps.inFilter = false; renderAll(); return; }
+      const itemIdx = ps.view[ps.cursor];
+      if (itemIdx === undefined) return;
+      const it = ps.items[itemIdx];
+      if (isHome) {
+        if (it.group) {
+          const prevChosen = (S.chosen && it.group.eps.some(e => e.id === S.chosen.id)) ? S.chosen : null;
+          const keepId = prevChosen ? prevChosen.id : (it.group.id === 'zhipuai' ? 'z5' : null);
+          S.group = it.group;
+          S.ep = { cursor: 0, filter: '', fc: 0, inFilter: false, top: 0, items: endpointItems(S.group, currentScene().opt) };
+          S.ep.cursor = cursorForItem(S.ep, keepId);
+          S.chosen = prevChosen;
+          S.stage = 'endpoint';
+          renderAll(); announce('打开 ' + S.group.label + ' 接入点'); return;
+        }
+        S.boundary = {
+          title: it.custom ? 'Custom model' : it.label,
+          sub: 'Prototype scope note',
+          body: ['This row belongs to the home-page flow outside this review.', 'Only multi-endpoint API-key groups are modeled in detail.'],
+          back: 'home',
+        };
+        S.stage = 'boundary'; renderAll(); return;
+      }
+      // 端点选中 → 进入 Key 页（保留 ep 光标，Esc 回来停原项）
+      S.chosen = it.ep;
+      S.keyText = ''; S.keyCur = 0;
+      S.stage = 'key';
+      renderAll(); announce('已选择 ' + prodLabel(S.group, S.chosen) + '，进入 API key 输入'); return;
+    }
+    if (hasFilter && (k === 'Backspace' || k === 'Left' || k === 'Right' || k === 'Home' || k === 'End' || (k.length === 1 && k !== '\t'))) {
+      if (k === 'Backspace') {
+        if (!ps.inFilter && !ps.filter) return;
+        ps.inFilter = true;
+        const cs = [...ps.filter];
+        if (ps.fc > 0) { cs.splice(ps.fc - 1, 1); ps.fc--; ps.filter = cs.join(''); ps.cursor = 0; }
+      } else if (k === 'Left') { ps.fc = Math.max(0, ps.fc - 1); }
+      else if (k === 'Right') { ps.fc = Math.min([...ps.filter].length, ps.fc + 1); }
+      else if (k === 'Home') { ps.inFilter = true; ps.fc = 0; }
+      else if (k === 'End') { ps.inFilter = true; ps.fc = [...ps.filter].length; }
+      else {
+        ps.inFilter = true;
+        const cs = [...ps.filter];
+        cs.splice(ps.fc, 0, k); ps.fc++; ps.filter = cs.join('');
+        ps.cursor = 0; ps.top = 0;
+      }
+      renderAll(); return;
+    }
+    return;
+  }
+  if (S.stage === 'key') {
+    if (k === 'Esc') {
+      // 已修复（owner 2026-12-23）：Key 页 Esc 逐页退回端点子页，光标停刚选线路。
+      S.ep.cursor = cursorForItem(S.ep, S.chosen ? S.chosen.id : null);
+      S.ep.inFilter = false;
+      S.stage = 'endpoint';
+      renderAll(); announce('返回 Z.AI 接入点子页，光标在刚才选中的线路'); return;
+    }
+    if (k === 'Enter') {
+      if (!S.keyText.trim()) { announce('演示 key 为空，请输入任意字符模拟或按 Esc 返回'); return; }
+      S.boundary = {
+        title: 'Next page (outside prototype scope)',
+        sub: 'Endpoint selected for ' + S.group.label,
+        body: [
+          'Protocol  ' + protoFull(S.chosen.apiPath),
+          'Request URL  ' + reqURL(S.chosen),
+          'API key  ' + rep('•', [...S.keyText].length) + ' (memory only, nothing saved)',
+          '',
+          'Esc returns to the API key page. Endpoint flow stops here.',
+        ],
+        back: 'key',
+      };
+      S.stage = 'boundary'; renderAll(); announce('已模拟提交 key，进入原型边界说明页'); return;
+    }
+    if (k === 'Backspace') {
+      const cs = [...S.keyText];
+      if (S.keyCur > 0) { cs.splice(S.keyCur - 1, 1); S.keyCur--; S.keyText = cs.join(''); }
+      renderAll(); return;
+    }
+    if (k === 'Left') { S.keyCur = Math.max(0, S.keyCur - 1); renderAll(); return; }
+    if (k === 'Right') { S.keyCur = Math.min([...S.keyText].length, S.keyCur + 1); renderAll(); return; }
+    if (k === 'Home') { S.keyCur = 0; renderAll(); return; }
+    if (k === 'End') { S.keyCur = [...S.keyText].length; renderAll(); return; }
+    if (k.length === 1 && k !== '\t') {
+      const cs = [...S.keyText];
+      cs.splice(S.keyCur, 0, k); S.keyCur++; S.keyText = cs.join('');
+      renderAll(); return;
+    }
+    return;
+  }
+  if (S.stage === 'boundary') {
+    if (k === 'Esc' || k === 'Enter') {
+      S.stage = S.boundary && S.boundary.back ? S.boundary.back : 'home';
+      renderAll(); return;
+    }
+    return;
+  }
+}
+
+function currentRowsForEndpointView() {
+  const ps = S.ep;
+  ps.view = buildView(ps.items, ps.filter);
+  if (ps.cursor >= ps.view.length) ps.cursor = Math.max(0, ps.view.length - 1);
+  if (ps.cursor < 0) ps.cursor = 0;
+  const opt = currentScene().opt;
+  const width = COLS - 2;
+  const b = (opt === 'before') ? nativeRows(ps.items, ps.view, ps.cursor, ps.inFilter, width)
+                              : customRows(ps.items, ps.view, ps.cursor, ps.inFilter, width, opt, URLMODE);
+  b.focusStart = b.focusRange.start; b.focusEnd = b.focusRange.end;
+  const title = segLine([['  ', ''], [S.group.label, TITLE]]);
+  const hint = '↑/↓ to navigate Enter to confirm Esc to go back';
+  const hasFilter = ps.items.length >= 8;
+  const out = assemblePanel([title], b, ps, hasFilter, hint, ROWS);
+  out.meta.focusLabel = (() => {
+    const idx = ps.view[ps.cursor];
+    if (idx === undefined) return '（无匹配项）';
+    const it = ps.items[idx];
+    return prodLabel(S.group, it.ep) + '  →  ' + protoFull(it.ep.apiPath) + '  →  ' + reqURL(it.ep);
+  })();
+  return out;
+}
+
+function buildScreen() {
+  if (S.stage === 'endpoint') return currentRowsForEndpointView();
+  if (S.stage === 'home') {
+    const ps = S.home, width = COLS - 2;
+    const view = buildView(ps.items, ps.filter);
+    ps.view = view;
+    if (ps.cursor >= view.length) ps.cursor = Math.max(0, view.length - 1);
+    const b = nativeRows(ps.items, view, ps.cursor, ps.inFilter, width);
+    b.focusStart = b.focusRange.start; b.focusEnd = b.focusRange.end;
+    const head = [segLine([['  ', ''], ['Connect a model', TITLE]]), segLine([['  ', ''], ['Choose how Forebrain Harness reaches a model; /connect changes it any time.', '']])];
+    const out = assemblePanel(head, b, ps, ps.items.length >= 8, '↑/↓ to navigate Enter to confirm Esc to cancel', ROWS);
+    out.meta.focusLabel = '首页行只显示名字（订阅行右侧为账号状态说明），首页不在本次改动范围';
+    return out;
+  }
+  if (S.stage === 'key') {
+    const width = COLS - 2;
+    const head = [segLine([['  ', ''], [S.group.keyLabel, TITLE]])];
+    if (KEYECHO && S.group.eps.length > 1) head.push(segLine([['  ', ''], ['Requests go to ' + reqURL(S.chosen), '']]));
+    head.push(segLine([['  ', ''], ['Saved on this machine only.', '']]));
+    head.push(segLine([]));
+    fieldSegs(S.keyText, S.keyCur, '', '›', false, width, [...S.keyText].length).forEach(s => head.push(s));
+    const b = { body: [], focusStart: 0, focusEnd: 0, stackColumns: false };
+    const out = assemblePanel(head, b, { top: 0 }, false, 'Enter to confirm Esc to cancel', ROWS);
+    out.meta.focusLabel = '演示 key 长度 ' + [...S.keyText].length + '（掩码显示，不回写）';
+    return out;
+  }
+  if (S.stage === 'boundary') {
+    const body = S.boundary.body.map(t => ({ segs: segLine([['  ', ''], [t, '']]), vi: null }));
+    const b = { body, focusStart: 0, focusEnd: 0, stackColumns: false };
+    const head = [segLine([['  ', ''], [S.boundary.title, TITLE]]), segLine([['  ', ''], [S.boundary.sub, '']])];
+    const out = assemblePanel(head, b, { top: 0 }, false, 'Enter or Esc to go back', ROWS);
+    out.meta.focusLabel = '原型边界说明，不属于产品新增页面';
+    return out;
+  }
+  // closed
+  const b = { body: [], focusStart: 0, focusEnd: 0, stackColumns: false };
+  const head = [segLine([['  ', ''], ['Connect a model', TITLE]]), segLine([['  ', ''], ['Closed. Nothing was saved.', '']])];
+  const out = assemblePanel(head, b, { top: 0 }, false, 'Enter or Esc to reopen demo', ROWS);
+  out.meta.focusLabel = '面板已关闭（按 Enter 或 Esc 重新打开演示）';
+  return out;
+}
+
+function renderNav() {
+  let html = '', lastG = '';
+  SCENES.forEach(sc => {
+    if (sc.group !== lastG) { html += `<div class="g">${esc(sc.group)}</div>`; lastG = sc.group; }
+    html += `<button type="button" data-scene="${esc(sc.id)}" class="${sc.id === sceneId ? 'on' : ''}" aria-current="${sc.id === sceneId ? 'true' : 'false'}">${esc(sc.title)}</button>`;
+  });
+  html += '<div class="nav-foot">切到 72 列或 32 行高可看窄屏与半屏滚动边界。所有方案共用同一份真实 Z.AI 注册表数据。</div>';
+  $('#nav').innerHTML = html;
+}
+
+function sceneDescription() {
+  const sc = currentScene();
+  if (S.stage !== 'endpoint') {
+    if (S.stage === 'home') return '<b>首页仅作入口与返回验证</b>：API-key 组行只有名字，无右侧说明；点击 <code>Z.AI</code>（或按 Enter）进入当前方案的接入点子页。首页顶部有 <code>Connect a model</code> 标题与副标题，属于现状保留结构。';
+    if (S.stage === 'key') return '<b>API key 输入页（保持现状不回显）</b>：只显示 <code>Z.AI API key</code> 与 <code>Saved on this machine only.</code>（owner 已确认不回显地址）。按 <code>Esc</code> <b>逐页退回 Z.AI 端点子页</b>且光标停在刚才选中的线路上（已修复原先的跳页回首页缺陷），再按一次 <code>Esc</code> 回首页光标停在 Z.AI。';
+    if (S.stage === 'closed') return '<b>Esc 已关闭面板</b>：未保存任何内容。按 <code>Enter</code> 或 <code>Esc</code> 重新打开首页继续演示。';
+    return '<b>原型流程边界说明</b>：接入点选择本身在 Key 输入前已完成，后续模型列表、思考强度、context window 等页面不在本原型内重画，避免与并行任务重叠。按 <code>Esc</code> 逐页退回。';
+  }
+  switch (sc.id) {
+    case 'opt1': return '<b>方案 1（已实施，当前生产效果）：按套餐分组 + 单行三列</b>。蓝色组标题复用 <code>Category</code> → <code>b.group</code> 机制；组内白色地域名、蓝色协议标签、暗色完整请求 URL 三条轨道各自对齐。6 条线路只需 9 行正文，32 行高终端也不滚动；地址列默认完整请求 URL，窄屏自动降级为去 <code>https://</code> 或去 apiPath 的 Base URL（统一整页档位、永不换行，72 列真机已核）。底部提示 <code>esc to go back</code>；Key 页 <code>Esc</code> 退回本子页光标在刚选线路，子页 <code>Esc</code> 回首页光标在 Z.AI。';
+    case 'opt2': return '<b>方案 2：平铺紧凑三列</b>。无组标题，6 行正文一次看完。首列去掉与自身协议一致的括号后缀（<code>Coding Plan Global (OpenAI Chat Completions)</code> → <code>Coding Plan Global</code>），首条无 label 线路规范为 <code>Standard Global</code>（registry 补一个 <code>Label</code> 即可）；协议独立成蓝色列（从 <code>APIPath</code> 推导），完整 URL 用 faint 样式。88 列下自动去掉 <code>https://</code> 让完整路径一行放下且无需省略号；120 列下恢复带 <code>https://</code>。推广到所有厂商规则最统一、改动最小。';
+    case 'opt3': return '<b>方案 3：按地域分组 + 两行块</b>。第一行用 <code>panelTitleStyle</code>（accent 加粗）写「套餐 协议」，第二行用 <code>panelHintStyle</code>（faint）写完整 URL 并对齐文字起点，靠强烈色彩与字重分层（复用 <code>selectableBlock</code> 思路）。代价是每项两行：40 行高终端刚好塞满 15 行预算毫无余量；切到 32 行高可看到正文 15 行超出 11 行预算 4 行、出现 <code>↑/↓ N more</code> 滚动提示，光标跟随会把另一端的部分行挤出视野。';
+    case 'before': return '<b>现状对照（复刻你的截图机制）</b>：因为最长 label 43 格超过 <code>panelNameColumnMax=40</code> 与 2/5 宽度上限，整列 6 项被强制上下堆叠成 12 行；第二行 hint 没设 faint 样式，与第一行同为默认亮色、左缘对齐（也是 2 格缩进）。把宽度切到 120 列再看：依然全部两行，证明根因不是窗口窄。';
+    case 'qwen-opt1': return '<b>Qwen Cloud 9 线路套方案 1</b>：按 Standard / Coding Plan / Token Plan 分三组（<code>Standard</code> 组里含两条按量 Anthropic 兼容线路，协议列直接显示 Anthropic），组内只写地域 China/Global；9 行达到 <code>pickerFilterMinRows=8</code> 阈值自动出现 <code>⌕</code> 过滤框。试试点击终端输入 <code>anthropic</code> 或 <code>token</code>，观察失焦过滤框隐藏行光标 <code>❯</code>、按 <code>↓</code> 回到列表恢复 <code>❯</code>，以及半屏高度下的 <code>↓ N more</code> 滚动。';
+    case 'qwen-opt2': return '<b>Qwen Cloud 9 线路套方案 2</b>：不分组，9 行正文保留原生过滤框（≥8 行阈值），每项仍只占 1 行。验证去后缀规则 <code>Coding Plan (Anthropic)</code> → <code>Coding Plan</code>（与 OpenAI 版靠右侧紧邻的蓝色协议列区分），过滤同样支持套餐与协议词。';
+    case 'minimax-opt2': return '<b>MiniMax 4 线路套方案 2</b>：原 <code>CN</code> 与 <code>CN (OpenAI Chat Completions)</code> 两组标签统一成干净的 <code>CN</code> / <code>Global</code> 名称列，协议由蓝色 <code>Anthropic</code> / <code>OpenAI</code> 列明确区分，右侧 faint 列出真实 URL。';
+    case 'moonshot-opt2': return '<b>Moonshot AI 6 线路套方案 2</b>：清理 <code>(Anthropic)</code> 后缀，<code>Kimi Code China</code> 与 <code>Kimi Code China</code> 两行紧邻蓝色协议列（Anthropic / OpenAI）一眼可辨；首行保留原 <code>ChoiceLabel: Kimi API key</code>（它同时带句文案 hint 在现状里也是异类）。';
+    case 'home-demo': return '<b>首页对照</b>：验证首页结构与文案未被本次改动波及（API-key 组只留名字）。在首页选中 <code>Z.AI</code> 回车即进入方案 1 子页。';
+  }
+  return '';
+}
+
+function renderAll() {
+  renderNav();
+  $('#scene-title').textContent = currentScene().title;
+  document.querySelectorAll('[data-cols]').forEach(b => b.classList.toggle('on', Number(b.dataset.cols) === COLS));
+  document.querySelectorAll('[data-rows]').forEach(b => b.classList.toggle('on', Number(b.dataset.rows) === ROWS));
+  document.querySelectorAll('#opt-switch [data-opt]').forEach(b => b.classList.toggle('on', b.dataset.opt === currentScene().opt));
+  document.querySelectorAll('#url-switch [data-urlmode]').forEach(b => b.classList.toggle('on', b.dataset.urlmode === URLMODE));
+  document.querySelectorAll('#keyecho-switch [data-keyecho]').forEach(b => b.classList.toggle('on', (b.dataset.keyecho === '1') === KEYECHO));
+  $('#terminal-title').textContent = 'forebrain — ' + COLS + '×' + ROWS;
+  syncTermWidth();
+
+  const scr = buildScreen();
+  LAST_PANEL = scr;
+  $('#grid').innerHTML = scr.lines.map((segs, i) => renderRowHTML(segs, scr.hits[i])).join('');
+
+  const m = scr.meta;
+  const over = Math.max(0, m.bodyCount - m.room);
+  const rowPill = over > 0
+    ? `<span class="pill warn">正文滚动</span><b>${m.bodyCount}</b> 行正文 / 可视预算 <b>${m.room}</b> 行（下方隐藏 ${over} 行，按 ↑/↓ 跟随）`
+    : `<span class="pill ok">无需滚动</span>正文 <b>${m.bodyCount}</b> 行 / 可视预算 <b>${m.room}</b> 行（余 ${m.room - m.bodyCount} 行）`;
+  const stackPill = m.stackColumns
+    ? '<span class="pill bad">整列两行堆叠</span>所有选项 label 与 hint 同色上下排'
+    : '<span class="pill ok">单行节奏</span>每个选项占 1 行（组标题除外）';
+  $('#metrics').innerHTML =
+    `<div>${rowPill}</div>` +
+    `<div>${stackPill}</div>` +
+    `<div><b>内容宽</b> ${COLS - 2} 列（终端 ${COLS} 减右留白 2）｜ <b>面板总高</b> ${Math.floor(ROWS / 2)} 行（半屏）</div>` +
+    `<div style="grid-column:1/-1"><b>光标所指真实线路</b>：${esc(m.focusLabel)}</div>`;
+
+  $('#caption').innerHTML = sceneDescription();
+}
+
+function announce(msg) { $('#announcement').textContent = msg; }
+
+/* 按实测等宽字符像素宽度设定 .term 宽度，让终端盒子就是 COLS 列宽（窄屏内部滚动）。 */
+let CELL_PX = 0;
+function cellPx() {
+  if (CELL_PX) return CELL_PX;
+  const probe = document.createElement('span');
+  probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font-variant-ligatures:none;';
+  probe.textContent = rep('M', 100);
+  const grid = $('#grid');
+  grid.appendChild(probe);
+  // 继承 .grid 的字体与字号
+  probe.style.font = getComputedStyle(grid).font;
+  probe.style.fontFamily = getComputedStyle(grid).fontFamily;
+  probe.style.fontSize = getComputedStyle(grid).fontSize;
+  probe.style.fontVariantLigatures = 'none';
+  CELL_PX = probe.getBoundingClientRect().width / 100;
+  grid.removeChild(probe);
+  return CELL_PX || 7.8;
+}
+function syncTermWidth() {
+  // .row 左右各 8px padding + .term 左右各 1px border
+  $('#terminal').style.width = Math.ceil(COLS * cellPx()) + 18 + 'px';
+}
+
+/* 事件绑定 */
+$('#nav').addEventListener('click', e => {
+  const b = e.target.closest('[data-scene]');
+  if (b) loadScene(b.dataset.scene, false);
+});
+document.querySelectorAll('[data-cols]').forEach(b => b.addEventListener('click', () => { COLS = Number(b.dataset.cols); renderAll(); }));
+document.querySelectorAll('[data-rows]').forEach(b => b.addEventListener('click', () => { ROWS = Number(b.dataset.rows); renderAll(); }));
+document.querySelectorAll('#opt-switch [data-opt]').forEach(b => b.addEventListener('click', () => switchOpt(b.dataset.opt)));
+document.querySelectorAll('#url-switch [data-urlmode]').forEach(b => b.addEventListener('click', () => { URLMODE = b.dataset.urlmode; renderAll(); }));
+document.querySelectorAll('#keyecho-switch [data-keyecho]').forEach(b => b.addEventListener('click', () => { KEYECHO = b.dataset.keyecho === '1'; renderAll(); }));
+$('#reset-btn').addEventListener('click', () => { resetFlow(); $('#terminal').focus(); });
+document.querySelectorAll('.keys [data-key]').forEach(b => b.addEventListener('click', () => {
+  handleKey(b.dataset.key);
+  $('#terminal').focus();
+}));
+
+const termEl = $('#terminal');
+termEl.addEventListener('click', e => {
+  const row = e.target.closest('.row');
+  if (!row || row.dataset.vi === undefined) { termEl.focus(); return; }
+  const vi = Number(row.dataset.vi);
+  if (S.stage !== 'endpoint' && S.stage !== 'home') { termEl.focus(); return; }
+  const ps = S.stage === 'home' ? S.home : S.ep;
+  ps.inFilter = false;
+  if (ps.cursor === vi) handleKey('Enter');
+  else { ps.cursor = vi; renderAll(); }
+  termEl.focus();
+});
+
+termEl.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Tab') return; // 允许 Tab 移出终端到工具栏，不劫持焦点
+  const map = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Enter: 'Enter', Escape: 'Esc', Backspace: 'Backspace', Home: 'Home', End: 'End' };
+  if (map[e.key]) { e.preventDefault(); handleKey(map[e.key]); return; }
+  if (e.key.length === 1) { e.preventDefault(); handleKey(e.key); }
+});
+
+loadScene('opt1', false);
+</script>
+</body>
+</html>

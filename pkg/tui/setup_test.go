@@ -6528,8 +6528,9 @@ func TestSetupPickModelListsTheProvidersModels(t *testing.T) {
 	calls := stubProviderModels(t, []string{"glm-5.3", "glm-5.3-flash"}, nil)
 	selector := &fakeSelector{
 		// Z.AI offers six endpoints, so the provider page is followed by the
-		// endpoint page; this one is Messages-compatible.
-		selects:  []string{"Z.AI", "Coding Plan China", "glm-5.3-flash", "1M", "1M", subagentsNo},
+		// endpoint page; this one is Messages-compatible. Pages after the model
+		// (effort, context window, max output, subagents) take their defaults.
+		selects:  []string{"Z.AI", "China — https://open.bigmodel.cn/api/anthropic/v1/messages", "glm-5.3-flash"},
 		inputs:   []string{"sk-zhipu"},
 		confirms: []bool{false}, // no connection test
 	}
@@ -7044,12 +7045,12 @@ func TestPromptMainLLMSetupQwenMethodsUseDistinctEndpoints(t *testing.T) {
 	}{
 		{
 			name:    "standard cn",
-			method:  "Standard China — dashscope.aliyuncs.com",
+			method:  "China — https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
 			wantURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
 		},
 		{
 			name:    "coding global",
-			method:  "Coding Plan Global — coding-intl.dashscope.aliyuncs.com",
+			method:  "Global — https://coding-intl.dashscope.aliyuncs.com/v1/chat/completions",
 			wantURL: "https://coding-intl.dashscope.aliyuncs.com/v1",
 		},
 	}
@@ -7151,7 +7152,7 @@ func TestPromptMainLLMSetupChatGPTRequiresExplicitLoginOptIn(t *testing.T) {
 func TestPromptMainLLMSetupMiniMaxUsesAnthropicEndpoint(t *testing.T) {
 	useSetupTestCatalog(t)
 	selector := &fakeSelector{
-		selects:  []string{"MiniMax", "MiniMax API key (Global) — api.minimax.io", "MiniMax-M2.7"},
+		selects:  []string{"MiniMax", "Global — https://api.minimax.io/anthropic/v1/messages", "MiniMax-M2.7"},
 		inputs:   []string{"sk-minimax", "", ""},
 		confirms: []bool{false}, // no connection test
 	}
@@ -7637,33 +7638,189 @@ func TestOnboardEscGoesBackAPage(t *testing.T) {
 	}
 }
 
-// Back on the providers, the picker opens on the provider picked before —
-// and on the plan picked before, for a provider offered by plan.
+// Esc on a later page returns one screen back: a single-way provider returns
+// to the provider list on its row, while a multi-endpoint group returns to its
+// endpoint sub-page with the cursor on the chosen endpoint (owner 2026-12-23).
 func TestSetupBackOnProvidersOpensOnTheChoiceMade(t *testing.T) {
 	useSetupTestCatalog(t)
-	for _, tc := range []struct {
-		name    string
-		selects []string
-		want    []string
-	}{
-		{"single way in", []string{"OpenAI", "OpenAI"}, []string{"", "OpenAI"}},
-		{"by plan", []string{"Qwen Cloud", "Coding Plan Global", "Qwen Cloud", "Coding Plan Global"},
-			[]string{"", "", "Qwen Cloud", "Coding Plan Global"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			title := "OpenAI API key"
-			if strings.HasPrefix(tc.name, "by plan") {
-				title = "Qwen API key"
+	t.Run("single way in", func(t *testing.T) {
+		selector := &backtrackSelector{fakeSelector: fakeSelector{selects: []string{"OpenAI", "OpenAI"}, inputs: []string{"sk-test"}, confirms: []bool{false}}, backAt: map[string]int{"OpenAI API key": 1}}
+		if _, _, err := PromptMainLLMSetup(setupTestConfig(t, selector)); err != nil {
+			t.Fatalf("setup: %v", err)
+		}
+		if got := selector.selectDefaults[:2]; strings.Join(got, "|") != "|OpenAI" {
+			t.Fatalf("pickers opened on %q, want [\"\" \"OpenAI\"]", got)
+		}
+	})
+	t.Run("by plan back from key resumes endpoint page", func(t *testing.T) {
+		selector := &backtrackSelector{fakeSelector: fakeSelector{
+			selects: []string{
+				"Qwen Cloud",
+				"Global — https://coding-intl.dashscope.aliyuncs.com/v1/chat/completions",
+				// Answered on the sub-page reopened directly after Key Esc — no
+				// provider-list SelectRich in between.
+				"China — https://coding.dashscope.aliyuncs.com/v1/chat/completions",
+				"qwen3.5-plus",
+			},
+			inputs: []string{"sk-test"}, confirms: []bool{false, false},
+		}, backAt: map[string]int{"Qwen API key": 1}}
+		opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
+		if err != nil || !ok {
+			t.Fatalf("setup ok=%v err=%v", ok, err)
+		}
+		wantPages := []string{"Connect a model", "Qwen Cloud", "Qwen API key", "Qwen Cloud", "Qwen API key"}
+		if len(selector.pages) < len(wantPages) {
+			t.Fatalf("pages = %v, want prefix %v", selector.pages, wantPages)
+		}
+		for i, want := range wantPages {
+			if selector.pages[i] != want {
+				t.Fatalf("pages = %v, want prefix %v", selector.pages, wantPages)
 			}
-			selector := &backtrackSelector{fakeSelector: fakeSelector{selects: tc.selects, inputs: []string{"sk-test"}, confirms: []bool{false}}, backAt: map[string]int{title: 1}}
-			if _, _, err := PromptMainLLMSetup(setupTestConfig(t, selector)); err != nil {
-				t.Fatalf("setup: %v", err)
-			}
-			if got := selector.selectDefaults[:len(tc.want)]; strings.Join(got, "|") != strings.Join(tc.want, "|") {
-				t.Fatalf("pickers opened on %q, want %q", got, tc.want)
-			}
-		})
+		}
+		if got := selector.selectDefaults[:3]; strings.Join(got, "|") != "||Global" {
+			t.Fatalf("select defaults = %q, want [\"\" \"\" \"Global\"]", got)
+		}
+		if got := optionsRequestURL(opts); got != "https://coding.dashscope.aliyuncs.com/v1/chat/completions" {
+			t.Fatalf("saved request URL = %q, want the endpoint picked on the resumed sub-page", got)
+		}
+	})
+}
+
+type navStep struct {
+	kind    string // "home" or "sub"
+	wantCur string // expected cursor label (home) or URL (sub); "" when no default
+	ok      bool
+	pick    string // label (home) or URL (sub) chosen when ok
+}
+
+type ladderSelector struct {
+	*fakeSelector
+	steps []navStep
+	at    int
+	calls []string
+}
+
+func (s *ladderSelector) next(kind string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	cur := ""
+	if defaultIdx >= 0 && defaultIdx < len(items) {
+		if kind == "home" {
+			cur = items[defaultIdx].Label
+		} else {
+			cur = items[defaultIdx].Description
+		}
 	}
+	s.calls = append(s.calls, kind+":"+cur)
+	if s.at >= len(s.steps) {
+		return -1, false, fmt.Errorf("unexpected extra picker %s", kind)
+	}
+	st := s.steps[s.at]
+	s.at++
+	if st.kind != kind || st.wantCur != cur {
+		return -1, false, fmt.Errorf("step %d = %s cur %q, want %s cur %q", s.at-1, kind, cur, st.kind, st.wantCur)
+	}
+	if !st.ok {
+		return -1, false, nil
+	}
+	for i, it := range items {
+		key := it.Label
+		if kind == "sub" {
+			key = it.Description
+		}
+		if key == st.pick {
+			return i, true, nil
+		}
+	}
+	return -1, false, fmt.Errorf("item %q not in %s", st.pick, kind)
+}
+
+func (s *ladderSelector) SelectRich(_ string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	return s.next("home", items, defaultIdx)
+}
+func (s *ladderSelector) SelectEndpointPage(_ string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	return s.next("sub", items, defaultIdx)
+}
+
+func TestPickProviderEscLadderFromBackAndSubPage(t *testing.T) {
+	findOpt := func(groupLabel, baseURL string) providerChoice {
+		for _, g := range providerGroups {
+			if g.Label != groupLabel {
+				continue
+			}
+			for _, o := range g.Options {
+				if o.DefaultBaseURL == baseURL {
+					return o
+				}
+			}
+		}
+		t.Fatalf("missing %s %s", groupLabel, baseURL)
+		return providerChoice{}
+	}
+	const z4URL = "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions"
+	z4 := findOpt("Z.AI", "https://open.bigmodel.cn/api/coding/paas/v4")
+
+	t.Run("Key back to sub then Esc to home then Esc closes", func(t *testing.T) {
+		sel := &ladderSelector{fakeSelector: &fakeSelector{}, steps: []navStep{
+			{kind: "sub", wantCur: z4URL, ok: false},
+			{kind: "home", wantCur: "Z.AI", ok: false},
+		}}
+		s := newLLMSetup(setupTestConfig(t, sel))
+		defer s.closeState()
+		s.setChoice(z4)
+		s.back = true // what run() sets when the Key page answers Esc
+		ok, err := s.pickProvider()
+		if err != nil || ok {
+			t.Fatalf("pickProvider = (%v, %v), want (false, nil)", ok, err)
+		}
+		if sel.at != 2 {
+			t.Fatalf("consumed %d steps, want 2 (pages = %v)", sel.at, sel.calls)
+		}
+	})
+
+	t.Run("switch endpoint directly on resumed sub-page", func(t *testing.T) {
+		sel := &ladderSelector{fakeSelector: &fakeSelector{}, steps: []navStep{
+			{kind: "sub", wantCur: z4URL, ok: true, pick: "https://api.z.ai/api/anthropic/v1/messages"},
+		}}
+		s := newLLMSetup(setupTestConfig(t, sel))
+		defer s.closeState()
+		s.setChoice(z4)
+		s.back = true
+		ok, err := s.pickProvider()
+		if err != nil || !ok {
+			t.Fatalf("pickProvider = (%v, %v), want (true, nil)", ok, err)
+		}
+		if s.choice.DefaultBaseURL != "https://api.z.ai/api/anthropic" || s.endpointAPIPath() != appcfg.APIPathAnthropicMessages {
+			t.Fatalf("switched choice = %s (%s), want Coding Plan Global Anthropic", s.choice.DefaultBaseURL, s.endpointAPIPath())
+		}
+	})
+
+	t.Run("single endpoint back stays on provider list", func(t *testing.T) {
+		openai := findOpt("OpenAI", "https://api.openai.com/v1")
+		sel := &ladderSelector{fakeSelector: &fakeSelector{}, steps: []navStep{
+			{kind: "home", wantCur: "OpenAI", ok: false},
+		}}
+		s := newLLMSetup(setupTestConfig(t, sel))
+		defer s.closeState()
+		s.setChoice(openai)
+		s.back = true
+		ok, err := s.pickProvider()
+		if err != nil || ok || sel.at != 1 {
+			t.Fatalf("pickProvider = (%v, %v) at %d, want (false, nil) at 1", ok, err, sel.at)
+		}
+	})
+
+	t.Run("fresh entry sub Esc unwinds to home on group", func(t *testing.T) {
+		sel := &ladderSelector{fakeSelector: &fakeSelector{}, steps: []navStep{
+			{kind: "home", wantCur: "", ok: true, pick: "Z.AI"},
+			{kind: "sub", wantCur: "", ok: false},
+			{kind: "home", wantCur: "Z.AI", ok: false},
+		}}
+		s := newLLMSetup(setupTestConfig(t, sel))
+		defer s.closeState()
+		ok, err := s.pickProvider()
+		if err != nil || ok || sel.at != 3 {
+			t.Fatalf("pickProvider = (%v, %v) at %d, want (false, nil) at 3 (calls %v)", ok, err, sel.at, sel.calls)
+		}
+	})
 }
 
 var _ Selector = (*wizardSelector)(nil)
@@ -8246,7 +8403,9 @@ func TestTUICustomFlowUsesCatalogProviderForTokenCaps(t *testing.T) {
 			row.CapMaxOutput == nil || *row.CapMaxOutput != 64000 {
 			t.Fatalf("row window = %v output = %v, want the 64000 overrides", row.CapContextWindow, row.CapMaxOutput)
 		}
-		assertRuntimeTokenLimits(t, row, 64000, 64000)
+		// Catalog limit.output (8192) is the hard runtime ceiling; the stored
+		// 64000 override stays in the database unchanged and is capped on send.
+		assertRuntimeTokenLimits(t, row, 64000, 8192)
 	})
 }
 
@@ -8965,5 +9124,131 @@ func assertRuntimeTokenLimits(t *testing.T, row state.LLMModel, wantWindow, want
 	}
 	if hit.ContextWindow != wantWindow {
 		t.Fatalf("LookupRow context window = %d, want %d", hit.ContextWindow, wantWindow)
+	}
+}
+
+// endpointCaptureSelector records the endpoint sub-page call on its capability
+// method and answers home SelectRich calls from a scripted sequence of indices.
+type endpointCaptureSelector struct {
+	*fakeSelector
+	homeIdx    []int
+	homeCalls  int
+	epLabel    string
+	epItems    []SelectItem
+	epDefault  int
+	epCalls    int
+	epAnswer   int
+	epAnswerOK bool
+}
+
+func (s *endpointCaptureSelector) SelectRich(label string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	if s.homeCalls >= len(s.homeIdx) {
+		return -1, false, nil
+	}
+	idx := s.homeIdx[s.homeCalls]
+	s.homeCalls++
+	if idx < 0 || idx >= len(items) {
+		return -1, false, nil
+	}
+	return idx, true, nil
+}
+
+func (s *endpointCaptureSelector) SelectEndpointPage(label string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	s.epCalls++
+	s.epLabel = label
+	s.epItems = append([]SelectItem(nil), items...)
+	s.epDefault = defaultIdx
+	return s.epAnswer, s.epAnswerOK, nil
+}
+
+// Owner 2026-12-23 approved opt1: plan group headings, short region labels,
+// accent protocol tags and full request URLs — and Key page left as it was.
+func TestEndpointSubPageShapeAndSelectionMapping(t *testing.T) {
+	var zaiGroup providerGroup
+	for _, g := range providerGroups {
+		if g.Label == "Z.AI" {
+			zaiGroup = g
+		}
+	}
+	if len(zaiGroup.Options) != 6 {
+		t.Fatalf("Z.AI group has %d options, want 6", len(zaiGroup.Options))
+	}
+	choices := orderedEndpointChoices(zaiGroup.Options)
+	want := []struct {
+		label, proto, category, url, tail string
+	}{
+		{"Global", "OpenAI", "Standard", "https://api.z.ai/api/paas/v4/chat/completions", "/chat/completions"},
+		{"China", "OpenAI", "Standard", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "/chat/completions"},
+		{"Global", "Anthropic", "Coding Plan", "https://api.z.ai/api/anthropic/v1/messages", "/v1/messages"},
+		{"Global", "OpenAI", "Coding Plan", "https://api.z.ai/api/coding/paas/v4/chat/completions", "/chat/completions"},
+		{"China", "Anthropic", "Coding Plan", "https://open.bigmodel.cn/api/anthropic/v1/messages", "/v1/messages"},
+		{"China", "OpenAI", "Coding Plan", "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", "/chat/completions"},
+	}
+	for i, w := range want {
+		it := providerEndpointSelectItem(choices[i])
+		if it.Label != w.label || it.Protocol != w.proto || it.Category != w.category || it.Description != w.url || it.ElideTail != w.tail {
+			t.Fatalf("item %d = %+v, want label=%q proto=%q category=%q url=%q tail=%q", i, it, w.label, w.proto, w.category, w.url, w.tail)
+		}
+		if strings.Contains(it.Label, "(") || strings.Contains(it.Label, "·") || strings.Contains(it.Description, "·") {
+			t.Fatalf("item %d carries a parenthetical or connector: %+v", i, it)
+		}
+		// The URL the row shows is the request URL the choice actually saves.
+		s := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+		s.setChoice(choices[i])
+		if got := optionsRequestURL(s.options()); got != it.Description {
+			t.Fatalf("item %d display URL %q != saved request URL %q", i, it.Description, got)
+		}
+		if got := s.apiKeyLabel(); got != "Z.AI API key\nSaved on this machine only." {
+			t.Fatalf("key page label changed: %q", got)
+		}
+		s.closeState()
+	}
+
+	// Picking index 5 in the reordered list selects choices[5] (Coding Plan
+	// China OpenAI), not group.Options[5] (Standard China).
+	sel := &endpointCaptureSelector{
+		fakeSelector: &fakeSelector{},
+		homeIdx: []int{func() int {
+			for i, r := range (&llmSetup{}).providerRows() {
+				if r.group != nil && r.group.Label == "Z.AI" {
+					return i
+				}
+			}
+			return -1
+		}()},
+		epAnswer:   5,
+		epAnswerOK: true,
+	}
+	setup := newLLMSetup(setupTestConfig(t, sel))
+	defer setup.closeState()
+	ok, err := setup.pickProvider()
+	if err != nil || !ok {
+		t.Fatalf("pickProvider ok=%v err=%v", ok, err)
+	}
+	if sel.epLabel != "Z.AI" || sel.epCalls != 1 || len(sel.epItems) != 6 {
+		t.Fatalf("endpoint page calls = %d label = %q items = %d", sel.epCalls, sel.epLabel, len(sel.epItems))
+	}
+	if setup.choice.DefaultBaseURL != "https://open.bigmodel.cn/api/coding/paas/v4" || setup.endpointAPIPath() != appcfg.APIPathChatCompletions {
+		t.Fatalf("picked choice = %s (%s), want Coding Plan China OpenAI endpoint", setup.choice.DefaultBaseURL, setup.endpointAPIPath())
+	}
+	// The home page rows did not gain protocol columns or URL descriptions.
+	homeItems := setup.providerRows()
+	for _, row := range homeItems {
+		if row.group != nil && (row.item.Description != "" || row.item.Protocol != "") {
+			t.Fatalf("home group row changed: %+v", row.item)
+		}
+	}
+
+	// Reopening on a previous choice opens on its position in the reordered
+	// list: choices[4] (China Anthropic) is group.Options[3] in the registry.
+	setup.choice = choices[4]
+	sel.homeIdx = append(sel.homeIdx, sel.homeIdx[0])
+	sel.epAnswerOK = false
+	_, err = setup.pickProvider()
+	if err != nil {
+		t.Fatalf("reopen pickProvider err = %v", err)
+	}
+	if sel.epDefault != 4 {
+		t.Fatalf("reopen defaultIdx = %d, want 4 (position in ordered choices)", sel.epDefault)
 	}
 }

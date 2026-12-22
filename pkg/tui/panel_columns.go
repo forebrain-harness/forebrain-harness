@@ -313,3 +313,99 @@ func (b *panelBuilder) selectableColumnsValue(selected bool, lead, name string, 
 	}
 	b.addSelectable(selected, panelLine{lead: lead, col: name, colWidth: nameWidth, text: desc, elideTail: elideTail, mark: m, value: value, status: status})
 }
+
+// selectableEndpoint adds one row of a multi-endpoint sub-page (owner
+// 2026-12-23, /connect Z.AI endpoint picker redesign): label in the terminal's
+// own foreground, the short protocol tag in accent one column right of it, and
+// the full request URL in faint at the end. It never stacks or wraps — narrow
+// widths step the URL through its shared display forms instead — so a long
+// sibling name cannot turn the list into unlabelled pairs of bright lines.
+func (b *panelBuilder) selectableEndpoint(selected bool, lead, name, proto, url, elideTail string) {
+	b.addSelectable(selected, panelLine{lead: lead, col: name, proto: proto, text: url, elideTail: elideTail, endpoint: true})
+}
+
+// endpointCols is one page's shared three-column layout: name and protocol
+// column widths plus the single URL display form every row uses at this width,
+// so URLs stay left-aligned on one column and never wrap.
+type endpointCols struct {
+	nameW, protoW, urlW int
+	form                int // 0 full request URL, 1 without scheme, 2 Base URL without scheme
+}
+
+func stripURLScheme(u string) string {
+	u = strings.TrimPrefix(strings.TrimSpace(u), "https://")
+	return strings.TrimPrefix(u, "http://")
+}
+
+// endpointURLParts splits the row's text (base URL + apiPath, as
+// ModelEndpointLabel composes it) into the bare base URL and its path.
+func endpointURLParts(full, apiPath string) (base, baseNoScheme, basePath string) {
+	base = full
+	if apiPath != "" && strings.HasSuffix(full, apiPath) {
+		base = strings.TrimSuffix(full, apiPath)
+	}
+	baseNoScheme = stripURLScheme(base)
+	basePath = ""
+	if i := strings.IndexByte(baseNoScheme, '/'); i >= 0 {
+		basePath = baseNoScheme[i:]
+	}
+	return base, baseNoScheme, basePath
+}
+
+// endpointURLText draws one URL in the page's shared form within width cells.
+func endpointURLText(full, apiPath string, form, width int) string {
+	_, baseNoScheme, basePath := endpointURLParts(full, apiPath)
+	u, tail := full, apiPath
+	switch form {
+	case 1:
+		u = stripURLScheme(full)
+	case 2:
+		u, tail = baseNoScheme, basePath
+	}
+	return elideEndpoint(u, tail, width)[0]
+}
+
+// computeEndpointCols lays out every endpoint line of a page at one column
+// rhythm and picks the richest URL form that fits every row without wrapping.
+func computeEndpointCols(lines []panelLine, width int) endpointCols {
+	cols := endpointCols{}
+	leadW := displayLineWidth(panelIndent)
+	for _, l := range lines {
+		if !l.endpoint {
+			continue
+		}
+		cols.nameW = maxInt(cols.nameW, displayLineWidth(l.col))
+		cols.protoW = maxInt(cols.protoW, displayLineWidth(l.proto))
+		leadW = maxInt(leadW, displayLineWidth(l.lead))
+	}
+	prefixW := leadW + cols.nameW + panelColumnGap + cols.protoW + panelColumnGap
+	availURL := maxInt(8, width-prefixW)
+	widestFull, widestNoScheme := 0, 0
+	for _, l := range lines {
+		if !l.endpoint {
+			continue
+		}
+		widestFull = maxInt(widestFull, displayLineWidth(l.text))
+		widestNoScheme = maxInt(widestNoScheme, displayLineWidth(stripURLScheme(l.text)))
+	}
+	switch {
+	case widestFull <= availURL:
+		cols.form = 0
+	case widestNoScheme <= availURL:
+		cols.form = 1
+	default:
+		cols.form = 2
+	}
+	cols.urlW = availURL
+	return cols
+}
+
+// endpointRow returns the single painted line of one endpoint row.
+func (l panelLine) endpointRow(cols endpointCols) []string {
+	namePad := cols.nameW - displayLineWidth(l.col) + panelColumnGap
+	protoPad := cols.protoW - displayLineWidth(l.proto) + panelColumnGap
+	row := l.lead + l.col + strings.Repeat(" ", maxInt(1, namePad)) +
+		panelAccentStyle.Render(l.proto) + strings.Repeat(" ", maxInt(1, protoPad)) +
+		panelHintStyle.Render(endpointURLText(l.text, l.elideTail, cols.form, cols.urlW))
+	return []string{row}
+}

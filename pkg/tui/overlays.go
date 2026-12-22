@@ -6902,6 +6902,10 @@ type richPickerState struct {
 	// checked is that set, by index into items, so a row checked before a
 	// filter narrowed the page stays checked while it is hidden.
 	checked map[int]bool
+	// endpoint draws rows as one-line three-column endpoint rows (short label,
+	// accent protocol tag, faint request URL) with category headings and never
+	// stacks them into two-line pairs. Only SelectEndpointPage sets it.
+	endpoint bool
 }
 
 // checkedIndices is the checked set in row order — the order the page lists
@@ -6922,15 +6926,28 @@ func (p *richPickerState) rebuildSelectable() {
 	p.selectable = p.selectable[:0]
 	ranks := make(map[int]int, len(p.items))
 	// A category ranks by its best match, so the rows stay grouped under one
-	// header each while the best match leads.
+	// header each while the best match leads. categoryOrder breaks ties between
+	// categories sharing a best rank by first appearance — never by an item's
+	// own rank, which would be non-transitive across categories and could
+	// interleave them and draw one heading twice.
 	categoryRank := map[string]int{}
+	categoryOrder := map[string]int{}
 	for i, item := range p.items {
 		if item.Disabled {
 			continue
 		}
-		rank := pickerMatchRank(item.Label, item.Description, query)
+		desc := item.Description
+		if p.endpoint {
+			// Endpoint rows show only region/protocol/URL, so the plan
+			// category and protocol tag must stay searchable too.
+			desc = strings.TrimSpace(item.Description + " " + item.Category + " " + item.Protocol)
+		}
+		rank := pickerMatchRank(item.Label, desc, query)
 		if rank < 0 {
 			continue
+		}
+		if _, ok := categoryOrder[item.Category]; !ok {
+			categoryOrder[item.Category] = len(categoryOrder)
 		}
 		p.selectable = append(p.selectable, i)
 		ranks[i] = rank
@@ -6941,7 +6958,10 @@ func (p *richPickerState) rebuildSelectable() {
 	sort.SliceStable(p.selectable, func(a, b int) bool {
 		ia, ib := p.items[p.selectable[a]], p.items[p.selectable[b]]
 		if ia.Category != ib.Category {
-			return categoryRank[ia.Category] < categoryRank[ib.Category]
+			if categoryRank[ia.Category] != categoryRank[ib.Category] {
+				return categoryRank[ia.Category] < categoryRank[ib.Category]
+			}
+			return categoryOrder[ia.Category] < categoryOrder[ib.Category]
 		}
 		return ranks[p.selectable[a]] < ranks[p.selectable[b]]
 	})
@@ -7035,6 +7055,10 @@ func (p *richPickerState) panel(label string) slashPanel {
 			if p.checked[idx] {
 				lead = selectorCheckedGlyph + " "
 			}
+		}
+		if p.endpoint {
+			b.selectableEndpoint(ci == p.cursor, lead, item.Label, item.Protocol, strings.TrimSpace(item.Description), item.ElideTail)
+			continue
 		}
 		b.selectableColumnsValue(ci == p.cursor, lead, name, nameWidth, strings.TrimSpace(item.Description), item.ElideTail, item.Value, item.Status, mark)
 	}
@@ -7331,6 +7355,33 @@ func (s *rawSelector) SelectRichPage(label string, items []SelectItem, defaultId
 	// The /config pages carry no filter box whatever their row count (plan
 	// 325 D6): the keyboard stays on the rows.
 	p.noFilter = true
+	for ci, idx := range p.selectable {
+		if idx == defaultIdx {
+			p.cursor = ci
+			break
+		}
+	}
+	res, err := s.richKeyLoopResult(p, label, nil)
+	return res.Row, res.OK, err
+}
+
+// SelectEndpointPage is SelectRich as a multi-endpoint sub-page draws it
+// (owner 2026-12-23): the provider's name alone in the head, category headings,
+// and one three-column row per endpoint with a faint request URL — never the
+// two-line stacked rhythm one long label would otherwise impose on the list.
+// It is a probed capability like SelectRichPage, so scripted selectors keep
+// answering through SelectRich without learning a new method.
+func (s *rawSelector) SelectEndpointPage(label string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	p := &richPickerState{
+		items:      items,
+		selectable: make([]int, 0, len(items)),
+		// Esc on the endpoint list goes back to the provider list, never cancels
+		// the flow — name that in the footer (owner 2026-12-23).
+		esc:      "Esc to go back",
+		endpoint: true,
+	}
+	p.rebuildSelectable()
+	p.noFilter = !pickerShowsFilter(len(p.selectable))
 	for ci, idx := range p.selectable {
 		if idx == defaultIdx {
 			p.cursor = ci

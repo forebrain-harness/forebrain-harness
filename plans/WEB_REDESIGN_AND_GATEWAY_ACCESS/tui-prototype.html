@@ -288,6 +288,35 @@ function stackedRows(l,width){
     out.push(LB.of(hang).add(c,l.style||TXT)));
   return out;
 }
+/* 多 endpoint 子页三列行（方案 1，已实施）：名字默认色、协议 accent、完整请求 URL faint，
+   整页统一列宽与 URL 档位，永不折行堆叠。 */
+function epUrlParts(full,tail){
+  const base=tail&&full.endsWith(tail)?full.slice(0,full.length-tail.length):full;
+  const baseNS=base.replace(/^https?:\/\//,'');
+  const i=baseNS.indexOf('/');
+  return{baseNS,basePath:i>=0?baseNS.slice(i):''};
+}
+function endpointColsOf(lines,width){
+  let nameW=0,protoW=0,leadW=2,wFull=0,wNS=0;
+  for(const l of lines){
+    if(!l.endpoint)continue;
+    nameW=Math.max(nameW,sw(l.col));protoW=Math.max(protoW,sw(l.proto));
+    leadW=Math.max(leadW,l.lead.w);wFull=Math.max(wFull,sw(l.text));wNS=Math.max(wNS,sw(l.text.replace(/^https?:\/\//,'')));
+  }
+  const urlW=Math.max(8,width-(leadW+nameW+2+protoW+2));
+  const form=wFull<=urlW?0:(wNS<=urlW?1:2);
+  return{nameW,protoW,urlW,form};
+}
+function endpointLineRows(l,lay){
+  const line=cat(l.lead,LB.of(l.col));
+  line.add(rep(' ',Math.max(1,lay.nameW-sw(l.col)+2)));
+  line.add(l.proto,ACC).add(rep(' ',Math.max(1,lay.protoW-sw(l.proto)+2)));
+  const full=l.text,tail=l.path||'',{baseNS,basePath}=epUrlParts(full,tail);
+  let u=lay.form===0?full:(lay.form===1?full.replace(/^https?:\/\//,''):baseNS);
+  u=elideEndpoint(u,lay.form===2?basePath:tail,lay.urlW)[0];
+  line.add(u,HINT);
+  return[line];
+}
 function lineRows(l,width,stack){
   if(l.colWidth>0)return columnRows(l,width,stack);
   return plainRows(l,width);
@@ -313,6 +342,9 @@ class PB{
   columns(sel,lead,name,nw,desc,elide,path,mark){
     this.addSelectable(sel,{lead,col:name,colWidth:nw,text:desc,style:TXT,elide:!!elide,path,mark});
   }
+  endpoint(sel,lead,name,proto,url,path){
+    this.addSelectable(sel,{lead,col:name,colWidth:sw(name),proto,text:url,style:TXT,path,endpoint:true});
+  }
   addSelectable(sel,l){
     let margin=IND();
     if(sel){
@@ -336,7 +368,7 @@ class PB{
 
 /* ---- panelField：三行条 + 反显 caret ---- */
 const GLYPH_FILTER='⌕', GLYPH_ANSWER='›';
-function maskSecret(v){return [...v].map((c,i,a)=>a.length>8&&i>=a.length-4?c:'•').join('');}
+function maskSecret(v){return rep('•',[...v].length);}
 function fieldTextCol(glyph){return 2+2+sw(glyph)+2;}
 function fieldRow(f,width){
   const glyph=f.glyph||GLYPH_ANSWER, focused=!f.blurred;
@@ -375,13 +407,15 @@ function layout(p,width,rows,top,follow){
   out.push(LB.of(''));
   let stack=false;
   for(const l of p.body){
-    if(!l.colWidth||!l.col)continue;
+    if(l.endpoint||!l.colWidth||!l.col)continue;
     if(sw(l.col)>colWidthOf(l,width)){stack=true;break;}
   }
+  const epLay=endpointColsOf(p.body,width);
   const body=[];let fs=0,fe=0;
   p.body.forEach((l,i)=>{
     if(i===p.focusStart)fs=body.length;
-    body.push(...lineRows(l,width,stack));
+    if(l.endpoint)body.push(...endpointLineRows(l,epLay));
+    else body.push(...lineRows(l,width,stack));
     if(i===p.focusEnd-1)fe=body.length;
   });
   const hint=p.hint?plainRows({lead:IND(),text:p.hint,style:HINT},width):[];
@@ -520,7 +554,7 @@ function newPick(items,opts){
   opts=opts||{};
   const p={items,cursor:0,filter:'',fc:0,inFilter:false,
     multi:!!opts.multi,selected:new Set(opts.selected||[]),
-    esc:opts.esc||'Esc to cancel',view:[],elide:!!opts.elide,
+    esc:opts.esc||'Esc to cancel',view:[],elide:!!opts.elide,endpoint:!!opts.endpoint,
     noFilter:items.filter(i=>!i.disabled).length<8};
   if(opts.default!=null)p.cursor=opts.default;
   rebuild(p,opts.default!=null);
@@ -532,7 +566,8 @@ function rebuild(p,keepCursor){
   const ranks={},catRank={};p.view=[];
   p.items.forEach((it,i)=>{
     if(it.disabled)return;
-    const r=rank(it.label,it.desc||'',q);
+    const d=p.endpoint?[it.desc,it.cat,it.proto].join(' '):(it.desc||'');
+    const r=rank(it.label,d,q);
     if(r<0)return;
     p.view.push(i);ranks[i]=r;
     const c=it.cat||'';
@@ -557,10 +592,12 @@ function pickPanel(label,p){
     const it=p.items[idx];
     if((it.cat||'')!==cat&&it.cat){b.group(it.cat);cat=it.cat;}
     const lead=p.multi?LB.of((p.selected.has(idx)?'● ':'○ '),p.selected.has(idx)?ACC:TXT):LB.of('');
-    b.columns(ci===p.cursor,lead,it.label,nw,(it.desc||'').trim(),p.elide,it.path,it.mark);
+    if(p.endpoint)b.endpoint(ci===p.cursor,lead,it.label,it.proto||'',(it.desc||'').trim(),it.path||'');
+    else b.columns(ci===p.cursor,lead,it.label,nw,(it.desc||'').trim(),p.elide,it.path,it.mark);
   });
   if(!p.view.length)b.text(IND(),'No matches');
-  b.hint(p.multi?'↑/↓ to navigate · Space to select · Enter to confirm · '+p.esc
+  if(p.endpoint)b.hint('↑/↓ to navigate enter to confirm '+String(p.esc).toLowerCase());
+  else b.hint(p.multi?'↑/↓ to navigate · Space to select · Enter to confirm · '+p.esc
                 :'↑/↓ to navigate · Enter to confirm · '+p.esc);
   if(!p.noFilter)b.field={text:p.filter,cursor:p.fc,placeholder:'Type to filter',
     glyph:GLYPH_FILTER,blurred:!p.inFilter};
@@ -618,8 +655,8 @@ class Flow{
     if(s.kind==='picker'){
       const items=typeof s.items==='function'?s.items(this.ans):s.items;
       this.st=newPick(items,{multi:s.multi,selected:s.preselect? s.preselect(this.ans):[],
-        esc:this.i>0?'Esc to go back':'Esc to cancel',elide:s.elide,
-        filter:s.filter,default:s.default});
+        esc:(s.endpoint||this.i>0)?'Esc to go back':'Esc to cancel',elide:s.elide,
+        endpoint:!!s.endpoint,filter:s.filter,default:s.default});
     }else if(s.kind==='input'||s.kind==='secret'){
       const v=typeof s.value==='function'?s.value(this.ans):(s.value||'');
       this.st={text:v,cursor:[...v].length};
@@ -906,7 +943,15 @@ scene('A · /model 选择器','model-effort-default','/model 第二步：行没�
   modelEffortScene(1,''));
 
 /* ---- B. /connect ---- */
-function connectFlow(startAt){
+const ZAI_ENDPOINT_ROWS=[
+  {cat:'Standard',label:'Global',proto:'OpenAI',base:'https://api.z.ai/api/paas/v4',path:'/chat/completions'},
+  {cat:'Standard',label:'China',proto:'OpenAI',base:'https://open.bigmodel.cn/api/paas/v4',path:'/chat/completions'},
+  {cat:'Coding Plan',label:'Global',proto:'Anthropic',base:'https://api.z.ai/api/anthropic',path:'/v1/messages'},
+  {cat:'Coding Plan',label:'Global',proto:'OpenAI',base:'https://api.z.ai/api/coding/paas/v4',path:'/chat/completions'},
+  {cat:'Coding Plan',label:'China',proto:'Anthropic',base:'https://open.bigmodel.cn/api/anthropic',path:'/v1/messages'},
+  {cat:'Coding Plan',label:'China',proto:'OpenAI',base:'https://open.bigmodel.cn/api/coding/paas/v4',path:'/chat/completions'},
+];
+function connectFlow(startAt,presetId){
   return()=>{
     const steps=[
       {id:'provider',kind:'picker',title:'Connect a model\nChoose how Forebrain Harness reaches a model; /connect changes it any time.',
@@ -917,14 +962,21 @@ function connectFlow(startAt){
           {label:'Custom model',cat:'Custom',desc:'OpenAI- or Anthropic-compatible, or custom protocol',value:'custom'},
         ],
         next:a=>a.provider==='custom'?'custom-base':(a.provider.startsWith('sub:')?'sub-login':'endpoint')},
-      {id:'endpoint',kind:'picker',
+      {id:'endpoint',kind:'picker',endpoint:true,
         title:a=>{
           const p=PROVIDERS.find(x=>'key:'+x.id===a.provider);
           return p.label;
         },
         items:a=>{
           const p=PROVIDERS.find(x=>'key:'+x.id===a.provider);
-          return p.eps.map(([l,b,path])=>({label:l||p.label,desc:endpoint(b,path),value:l}));
+          if(p.id==='zhipuai'){
+            return ZAI_ENDPOINT_ROWS.map(r=>({label:r.label,proto:r.proto,cat:r.cat,desc:r.base+r.path,path:r.path,value:r.base}));
+          }
+          return p.eps.map(([l,b,path])=>{
+            const proto=path==='/v1/messages'?'Anthropic':'OpenAI';
+            const clean=(l||p.label).replace(path==='/v1/messages'?/ \(Anthropic\)$/:/ \(OpenAI Chat Completions\)$/,'');
+            return{label:clean,proto,cat:'',desc:endpoint(b,path),path,value:b};
+          });
         },
         next:()=> 'apikey'},
       {id:'apikey',kind:'secret',required:true,value:a=>a.apikey||'',
@@ -995,8 +1047,8 @@ function connectFlow(startAt){
       {id:'review',kind:'review',title:'Review\nCheck the details, then save.',
         facts:a=>{
           const p=PROVIDERS.find(x=>'key:'+x.id===a.provider)||{label:'Custom'};
-          const ep=p.eps?p.eps.find(e=>e[0]===a.endpoint)||p.eps[0]:null;
-          return[['Provider',p.label+(a.endpoint?' · '+a.endpoint:'')],
+          const ep=p.eps?p.eps.find(e=>e[1]===a.endpoint||e[0]===a.endpoint)||p.eps[0]:null;
+          return[['Provider',p.label],
             ['Model',a.model||''],
             ['Reasoning',a.effort!=null?(LEVELS.map(x=>x[0])[a.effort]||'Provider default'):'Provider default'],
             ['Endpoint',ep?endpoint(ep[1],ep[2]):(a['custom-base']||'')]];
@@ -1056,10 +1108,12 @@ function connectFlow(startAt){
     });
     if(startAt){
       // 预设场景：直接落到某一页，前面答案填好。
+      const pid=presetId||(startAt.startsWith('custom')?'custom':'volcengine');
+      const prov=PROVIDERS.find(x=>'key:'+x.id===pid);
       Object.assign(f.ans,{
-        provider:startAt.startsWith('custom')?'custom':'key:volcengine',
-        endpoint:'Coding Plan',apikey:'sk-demo-volcengine-9f3ad410',
-        model:'doubao-seed-2.1-pro',effort:3,
+        provider:startAt.startsWith('custom')?'custom':'key:'+pid,
+        endpoint:prov?prov.eps[0][1]:'Coding Plan',apikey:'sk-demo-volcengine-9f3ad410',
+        model:pid==='zhipuai'?'glm-5.3':'doubao-seed-2.1-pro',effort:3,
       });
       const idx=steps.findIndex(s=>s.id===startAt);
       if(idx>0){f.i=idx;f.init();}
@@ -1071,12 +1125,12 @@ scene('B · /connect','connect','/connect：第一页三组',
   '三组 = <code>Sign in with a subscription</code>（只放 ChatGPT / OpenCode Go / Volcengine Ark，已登录带 <code>· Signed in</code>）、'
   +'<code>Use an API key</code>（注册表顺序，含美团 LongCat、腾讯 TokenHub、火山方舟、BytePlus；智谱 Coding Plan 在这里手填 Key，不进订阅组）、'
   +'<code>Custom</code>。回车往下走，Esc 逐页返回；选 Volcengine Ark 能看到完整链路。',connectFlow(null));
-scene('B · /connect','connect-endpoint','/connect：接入点子页（端点全量显示）',
-  '标题只写 provider 组名，不挂账期口径副标题（2026-11-16 owner 判定冗余删除）；每行说明列是 <code>ModelEndpointLabel(base, path)</code>，不再只显示主机名。'
-  +'火山方舟默认协议 Anthropic Messages，OpenAI 兼容 <code>/v3</code> 作为备选端点。',connectFlow('endpoint'));
+scene('B · /connect','connect-endpoint','/connect：接入点子页（Z.AI 套餐分组三列，方案 1 已实施）',
+  'owner 2026-12-23 确认方案 1：标题只写 provider 组名（无副标题）；按套餐分 <code>Standard</code> / <code>Coding Plan</code> 蓝色组标题，组内每行单行三列——白色地域标签（Global / China）｜ accent 蓝色协议标签（OpenAI / Anthropic，由 APIPath 推导）｜ faint 完整请求 URL（<code>ModelEndpointLabel</code>），永不整列折行堆叠；'
+  +'窄屏整页统一去 <code>https://</code> 或去 apiPath 保尾，子页底部提示为 <code>↑/↓ to navigate enter to confirm esc to go back</code>（owner 2026-12-23 确认修改）。Esc 逐页返回：Key 页 Esc 回端点子页且光标停在刚选线路，子页 Esc 回厂商列表且光标停在该分组，厂商列表 Esc 才关闭流程（owner 裁决「Esc 返回上一步，光标停原项」，单线路厂商无子页仍 Key Esc 回列表）。',connectFlow('endpoint','zhipuai'));
 scene('B · /connect','connect-key','/connect：API Key（掩码 + 存放说明）',
-  '密钥框沿用 <code>Secret</code>：<code>›</code> glyph、<code>•</code> 掩码、长度 &gt;8 时只露末四位。'
-  +'副标题只讲当前事实：<code>Saved on this machine only.</code>。',connectFlow('apikey'));
+  '密钥框沿用 <code>Secret</code>：<code>›</code> glyph、每字符一个 <code>•</code> 全掩码（不透露末四位）。内置多线路分组 Key 页保持现状不回显地址：'
+  +'副标题只讲当前事实 <code>Saved on this machine only.</code>。',connectFlow('apikey','zhipuai'));
 scene('B · /connect','connect-effort','/connect：思考强度',
   '沿用现有 <code>Reasoning effort</code> 选择页；档位来自官方接口或官方文档，查不到时才让用户在自定义流程里勾选。'
   +'末项 <code>Provider default</code> 表示不覆盖模型自带值。',connectFlow('effort'));

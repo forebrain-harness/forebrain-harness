@@ -643,6 +643,11 @@ type SelectItem struct {
 	// path here, so a shortened URL still names its protocol (plan 267). ""
 	// means the description wraps as every other list's does.
 	ElideTail string
+	// Protocol is a short protocol tag ("Anthropic" / "OpenAI") drawn in its own
+	// accent column on an endpoint page opened through SelectEndpointPage. Only
+	// endpoint pages set it; every other picker leaves it "" and keeps its own
+	// columns.
+	Protocol string
 	// Mark is a bare glyph drawn one space right of the label — the /model
 	// effort picker's gear on the level the model row is configured with. ""
 	// is no mark. The glyph is not styled here: the renderer colours it, so

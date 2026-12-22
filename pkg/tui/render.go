@@ -8237,6 +8237,11 @@ type panelLine struct {
 	// right edge on its first row — the /config prototype's group label
 	// (plan 329 D4). Only a group heading carries it.
 	rule bool
+	// endpoint and proto mark a multi-endpoint sub-page row: col is the short
+	// label, proto the accent protocol tag and text the faint request URL, all
+	// on one line that never stacks (endpointRow, slashPanel.layout).
+	endpoint bool
+	proto    string
 }
 
 // rows wraps the line at width.
@@ -8495,7 +8500,7 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 	// edge.
 	stackColumns := false
 	for _, l := range p.body {
-		if l.colWidth <= 0 || l.col == "" {
+		if l.endpoint || l.colWidth <= 0 || l.col == "" {
 			continue
 		}
 		// A row with no description has no second column to fall back to: its
@@ -8515,6 +8520,9 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 
 	var body []string
 	focusStart, focusEnd := 0, 0
+	// Endpoint rows share one three-column layout computed once for the page,
+	// so every URL sits at the same column in its chosen display form.
+	epCols := computeEndpointCols(p.body, width)
 	// rowStart is where each body row's first line lands in the body: a hit
 	// is on a row, and a row that folded into several lines is reached by
 	// its first one.
@@ -8524,7 +8532,11 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 			focusStart = len(body)
 		}
 		rowStart[i] = len(body)
-		body = append(body, l.rowsStacks(width, stackColumns)...)
+		if l.endpoint {
+			body = append(body, l.endpointRow(epCols)...)
+		} else {
+			body = append(body, l.rowsStacks(width, stackColumns)...)
+		}
 		if i == p.focusEnd-1 {
 			focusEnd = len(body)
 		}

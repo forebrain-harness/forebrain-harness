@@ -592,6 +592,29 @@ func selectRichPage(sel Selector, label string, items []SelectItem, defaultIdx i
 	return sel.SelectRich(label, items, defaultIdx)
 }
 
+// endpointPageSelector is the multi-endpoint sub-page's capability of a
+// selector (owner 2026-12-23): rows laid out as label, protocol tag and faint
+// request URL under category headings. Like configPageSelector it is probed
+// rather than added to Selector, so every existing selector — a scripted test
+// double or the plain line prompt — still serves the page via SelectRich.
+type endpointPageSelector interface {
+	Selector
+	// SelectEndpointPage opens the endpoint list and answers with the chosen
+	// index into items, or ok=false when Esc backs out to the provider page.
+	SelectEndpointPage(label string, items []SelectItem, defaultIdx int) (int, bool, error)
+}
+
+var _ endpointPageSelector = (*rawSelector)(nil)
+
+// selectEndpointPage opens the endpoint sub-page in its three-column shape when
+// the selector can draw it and falls back to the plain rich picker otherwise.
+func selectEndpointPage(sel Selector, label string, items []SelectItem, defaultIdx int) (int, bool, error) {
+	if pages, ok := sel.(endpointPageSelector); ok {
+		return pages.SelectEndpointPage(label, items, defaultIdx)
+	}
+	return sel.SelectRich(label, items, defaultIdx)
+}
+
 // selectRichTabbedPage is selectRichPage's tabbed form, for the overview.
 func selectRichTabbedPage(sel Selector, label string, items []SelectItem, opts TabbedSelectOptions, chrome *panelChrome) (int, bool, error) {
 	if pages, ok := sel.(configPageSelector); ok {
