@@ -44,7 +44,7 @@ const STATE_DATABASE = join('state', 'forebrain.state.sqlite')
  * configured), a binary carrying a later schema would migrate it off this
  * version and fail the same way (plan 513).
  */
-const STATE_SCHEMA_VERSION = 0
+const STATE_SCHEMA_VERSION = 1
 
 /**
  * Opens node:sqlite, or fails naming the node it needs instead of a bare

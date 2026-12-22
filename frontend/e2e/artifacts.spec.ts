@@ -183,3 +183,37 @@ test('the model delivers three files: one group at the end, each downloadable an
   await expect(docx).toContainText(DOCX_TEXT, { timeout: 30_000 })
   await shot(page, 'p153-artifacts-docx')
 })
+
+/**
+ * Plan 563: four delivered files keep the existing fold — three rows shown and
+ * the unfold control beneath them, the fourth row one click away.
+ */
+test('four delivered files show three rows and the existing unfold control', async ({ page }) => {
+  test.info().setTimeout(240_000)
+  await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
+  await signIn(page)
+
+  const root = mkdtempSync(join(tmpdir(), 'fb-e2e-563-artifacts-'))
+  scratch.push(root)
+  const deliverables = join(root, 'deliverables')
+  mkdirSync(deliverables, { recursive: true })
+  const names = ['一.md', '二.md', '三.md', '四.md']
+  for (const name of names) writeFileSync(join(deliverables, name), `# ${name}\n\n内容\n`)
+  const session = await seedSessionInRoot(page, root, 'e2e-563-four-files')
+  await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  const files = names.map((name) => ({ path: `deliverables/${name}`, title: name }))
+  await page.fill('textarea', `[[e2e:tool-call]]${JSON.stringify({ name: 'present_files', arguments: { files } })}\n\n把这四份文件交给我。`)
+  await page.press('textarea', 'Enter')
+  await expectAssistantReply(page)
+
+  const group = page.locator('[data-testid="artifact-list"]')
+  await expect(group).toHaveCount(1)
+  await expect(group).toContainText('4 个文件')
+  const cards = group.locator('[data-testid="artifact-card"]')
+  await expect(cards).toHaveCount(3)
+  const more = group.locator('[data-testid="artifact-list-more"]')
+  await expect(more).toBeVisible()
+  await more.click()
+  await expect(cards).toHaveCount(4)
+  await shot(page, 'p563-artifacts-four-files')
+})

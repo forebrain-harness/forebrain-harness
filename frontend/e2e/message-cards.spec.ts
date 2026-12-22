@@ -30,6 +30,11 @@ function sqlite(sql: string): void {
   execFileSync('sqlite3', ['-cmd', '.timeout 5000', stateDb(), sql], { stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
+/** SQL quoting for a string stored in a text column. */
+function sqlText(value: string): string {
+  return value.replace(/'/g, "''")
+}
+
 /** SQL quoting for a raw JSON document stored as the column's text. */
 function sqlJson(value: unknown): string {
   return JSON.stringify(value).replace(/'/g, "''")
@@ -795,4 +800,43 @@ test('a shell card shows only its output, and a truncated one opens the whole of
   await expect(editBody2.locator('.sr-only').filter({ hasText: '新增' })).toHaveCount(1)
   await expect(editBody2.locator('.sr-only').filter({ hasText: '删除' })).toHaveCount(1)
   await shot(page, 'message-cards-edit-diff')
+})
+
+/**
+ * Plan 563: one real user prompt owns one conversation turn on the real page.
+ * A same-run peer letter and two assistant rows of one run fold into one turn;
+ * only the settled last answer stays in the reader's column.
+ */
+test('one prompt owns one fold: a same-run peer letter and two answers land in one turn', async ({ page }) => {
+  test.info().setTimeout(120_000)
+  await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
+  await signIn(page)
+
+  const session = await seedProjectSession(page, 'message-cards-turn')
+  const now = Math.floor(Date.now() / 1000)
+  const runId = 'run-e2e-turn'
+  const envelope = `<cross-session-message from="uds:/tmp/forebrain-e2e.sock" from-name="reviewer-9" from-mode="prompting">\n评审意见\n</cross-session-message>`
+  const peerParts = JSON.stringify([{ type: 'is_meta' }, { type: 'origin', kind: 'peer' }])
+  sqlite(`
+    INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
+      VALUES ('${runId}', '${session}', 'redesign the cards', 'done', ${now - 60}, ${now - 60});
+    INSERT INTO fb_messages(session_id, run_id, role, content, created_at)
+      VALUES('${session}', '${runId}', 'user', 'redesign the cards', ${now - 60});
+    ${saidRow(session, runId, '中间汇报', now - 50)}
+    INSERT INTO fb_messages(session_id, run_id, role, content, parts, created_at)
+      VALUES('${session}', '${runId}', 'user', '${sqlText(envelope)}', '${sqlText(peerParts)}', ${now - 40});
+    ${saidRow(session, runId, '最终答复', now - 30)}
+  `)
+
+  await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  const fold = page.locator('.chat-shell main [data-testid="activity-fold"]')
+  await expect(fold).toHaveCount(1)
+  // The peer letter is a descendant of the fold's activity line.
+  await expect(fold.locator('.activity-line [data-testid^="peer-message-"]')).toHaveCount(1)
+  // Only the settled final answer is outside the fold.
+  const answers = page.locator('.chat-shell main .turn-answer')
+  await expect(answers).toHaveCount(1)
+  await expect(answers.first()).toContainText('最终答复')
+  await expect(page.locator('.chat-shell main [data-testid="activity-fold"] .turn-answer')).toHaveCount(0)
+  await shot(page, 'message-cards-turn-containment')
 })
