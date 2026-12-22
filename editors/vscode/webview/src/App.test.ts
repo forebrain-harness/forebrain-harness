@@ -831,6 +831,23 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send'), 'Shift+Enter still sends').toBeDefined()
   })
 
+  it('composer placeholder names the newline shortcut the entered setting leaves free', async () => {
+    routes.length = 0
+    routes.push({ prefix: '/api/v1/projects', body: { projects: [] } })
+    const wrapper = mountApp()
+    await settle()
+    expect(wrapper.get('textarea').attributes('placeholder')).toBe('输入消息，/ 调出命令，@ 引用文件，Shift+Enter 换行')
+
+    transport.onHostMessage({
+      type: 'workspace',
+      folders: ['/ws/repo'],
+      root: '/ws/repo',
+      settings: { followUpQueueMode: 'steer', composerEnterBehavior: 'newline' },
+    })
+    await settle()
+    expect(wrapper.get('textarea').attributes('placeholder')).toBe('输入消息，/ 调出命令，@ 引用文件，Enter 换行，Shift+Enter 发送')
+  })
+
   it('records trust silently instead of drawing its own box', async () => {
     routes.length = 0
     routes.push(

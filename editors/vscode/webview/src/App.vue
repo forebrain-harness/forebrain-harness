@@ -584,7 +584,11 @@ const composerEnterBehavior = ref<'send' | 'newline'>('send')
 const busyNotice = ref('')
 const composerNotice = ref<{ title: string; detail: string; detailCode?: string } | null>(null)
 
-const composerPlaceholder = computed(() => t('chat.placeholder'))
+/** The panel's placeholder names the newline shortcut the entered setting
+ *  leaves free; the web page keeps the shared copy unchanged. */
+const composerPlaceholder = computed(() =>
+  t('chat.placeholder') + t(composerEnterBehavior.value === 'newline' ? 'chat.placeholderEnterNewlineHint' : 'chat.placeholderNewlineHint'),
+)
 const submitStatus = computed(() => (isStreaming.value ? 'streaming' as const : 'ready' as const))
 const submitLabel = computed(() => (isStreaming.value ? t('chat.stopAria') : t('chat.sendAria')))
 
