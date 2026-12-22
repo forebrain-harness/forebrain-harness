@@ -116,6 +116,7 @@ var commands = []Command{
 	// the conversation's, not the subagent's transcript.
 	{Name: "btw", Description: "ask a quick side question without interrupting the main conversation", AllowedSurfaces: []Surface{SurfaceWebChat, SurfaceTUI}, SupportsInlineArgs: true, ArgumentHint: "[question]", Visibility: VisibilityPublic, SubagentView: SubagentViewHidden},
 	{Name: "migrate", Description: "migrate sessions, memories, skills, and MCP servers from another agent", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
+	{Name: "shortcut", Description: "list the terminal's keyboard shortcuts", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
 }
 
 // passesUnsupportedCommandsThrough reports whether a command this surface does

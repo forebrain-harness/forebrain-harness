@@ -496,6 +496,7 @@ func TestEveryBuiltinCommandHasASubagentViewScope(t *testing.T) {
 		"connect":     SubagentViewGlobal,
 		"memories":    SubagentViewGlobal,
 		"migrate":     SubagentViewGlobal,
+		"shortcut":    SubagentViewGlobal,
 		"config":      SubagentViewGlobal,
 		// The agents in this conversation's tree are the same ones from any
 		// view of it, and a held message waits on the conversation rather than
@@ -550,7 +551,7 @@ func TestSubagentViewHidesConversationCommands(t *testing.T) {
 			t.Fatalf("the subagent view must hide /%s", hidden)
 		}
 	}
-	for _, shown := range []string{"context", "status", "mcp", "lsp", "permissions", "sandbox", "exit", "subagents", "skills", "connect", "memories", "migrate"} {
+	for _, shown := range []string{"context", "status", "mcp", "lsp", "permissions", "sandbox", "exit", "subagents", "skills", "connect", "memories", "migrate", "shortcut"} {
 		if !listed[shown] {
 			t.Fatalf("the subagent view must keep /%s", shown)
 		}

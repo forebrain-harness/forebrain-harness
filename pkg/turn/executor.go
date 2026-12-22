@@ -142,6 +142,13 @@ func executeSlash(ctx Context, content string) Result {
 		return execExit()
 	case "btw":
 		return execBtw(ctx, line, toks)
+	case "shortcut":
+		// Handled natively by the terminal, whose panel runs before the
+		// executor is consulted; reaching here means a surface without it.
+		if ctx.Surface == SurfaceTUI {
+			return Result{Handled: true}
+		}
+		return Result{Handled: true, Reply: "/shortcut is only available in the terminal UI."}
 	default:
 		return Result{Handled: true, Reply: UnknownCommandReply(ctx.Surface, cmdName, discoveryOptionsOf(ctx))}
 	}
