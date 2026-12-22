@@ -31,20 +31,37 @@ import { ChainOfThought } from '@repo/elements/chain-of-thought'
   max-width: none;
 }
 
-/* The line itself: the app's hairline at the prototype's 1.5px, centred under
-   the 16px node (the icon column is full-height, so top-7 of the library's
-   default — measured for a 28px icon — is reset to the node's centre). */
+/* The library's space-y-4 would add a second margin between steps on top of
+   the grid's 10px gap. */
+.activity-line :deep(.activity-step) {
+  margin-block: 0;
+}
+
+/* The line itself: the app's hairline at the prototype's 1.5px, at x=8px —
+   the centre of the 16px node column (the icon column is full-height, so
+   top-7 of the library's default — measured for a 28px icon — is reset to the
+   node's centre). The fixed x keeps the line straight even when a step's icon
+   is wider, like a peer mark. */
 .activity-line :deep([data-slot='chain-of-thought-line']) {
-  top: 10px;
+  top: 8px;
+  left: 8px;
   width: 1.5px;
   margin-left: -0.75px;
   background: var(--forebrain-divider);
 }
 
-/* Every step but the last reaches its line across the 10px gap below it, so
-   the whole run is one line. The last step's line stops at its own bottom —
-   nothing follows it. */
+/* A card-less step (a settled approval) has no node to hide the line's start:
+   its own line begins at the top of the step so the previous step's line
+   reaches it without a gap. */
+.activity-line :deep(.activity-step--none [data-slot='chain-of-thought-line']) {
+  top: 0;
+}
+
+/* Every step but the last reaches its line across the 10px grid gap and the
+   next node's 2px top margin (plus 2px behind the node, which paints above
+   the line), so the whole run is one line. The last step's line stops at its
+   own bottom — nothing follows it. */
 .activity-line :deep(.activity-step:not(:last-child) [data-slot='chain-of-thought-line']) {
-  bottom: -10px;
+  bottom: -14px;
 }
 </style>

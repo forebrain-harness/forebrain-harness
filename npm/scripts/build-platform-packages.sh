@@ -52,6 +52,14 @@
 # machine that must not touch VS Code (the release runners, a server) says so
 # with FOREBRAIN_SKIP_VSCODE_EXT=1.
 #
+# The Chrome extension built above is installed into this machine's forebrain
+# home too (`browser install --no-open`, run through the host platform's
+# freshly built binary): a run refreshes the copy under
+# <home>/browser-extension, the host link and the native-messaging manifests,
+# so the browser loads what this checkout built. A machine that must not touch
+# the local home (the release runners) says so with
+# FOREBRAIN_SKIP_BROWSER_EXT=1.
+#
 # Env:
 #   FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
 #   FOREBRAIN_BUILD_TARGETS      — space-separated targets (e.g. "darwin/arm64 linux/amd64 windows/amd64"); default = host
@@ -60,6 +68,8 @@
 #                                  rebuilding the Chrome extension (`make chrome`)
 #   FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install);
 #                                  required on a machine with no VS Code CLI to install into
+#   FOREBRAIN_SKIP_BROWSER_EXT   — set to 1 to leave the local browser extension install alone;
+#                                  required on the release runners
 #   FOREBRAIN_CC_WINDOWS_AMD64   — C compiler for windows/amd64 cross-build (default: x86_64-w64-mingw32-gcc)
 #   FOREBRAIN_CC_LINUX_ARM64     — C compiler for linux/arm64 cross-build (default: aarch64-linux-gnu-gcc)
 #   FOREBRAIN_CC_LINUX_AMD64     — C compiler override for linux/amd64 cross-build
@@ -284,6 +294,27 @@ fi
 for target in $TARGETS; do
   build_target "$target"
 done
+
+# The Chrome extension built above is installed into this machine's forebrain
+# home from the host platform's freshly built binary: `browser install
+# --no-open` refreshes <home>/browser-extension, the host link and the
+# native-messaging manifests, leaving the browser loading what this checkout
+# built (the extension's copy beside the binary is the one in the package).
+if [ "${FOREBRAIN_SKIP_BROWSER_EXT:-}" = "1" ]; then
+  echo "==> leaving the browser extension alone (FOREBRAIN_SKIP_BROWSER_EXT=1)"
+else
+  HOST_GOOS="$(go env GOOS)"
+  HOST_GOARCH="$(go env GOARCH)"
+  HOST_TARGET="$HOST_GOOS/$HOST_GOARCH"
+  HOST_BIN="$DIST_DIR/@forebrain-harness/$(pkg_name_for "$HOST_TARGET")/vendor/$(triple_for "$HOST_TARGET")/bin/forebrain"
+  [ "$HOST_GOOS" = "windows" ] && HOST_BIN="$HOST_BIN.exe"
+  if [ ! -x "$HOST_BIN" ]; then
+    echo "==> no $HOST_TARGET binary was produced ($HOST_BIN): name this platform in FOREBRAIN_BUILD_TARGETS" >&2
+    exit 1
+  fi
+  echo "==> installing the Chrome extension into the forebrain home"
+  "$HOST_BIN" browser install --no-open
+fi
 
 # The extension is packaged by its own script (it owns the webview build, the
 # host/webview gates and the vendor staging), never by a second copy of that

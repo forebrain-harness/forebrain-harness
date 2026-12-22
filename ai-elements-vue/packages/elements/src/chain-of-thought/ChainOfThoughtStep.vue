@@ -39,7 +39,7 @@ const statusStyles = {
     "
     v-bind="$attrs"
   >
-    <div class="relative mt-0.5">
+    <div class="relative mt-0.5" data-slot="chain-of-thought-icon">
       <slot name="icon" />
       <!-- The line this step hangs on, drawn from under the icon to the step's
            own bottom. A parent that chains steps into one line (the activity

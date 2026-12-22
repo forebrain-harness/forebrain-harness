@@ -81,8 +81,19 @@ npm install -g @forebrain-harness/forebrain
 Prebuilt archives for every platform are attached to each
 [GitHub release](https://github.com/forebrain-harness/forebrain-harness/releases).
 
-In VS Code, install the Forebrain extension the same way — one VSIX per platform,
-carrying its own binary:
+Three editor and browser integrations come with Forebrain; they differ in how
+they are delivered and installed:
+
+- **Browser extension** — ships inside every platform package beside the
+  binary, not installed automatically. Run `forebrain browser install`, then
+  load `~/.forebrain/browser-extension` as an unpacked extension in
+  `chrome://extensions` (Developer mode on).
+- **VS Code deliverable opener** (`forebrain.deliverable-open`) — its VSIX is
+  embedded in the binary and installed into VS Code on first use, when the
+  terminal opens a deliverable as a Source Control diff.
+- **VS Code panel extension** (`forebrain.forebrain-vscode`) — not part of the
+  npm package. One VSIX per platform, carrying its own binary, is attached to
+  each GitHub release:
 
 ```bash
 code --install-extension forebrain-vscode-<version>-<platform>.vsix

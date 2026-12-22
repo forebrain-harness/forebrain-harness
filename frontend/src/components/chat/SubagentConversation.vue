@@ -453,6 +453,12 @@ function toggleTask(block: TimelineBlock, index: number) {
   margin: 0;
 }
 
+/* The peer mark is a node, not part of the card: it paints above the line. */
+.letter-step :deep(.peer-mark) {
+  position: relative;
+  z-index: 1;
+}
+
 .letter-step :deep(.peer-letter .who .peer-mark) {
   display: none;
 }
@@ -478,13 +484,15 @@ function toggleTask(block: TimelineBlock, index: number) {
 }
 
 .process-exit-node {
+  position: relative;
+  z-index: 1;
   width: 16px;
   height: 16px;
   box-sizing: border-box;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: #f2f4f7;
+  background: var(--forebrain-input-hover-bg);
   box-shadow: inset 0 0 0 1.5px var(--forebrain-divider);
   color: var(--forebrain-text-2);
 }

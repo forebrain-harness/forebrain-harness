@@ -7634,19 +7634,21 @@ describe('image preview meta', () => {
 describe('thinkingBlockLabel', () => {
   const block = (durationMs?: number) => ({ kind: 'thinking' as const, text: 'thinking', open: false, startedAt: 0, durationMs })
 
-  it('names a block by its thinking time when it is at least a second', () => {
+  it('names any positive thinking time, counting a short one as a second', () => {
     setLocale('zh')
     expect(thinkingBlockLabel(block(12000))).toBe('思考了 12s')
+    expect(thinkingBlockLabel(block(500))).toBe('思考了 1s')
     setLocale('en')
     expect(thinkingBlockLabel(block(12000))).toBe('Thought for 12s')
+    expect(thinkingBlockLabel(block(500))).toBe('Thought for 1s')
   })
 
-  it('falls back to the neutral label below a second or when the time is unknown', () => {
+  it('falls back to the neutral label when the time is unknown', () => {
     setLocale('zh')
-    expect(thinkingBlockLabel(block(500))).toBe('思考过程')
+    expect(thinkingBlockLabel(block(0))).toBe('思考过程')
     expect(thinkingBlockLabel(block())).toBe('思考过程')
     setLocale('en')
-    expect(thinkingBlockLabel(block(500))).toBe('Thinking')
+    expect(thinkingBlockLabel(block(0))).toBe('Thinking')
     expect(thinkingBlockLabel(block())).toBe('Thinking')
   })
 })

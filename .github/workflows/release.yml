@@ -109,6 +109,10 @@ jobs:
           # script (VSIX + install into the running editor); no release package
           # carries it, and no runner here has a VS Code.
           FOREBRAIN_SKIP_VSCODE_EXT: "1"
+          # Installing the Chrome extension into the home is a local-machine
+          # step of the same script; the packages themselves already carry the
+          # extension beside the binary.
+          FOREBRAIN_SKIP_BROWSER_EXT: "1"
           # Lifts the PDFium release fetch (run inside the packaging script)
           # off the anonymous api.github.com rate limit.
           GITHUB_TOKEN: ${{ github.token }}

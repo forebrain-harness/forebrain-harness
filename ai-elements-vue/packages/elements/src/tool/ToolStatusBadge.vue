@@ -7,7 +7,7 @@
      as the icon's label and its tooltip — it just no longer takes room in the
      header.
      On the activity line (variant "node", owner 2026-10-25) the same state is
-     the card's node: a 20px circle on the line, tinted by the outcome. -->
+     the card's node: a 16px circle on the line, tinted by the outcome. -->
 <script setup lang="ts">
 import { Ban, Check, CircleSlash, Clock, X } from 'lucide-vue-next'
 import LoaderIcon from '../loader/LoaderIcon.vue'
@@ -17,7 +17,7 @@ const props = withDefaults(defineProps<{
   label: string
   /**
    * Where the state is drawn: inline in a card head (default), or as the
-   * activity line's node — a 20px circle in the outcome's colour.
+   * activity line's node — a 16px circle in the outcome's colour.
    */
   variant?: 'inline' | 'node'
 }>(), {
@@ -113,48 +113,50 @@ const props = withDefaults(defineProps<{
 }
 
 /* The activity line's node (prototype .al-run > .tool > .tool-h >
-   :is(.ok,.bad,.run,.ask,.quiet), :426-433): a 20px circle the line runs
-   through, tinted by the outcome, its glyph a stroke heavier than the head's. */
+   :is(.ok,.bad,.run,.ask,.quiet), :426-433): a 16px circle the line runs
+   through, tinted by the outcome, its glyph a stroke heavier than the head's.
+   It sits above the line, which reaches behind the circle. */
 .tool-status--node {
-  width: 20px;
-  height: 20px;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
   box-sizing: border-box;
   border-radius: 50%;
 }
 
 .tool-status--node .tool-status-icon {
-  width: 12px;
-  height: 12px;
-  stroke-width: 2.6;
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.2;
 }
 
 .tool-status--node .tool-status-spinner {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
 }
 
 .tool-status--node.tool-status--done {
-  background: #ecfdf3;
-  box-shadow: inset 0 0 0 1.5px #abefc6;
-  color: #067647;
+  background: var(--forebrain-success-soft);
+  box-shadow: inset 0 0 0 1.5px var(--forebrain-success-border);
+  color: var(--forebrain-success);
 }
 
 .tool-status--node.tool-status--error {
-  background: #fef3f2;
-  box-shadow: inset 0 0 0 1.5px #fecdca;
-  color: #b42318;
+  background: var(--forebrain-danger-soft);
+  box-shadow: inset 0 0 0 1.5px var(--forebrain-danger-border);
+  color: var(--forebrain-danger);
 }
 
 /* A refusal is not a failure on the line either: the quiet grey, not red —
    the prototype's --soft fill with its --line-2 ring (:432-433). */
 .tool-status--node.tool-status--denied {
-  background: #f2f4f7;
+  background: var(--forebrain-input-hover-bg);
   box-shadow: inset 0 0 0 1.5px var(--forebrain-divider-strong);
   color: var(--forebrain-muted-text);
 }
 
 .tool-status--node.tool-status--canceled {
-  background: #f2f4f7;
+  background: var(--forebrain-input-hover-bg);
   color: var(--forebrain-muted-text);
 }
 

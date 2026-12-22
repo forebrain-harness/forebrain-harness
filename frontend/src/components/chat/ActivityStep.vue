@@ -98,7 +98,17 @@ const nodeLabel = computed(() => {
   min-width: 0;
 }
 
+/* The node column is the prototype's fixed 16px: a status node is 16px like
+   the marks, and a node-less step keeps the column so every card hangs 28px
+   in from the line. */
+.activity-step :deep([data-slot='chain-of-thought-icon']) {
+  width: 16px;
+  flex: none;
+}
+
 .activity-node {
+  position: relative;
+  z-index: 1;
   width: 16px;
   height: 16px;
   box-sizing: border-box;
@@ -124,7 +134,7 @@ const nodeLabel = computed(() => {
 /* A thought is a quiet row (.al-run > .think > .al-think: the prototype's
    --soft grey, a shade under the surface the cards sit on). */
 .activity-node--think {
-  background: #f2f4f7;
+  background: var(--forebrain-input-hover-bg);
   box-shadow: inset 0 0 0 1.5px var(--forebrain-divider);
   color: var(--forebrain-text-2);
 }

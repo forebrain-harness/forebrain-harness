@@ -2845,8 +2845,12 @@ export function thinkingBlockLabel(
   block: Extract<TimelineBlock, { kind: 'thinking' }>,
   tr: TranslateFn = translate,
 ): string {
-  if (block.durationMs && block.durationMs >= 1000) {
-    return tr('chat.thoughtFor', { duration: formatElapsedMs(block.durationMs) })
+  const ms = Number(block.durationMs)
+  if (Number.isFinite(ms) && ms > 0) {
+    // A positive sub-second thought counts as one second, as the terminal's
+    // header does (pkg/tui formatElapsedDuration), so every finished block
+    // names its thinking time instead of falling back to the bare label.
+    return tr('chat.thoughtFor', { duration: formatElapsedMs(Math.max(ms, 1000)) })
   }
   return tr('chat.thinkingBlock')
 }

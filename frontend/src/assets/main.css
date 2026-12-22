@@ -62,6 +62,9 @@
   --forebrain-warning-soft: #FFFAEB;
   --forebrain-success: #067647;
   --forebrain-success-soft: #ECFDF3;
+  --forebrain-success-border: #ABEFC6;
+  --forebrain-danger-soft: #FEF3F2;
+  --forebrain-danger-border: #FECDCA;
   --forebrain-code-bg: #FAFAFA;
   --forebrain-code-surface: #F2F4F7;
   --forebrain-code-text: #111111;
@@ -185,6 +188,9 @@ html.dark {
   --forebrain-warning-soft: #241C0F;
   --forebrain-success: #4BD59B;
   --forebrain-success-soft: #10241B;
+  --forebrain-success-border: #1B4A35;
+  --forebrain-danger-soft: #2A1715;
+  --forebrain-danger-border: #5A2A26;
   --forebrain-code-bg: #0E1116;
   --forebrain-code-surface: #1A1E25;
   --forebrain-code-text: #E6E9ED;
