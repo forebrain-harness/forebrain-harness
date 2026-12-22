@@ -3,7 +3,7 @@
 # Enforces the commit-message rules of this repository:
 #   1. the DCO sign-off is present,
 #   2. the title matches the Conventional Commits contract,
-#   3. the required "Generated and delivered by: <provider>/<ModelName>@<effort>"
+#   3. the required "Executor: <provider>/<ModelName>@<effort>"
 #      footer copies the executor model and effort shown in the UI footer.
 set -u
 

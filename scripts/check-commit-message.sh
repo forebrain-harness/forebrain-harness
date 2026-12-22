@@ -18,11 +18,11 @@
 #             with a period
 #   - the whole line is at most 100 characters
 #   - commit messages also require exactly one
-#             `Generated and delivered by: <provider>/<ModelName>@<effort>`
+#             `Executor: <provider>/<ModelName>@<effort>`
 #             footer, copied exactly from the UI footer: its Model value, then
 #             `@`, then its Effort value, including provider, capitalization,
 #             and reasoning effort
-#             (e.g. `Generated and delivered by: qoqo/DeepSeek-Flash@max`)
+#             (e.g. `Executor: qoqo/DeepSeek-Flash@max`)
 #
 # Without --strict, titles that git itself generates are allowed through:
 # "fixup! ", "squash! ", "amend! ", "Merge " and `Revert "` (they disappear
@@ -86,14 +86,14 @@ grep -Eq "$pattern" <<<"$title" || fail
 (( ${#title} <= max_length )) || fail
 
 if [[ "$strict" -eq 0 ]]; then
-  footer_count=$(grep -c '^Generated and delivered by:' <<<"$message" || true)
+  footer_count=$(grep -c '^Executor:' <<<"$message" || true)
   if [[ "$footer_count" -ne 1 ]]; then
-    echo "commit message must include exactly one 'Generated and delivered by: <provider>/<ModelName>@<effort>' footer copied from the UI footer (e.g. Generated and delivered by: qoqo/DeepSeek-Flash@max)" >&2
+    echo "commit message must include exactly one 'Executor: <provider>/<ModelName>@<effort>' footer copied from the UI footer (e.g. Executor: qoqo/DeepSeek-Flash@max)" >&2
     exit 1
   fi
-  executor=$(sed -n 's/^Generated and delivered by:[[:space:]]*//p' <<<"$message")
+  executor=$(sed -n 's/^Executor:[[:space:]]*//p' <<<"$message")
   if [[ ! "$executor" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)+@[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    echo "the executor footer must be <provider>/<ModelName>@<effort> copied from the UI footer exactly, including provider, capitalization, and reasoning effort (e.g. Generated and delivered by: qoqo/DeepSeek-Flash@max); got: ${executor:-<empty>}" >&2
+    echo "the executor footer must be <provider>/<ModelName>@<effort> copied from the UI footer exactly, including provider, capitalization, and reasoning effort (e.g. Executor: qoqo/DeepSeek-Flash@max); got: ${executor:-<empty>}" >&2
     exit 1
   fi
 fi

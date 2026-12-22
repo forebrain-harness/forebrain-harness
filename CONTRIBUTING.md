@@ -91,20 +91,20 @@ rules below.
   Why:
   What:
   Verification:
-  Generated and delivered by: qoqo/DeepSeek-Flash@max
+  Executor: qoqo/DeepSeek-Flash@max
   ```
 
   `Verification` lists only the commands you actually ran. Optional sections:
   `Schema`, `Refs`, `BREAKING CHANGE`.
 - Every commit must carry a
-  `Generated and delivered by: <provider>/<ModelName>@<effort>` footer, naming
+  `Executor: <provider>/<ModelName>@<effort>` footer, naming
   the executor model and reasoning effort that made the changes in the commit.
   Copy it exactly as shown in the UI footer: its Model value, then `@`, then
   its Effort value, including provider, capitalization, and reasoning effort,
   for example:
 
   ```
-  Generated and delivered by: qoqo/DeepSeek-Flash@max
+  Executor: qoqo/DeepSeek-Flash@max
   ```
 
   Keep it as the last body footer; `git commit -s` adds `Signed-off-by` below
