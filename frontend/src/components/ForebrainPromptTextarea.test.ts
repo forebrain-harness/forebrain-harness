@@ -170,6 +170,63 @@ describe('ForebrainPromptTextarea', () => {
     }
   })
 
+  it('folds a row that outgrows the composer into +N and expands it into wrapped rows', async () => {
+    const callbacks: Array<() => void> = []
+    class FakeResizeObserver {
+      constructor(cb: () => void) { callbacks.push(cb) }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const globals = globalThis as unknown as { ResizeObserver?: unknown }
+    const original = globals.ResizeObserver
+    globals.ResizeObserver = FakeResizeObserver
+    try {
+      const { composer } = mountComposer()
+      composer.vm.restoreSubmission({
+        text: '',
+        attachments: [],
+        mentionImages: ['a.png', 'b.png', 'c.png', 'd.png'],
+      })
+      await flushPromises()
+      await nextTick()
+
+      const list = composer.get('[data-testid="attachments-row"]').element as HTMLElement
+      Object.defineProperty(list, 'clientWidth', { configurable: true, value: 300 })
+      const probe = composer.get('.att-probe').element
+      probe.querySelectorAll('.att-chip').forEach((chip) => {
+        chip.getBoundingClientRect = () => ({ width: 110 } as DOMRect)
+      })
+      const moreProbe = probe.querySelector('.composer-att-fold') as HTMLElement
+      moreProbe.getBoundingClientRect = () => ({ width: 40 } as DOMRect)
+      callbacks.forEach((cb) => cb())
+      await nextTick()
+
+      const expand = composer.get('[data-testid="attachments-expand"]')
+      expect(expand.text()).toBe('+2')
+      expect(composer.findAll('li')).toHaveLength(3)
+
+      await expand.trigger('click')
+      await nextTick()
+      expect(composer.find('[data-testid="attachments-collapse"]').exists()).toBe(true)
+      expect(composer.findAll('li')).toHaveLength(5)
+
+      await composer.get('[data-testid="attachments-collapse"]').trigger('click')
+      await nextTick()
+      expect(composer.get('[data-testid="attachments-expand"]').text()).toBe('+2')
+
+      Object.defineProperty(list, 'clientWidth', { configurable: true, value: 1200 })
+      callbacks.forEach((cb) => cb())
+      await nextTick()
+      expect(composer.find('[data-testid="attachments-expand"]').exists()).toBe(false)
+      expect(composer.find('[data-testid="attachments-collapse"]').exists()).toBe(false)
+      expect(composer.findAll('li')).toHaveLength(4)
+    } finally {
+      if (original === undefined) delete globals.ResizeObserver
+      else globals.ResizeObserver = original
+    }
+  })
+
   // Pressing "/" opens the skill picker: the web offers no built-in command,
   // so a "/" at the start of the message lists skills and nothing else.
   it('lists only skills at the start of the message, and keeps the highlight in view', async () => {

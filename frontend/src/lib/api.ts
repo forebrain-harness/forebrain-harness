@@ -2249,6 +2249,8 @@ function workspaceScopeParams(scope?: WorkspaceScope): Record<string, string> {
 
 export interface FileUploadResult {
   fileId: string
+  /** The name the file was actually saved under (a collision gains " (n)"). */
+  name?: string
 }
 
 /** What the gateway recorded about an uploaded file. */
@@ -5528,11 +5530,18 @@ export const forebrainApi = {
     return api.get<FileInfo>(`/files/${encodeURIComponent(fileId)}`).then((res) => res.data)
   },
 
-  filesUpload(file: File, sessionId?: string, dir?: string): Promise<FileUploadResult> {
+  filesUpload(
+    file: File,
+    sessionId?: string,
+    dir?: string,
+    options?: { createDir?: boolean; rememberDir?: boolean },
+  ): Promise<FileUploadResult> {
     const form = new FormData()
     form.append('file', file)
     if (sessionId) form.append('session_id', sessionId)
     if (dir) form.append('dir', dir)
+    if (options?.createDir) form.append('create_dir', '1')
+    if (options?.rememberDir === false) form.append('remember_dir', '0')
     return gatewayFetch(`${API_BASE}/files`, {
       method: 'POST',
       body: form,

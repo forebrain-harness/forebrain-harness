@@ -754,10 +754,11 @@ async function applyDraftChoices(id: string) {
 async function handleSubmit(message: { text: string }) {
   const text = (message.text ?? '').trim()
   const attachedByComposer = composerRef.value?.hasAttached() ?? false
-  if (!text && !attachedByComposer) return
+  if (!text && !attachedByComposer && pendingAttachUpload === null) return
   busyNotice.value = ''
   await waitForPendingAttachUpload()
   const attached = composerRef.value?.takeAttached() ?? { attachments: [], mentionImages: [] }
+  if (!text && !attached.attachments.length && !attached.mentionImages.length) return
   composerNotice.value = null
   if (!sessionId.value) {
     const opened = await ensureSessionForSend()
@@ -788,7 +789,7 @@ async function interruptAndSendPendingSteers() {
 }
 
 // ---- attachments: saved into the project, then uploaded over the RPC ----
-/** The files a paste, drop or pick handed up, waiting to be saved. */
+/** The files a pick or drop handed up, waiting to be saved through the dialog. */
 const attachPending = ref<PickedFile[]>([])
 const attachProject = ref<{ id: string; name: string } | null>(null)
 const attachDir = ref('')
@@ -796,7 +797,20 @@ const attachOpen = ref(false)
 /** Which composer the files being saved belong to: a subagent's tab, or the
  *  conversation's own when empty. */
 const attachTarget = ref('')
-let pendingAttachUpload: Promise<unknown> | null = null
+let pendingAttachUpload: Promise<void> | null = null
+let attachUploadTail: Promise<void> = Promise.resolve()
+let attachUploadSeq = 0
+
+/** Clipboard pictures land in the project's own attachments folder, the
+ *  terminal's place for a pasted screenshot, with no "save to" dialog. */
+const CLIPBOARD_ATTACH_DIR = '.forebrain/attachments'
+const IMAGE_MEDIA_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+}
 
 const attachRows = computed(() =>
   attachPending.value.map((f) => ({
@@ -806,24 +820,125 @@ const attachRows = computed(() =>
     fromClipboard: f.fromClipboard ?? false,
   })))
 
+/** The image type a picked file stands for, by its own type or its suffix
+ *  (a pasted screenshot often carries no type). Empty for anything else. */
+function imageMediaTypeOf(item: PickedFile): string {
+  const declared = String(item.mediaType ?? '').trim().toLowerCase()
+  if (declared.startsWith('image/')) return declared
+  const name = String(item.filename || item.file?.name || '').toLowerCase()
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return ''
+  return IMAGE_MEDIA_TYPES[name.slice(dot + 1)] ?? ''
+}
+
+function attachmentMediaTypeOf(item: PickedFile): string {
+  return imageMediaTypeOf(item) || String(item.mediaType ?? '').trim() || item.file?.type || ''
+}
+
+function isClipboardImage(item: PickedFile): boolean {
+  return item.fromClipboard === true && imageMediaTypeOf(item) !== ''
+}
+
+/** The File handed to the upload: given the image type the file stands for,
+ *  so the stored copy is typed as the picture it is. */
+function uploadFileOf(item: PickedFile): File {
+  const type = attachmentMediaTypeOf(item)
+  if (!type || item.file.type === type) return item.file
+  return new File([item.file], item.file.name || item.filename || 'attachment', { type })
+}
+
+// One upload queue for the dialog and clipboard saves: a send that lands while
+// an upload is running waits for every queued attach to finish first.
+function queueAttachUpload(work: () => Promise<void>): Promise<void> {
+  const seq = ++attachUploadSeq
+  const run = attachUploadTail.then(work, work)
+  const tail = run.then(() => undefined, () => undefined).then(() => {
+    if (seq === attachUploadSeq) pendingAttachUpload = null
+  })
+  attachUploadTail = tail
+  pendingAttachUpload = tail
+  return tail
+}
+
+function addUploadedToComposer(targetAgent: string, uploaded: SubmittedAttachment[]) {
+  if (!uploaded.length) return
+  if (targetAgent) subagentComposer(targetAgent)?.addUploaded(uploaded)
+  else composerRef.value?.addUploaded(uploaded)
+}
+
+interface UploadedPicked {
+  uploaded: SubmittedAttachment[]
+  failure: { item: PickedFile; cause: unknown } | null
+}
+
+async function uploadPickedFiles(
+  files: PickedFile[],
+  dir: string,
+  session: string,
+  options?: { createDir?: boolean; rememberDir?: boolean },
+): Promise<UploadedPicked> {
+  const uploaded: SubmittedAttachment[] = []
+  for (const item of files) {
+    try {
+      const res = await forebrainApi.filesUpload(uploadFileOf(item), session, dir, options)
+      uploaded.push({
+        fileId: res.fileId,
+        filename: res.name || item.filename || item.file?.name || t('chat.attachment'),
+        mediaType: attachmentMediaTypeOf(item),
+      })
+    } catch (cause) {
+      return { uploaded, failure: { item, cause } }
+    }
+  }
+  return { uploaded, failure: null }
+}
+
 /**
  * A file the user attached is saved into the project before the message is
- * sent — the same flow the web runs: the conversation is opened first, then
- * the "save to" dialog asks where. Nothing uploads until it is confirmed; a
- * cancel simply drops the files.
+ * sent. A picture pasted from the clipboard goes straight into
+ * .forebrain/attachments; every other file opens the "save to" dialog first,
+ * and nothing uploads until it is confirmed.
  */
 async function onFilesPicked(files: PickedFile[], agentId = '') {
   const allowed = files.filter((f) => isAllowedAttachmentType(f.mediaType, f.filename))
   if (!allowed.length) return
-  const opened = await ensureSessionForSend()
-  if (!opened) return
-  const project = await attachProjectFor(opened)
-  if (!project) return
-  attachTarget.value = String(agentId ?? '').trim()
-  attachPending.value = allowed
-  attachProject.value = { id: project.id, name: project.name }
-  attachDir.value = project.lastAttachDir ?? ''
-  attachOpen.value = true
+  const targetAgent = String(agentId ?? '').trim()
+  const clipboardImages = allowed.filter(isClipboardImage)
+  const pending = allowed.filter((f) => !isClipboardImage(f))
+  if (clipboardImages.length) {
+    void queueAttachUpload(async () => {
+      const opened = await ensureSessionForSend()
+      if (!opened) return
+      const project = await attachProjectFor(opened)
+      if (!project) return
+      const { uploaded, failure } = await uploadPickedFiles(clipboardImages, CLIPBOARD_ATTACH_DIR, opened, {
+        createDir: true,
+        rememberDir: false,
+      })
+      if (failure) {
+        composerNotice.value = {
+          title: t('chat.attachmentNotSaved'),
+          detail: t('chat.attachmentUploadFailed', {
+            name: failure.item.filename || failure.item.file?.name || t('chat.attachment'),
+            reason: getErrorMessage(failure.cause),
+          }),
+        }
+        return
+      }
+      addUploadedToComposer(targetAgent, uploaded)
+    })
+  }
+  if (pending.length) {
+    const opened = await ensureSessionForSend()
+    if (!opened) return
+    const project = await attachProjectFor(opened)
+    if (!project) return
+    attachTarget.value = targetAgent
+    attachPending.value = pending
+    attachProject.value = { id: project.id, name: project.name }
+    attachDir.value = project.lastAttachDir ?? ''
+    attachOpen.value = true
+  }
 }
 
 async function attachProjectFor(session: string): Promise<{ id: string; name: string; lastAttachDir: string } | null> {
@@ -851,31 +966,19 @@ async function confirmAttach(dir: string) {
     closeAttach()
     return
   }
-  const run = (async () => {
-    const uploaded: SubmittedAttachment[] = []
-    for (const item of pending) {
-      try {
-        const res = await forebrainApi.filesUpload(item.file, session, dir)
-        uploaded.push({ fileId: res.fileId, filename: item.filename, mediaType: item.mediaType })
-      } catch (cause) {
-        // The dialog stays open so the user can retry; nothing attached is lost.
-        composerNotice.value = {
-          title: t('chat.messageNotSent'),
-          detail: `${t('chat.uploadFailed', { name: item.filename })}\n${getErrorMessage(cause)}`,
-        }
-        return
+  const targetAgent = attachTarget.value
+  await queueAttachUpload(async () => {
+    const { uploaded, failure } = await uploadPickedFiles(pending, dir, session)
+    if (failure) {
+      // The dialog stays open so the user can retry; nothing attached is lost.
+      composerNotice.value = {
+        title: t('chat.messageNotSent'),
+        detail: `${t('chat.uploadFailed', { name: failure.item.filename })}\n${getErrorMessage(failure.cause)}`,
       }
+      return
     }
-    const targetAgent = attachTarget.value
-    if (targetAgent) subagentComposer(targetAgent)?.addUploaded(uploaded)
-    else composerRef.value?.addUploaded(uploaded)
-  })()
-  pendingAttachUpload = run
-  try {
-    await run
-  } finally {
-    if (pendingAttachUpload === run) pendingAttachUpload = null
-  }
+    addUploadedToComposer(targetAgent, uploaded)
+  })
   closeAttach()
 }
 
@@ -1277,11 +1380,12 @@ function onSubagentFold(agentId: string, value: { id: string; open: boolean }) {
   updateAgentFold(agentId, value)
 }
 
-async function handleSubagentSubmit(agentId: string, message: { text: string }) {  const id = String(agentId ?? '').trim()
+async function handleSubagentSubmit(agentId: string, message: { text: string }) {
+  const id = String(agentId ?? '').trim()
   const text = (message.text ?? '').trim()
   const composer = subagentComposer(id)
   const attachedByComposer = composer?.hasAttached() ?? false
-  if (!text && !attachedByComposer) return
+  if (!text && !attachedByComposer && pendingAttachUpload === null) return
   const refuse = (detail: string) => {
     subagentNotices.value = { ...subagentNotices.value, [id]: { title: t('chat.messageNotSent'), detail } }
   }
@@ -1290,7 +1394,9 @@ async function handleSubagentSubmit(agentId: string, message: { text: string }) 
     refuse(t('chat.subagentViewCommand'))
     return
   }
+  await waitForPendingAttachUpload()
   const attached = composer?.takeAttached() ?? { attachments: [], mentionImages: [] }
+  if (!text && !attached.attachments.length && !attached.mentionImages.length) return
   subagentNotices.value = { ...subagentNotices.value, [id]: null }
   await sendToSubagent(id, { text, attachments: attached.attachments, mentionImages: attached.mentionImages })
 }

@@ -504,7 +504,7 @@ describe('the webview chat workbench — the faces it owed', () => {
     await settle()
 
     const file = new File(['bytes'], 'paste.png', { type: 'image/png' })
-    await wrapper.findComponent(ComposerBar).vm.$emit('files-picked', [{ file, filename: 'paste.png', mediaType: 'image/png', fromClipboard: true }])
+    await wrapper.findComponent(ComposerBar).vm.$emit('files-picked', [{ file, filename: 'paste.png', mediaType: 'image/png' }])
     await settle()
 
     const dialog = wrapper.findComponent({ name: 'AttachSaveDialog' })
@@ -522,6 +522,36 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(text, 'the chosen directory rides the upload').toContain('shots')
     expect(text).toContain('paste.png')
     expect(wrapper.findComponent({ name: 'AttachSaveDialog' }).props('open')).toBe(false)
+  })
+
+  it('saves a pasted clipboard picture straight into .forebrain/attachments with no dialog', async () => {
+    routes.push(
+      sessionRoute,
+      { prefix: '/api/files', method: 'POST', status: 201, body: { file_id: 'f-1', name: 'image.png' } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    const file = new File(['png'], 'image.png', { type: 'image/png' })
+    await wrapper.findComponent(ComposerBar).vm.$emit('files-picked', [{
+      file, filename: 'image.png', mediaType: 'image/png', fromClipboard: true,
+    }])
+    await settle()
+    await settle()
+
+    const dialog = wrapper.findComponent({ name: 'AttachSaveDialog' })
+    expect(dialog.exists() ? dialog.props('open') : false, 'no save-to dialog for a pasted picture').toBe(false)
+    const upload = lastFrame<HttpFrame>((frame) => String(frame.params?.path ?? '') === '/api/files')
+    expect(upload, 'it uploads at once').toBeTruthy()
+    expect(upload!.params.method.toUpperCase()).toBe('POST')
+    const body = (upload!.params as { body?: unknown }).body
+    const text = body instanceof ArrayBuffer ? new TextDecoder().decode(body) : String(body ?? '')
+    expect(text, 'it lands in the project’s attachments folder').toContain('.forebrain/attachments')
+    expect(text, 'the folder is created when missing').toContain('create_dir')
+    expect(text, 'the save-to dialog’s last directory is left alone').toContain('remember_dir')
+    expect(wrapper.find('button[aria-label="移除 image.png"]').exists(), 'the thumbnail chip shows in the composer').toBe(true)
   })
 
   it('opens a whole command as a document tab of the drawer, and closes it again', async () => {

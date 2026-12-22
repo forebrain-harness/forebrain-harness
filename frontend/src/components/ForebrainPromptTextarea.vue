@@ -2,8 +2,8 @@
 import type { HTMLAttributes } from 'vue'
 import { usePromptInput } from '@repo/elements/prompt-input'
 import { cn } from '@repo/shadcn-vue/lib/utils'
-import { Bot, ChevronLeft, ChevronRight, FileText, Folder } from 'lucide-vue-next'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Bot, ChevronLeft, ChevronRight, ChevronUp, FileText, Folder } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AttachmentPreviewDialog from '@/components/chat/AttachmentPreviewDialog.vue'
 import ComposerAttachmentChip from '@/components/chat/ComposerAttachmentChip.vue'
 import { forebrainApi, type MentionCandidate, type SlashCommandRecord, type WorkspaceScope } from '@/lib/api'
@@ -307,6 +307,174 @@ watch(uploadedAttachments, (list) => {
 onBeforeUnmount(() => {
   for (const url of Object.values(uploadedPreviews.value)) URL.revokeObjectURL(url)
   uploadedPreviews.value = {}
+  attResize?.disconnect()
+  attResize = null
+})
+
+/** One chip in the composer's attachment row, in display order. */
+interface ComposerAttachmentItem {
+  key: string
+  name: string
+  tip: string
+  kind: 'image' | 'file'
+  previewUrl: string
+  previewLabel: string
+  removeLabel: string
+  preview?: () => void
+  remove: () => void
+}
+
+const attachmentItems = computed<ComposerAttachmentItem[]>(() => {
+  const items: ComposerAttachmentItem[] = []
+  for (const file of files.value) {
+    const name = file.filename || t('chat.attachment')
+    items.push({
+      key: `file:${file.id}`,
+      name,
+      tip: name,
+      kind: (file.mediaType || '').startsWith('image/') ? 'image' : 'file',
+      previewUrl: file.url ?? '',
+      previewLabel: t('chat.attachmentPreview', { name }),
+      removeLabel: t('composer.removeAttachment'),
+      preview: () => openPreview(name, file.url),
+      remove: () => removeFile(file.id),
+    })
+  }
+  for (const attachment of uploadedAttachments.value) {
+    const name = uploadedAttachmentLabel(attachment)
+    items.push({
+      key: `uploaded:${attachment.fileId}`,
+      name,
+      tip: name,
+      kind: attachment.mediaType.toLowerCase().startsWith('image/') ? 'image' : 'file',
+      previewUrl: uploadedPreviews.value[attachment.fileId] ?? '',
+      previewLabel: t('chat.attachmentPreview', { name }),
+      removeLabel: t('composer.removeAttachment'),
+      preview: () => openPreview(name, uploadedPreviews.value[attachment.fileId]),
+      remove: () => removeUploadedAttachment(attachment.fileId),
+    })
+  }
+  for (const path of mentionImages.value) {
+    const name = mentionImageLabel(path)
+    items.push({
+      key: `mention:${path}`,
+      name,
+      tip: path,
+      kind: 'image',
+      previewUrl: '',
+      previewLabel: t('chat.attachmentPreview', { name }),
+      removeLabel: t('composer.removeAttachment'),
+      remove: () => removeMentionImage(path),
+    })
+  }
+  return items
+})
+
+// A row that outgrows the composer folds into one line of chips plus a +N
+// button; +N expands into wrapped rows with a 收起 button. Widths come from
+// the inert probe chips rendered beside the row (identical markup classes),
+// and are re-read when the row's width or its attachments change.
+const attListRef = ref<HTMLUListElement | null>(null)
+const attProbeRef = ref<HTMLDivElement | null>(null)
+const moreProbeRef = ref<HTMLElement | null>(null)
+const attachmentsExpanded = ref(false)
+const foldedAttachments = ref(false)
+const visibleAttachmentCount = ref(Number.POSITIVE_INFINITY)
+let attResize: ResizeObserver | null = null
+
+const shownAttachmentItems = computed(() => {
+  if (!foldedAttachments.value || attachmentsExpanded.value) return attachmentItems.value
+  return attachmentItems.value.slice(0, visibleAttachmentCount.value)
+})
+const hiddenAttachmentCount = computed(() =>
+  Math.max(0, attachmentItems.value.length - visibleAttachmentCount.value),
+)
+
+function measureAttachments() {
+  const items = attachmentItems.value
+  const list = attListRef.value
+  if (!list || !items.length) {
+    foldedAttachments.value = false
+    visibleAttachmentCount.value = items.length
+    if (!items.length) attachmentsExpanded.value = false
+    return
+  }
+  const probe = attProbeRef.value
+  const moreProbe = moreProbeRef.value
+  if (!probe || !moreProbe) return
+  const chips = Array.from(probe.children).filter((el): el is HTMLElement => el.classList.contains('att-chip'))
+  const widths = chips.map((el) => el.getBoundingClientRect().width)
+  const style = getComputedStyle(list)
+  const available = Math.max(
+    0,
+    list.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0),
+  )
+  if (available <= 0) {
+    foldedAttachments.value = false
+    visibleAttachmentCount.value = items.length
+    return
+  }
+  const gap = parseFloat(style.columnGap || style.gap) || 8
+  const rowWidth = (count: number, moreWidth: number) => {
+    let total = 0
+    for (let i = 0; i < count; i++) total += widths[i] ?? 0
+    if (count > 0) total += gap * (count - 1)
+    if (moreWidth > 0) total += (count > 0 ? gap : 0) + moreWidth
+    return total
+  }
+  const total = items.length
+  if (rowWidth(total, 0) <= available) {
+    foldedAttachments.value = false
+    visibleAttachmentCount.value = total
+    attachmentsExpanded.value = false
+    return
+  }
+  let visible = 0
+  for (let k = total - 1; k >= 0; k--) {
+    moreProbe.textContent = `+${total - k}`
+    const moreWidth = moreProbe.getBoundingClientRect().width
+    if (rowWidth(k, moreWidth) <= available) {
+      visible = k
+      break
+    }
+  }
+  foldedAttachments.value = true
+  visibleAttachmentCount.value = visible
+}
+
+function expandAttachments() {
+  attachmentsExpanded.value = true
+  void nextTick(() => {
+    attListRef.value?.querySelector<HTMLElement>('[data-testid="attachments-collapse"]')?.focus()
+  })
+}
+
+function collapseAttachments() {
+  attachmentsExpanded.value = false
+  void nextTick(() => {
+    attListRef.value?.querySelector<HTMLElement>('[data-testid="attachments-expand"]')?.focus()
+  })
+}
+
+watch(
+  () => attachmentItems.value.map((item) => `${item.key}\u0000${item.name}`).join('\u0001'),
+  () => {
+    void nextTick(measureAttachments)
+  },
+)
+
+watch(attListRef, (el, previous) => {
+  if (previous) attResize?.unobserve(previous)
+  if (!el) return
+  if (typeof ResizeObserver !== 'undefined') {
+    attResize ??= new ResizeObserver(() => measureAttachments())
+    attResize.observe(el)
+  }
+  void nextTick(measureAttachments)
+})
+
+onMounted(() => {
+  void nextTick(measureAttachments)
 })
 
 /** Put the caret in the composer, for a caller that has just moved the reader's
@@ -880,37 +1048,49 @@ function onRootRowClick(e: MouseEvent) {
 
 <template>
   <div class="relative min-w-0 w-full flex-1">
-    <ul v-if="files.length || uploadedAttachments.length || mentionImages.length" class="flex flex-wrap items-center gap-2 px-3 pt-3"
-      :aria-label="t('prompt.attached')">
-      <li v-for="file in files" :key="file.id">
-        <ComposerAttachmentChip
-          :name="file.filename || t('chat.attachment')"
-          :kind="(file.mediaType || '').startsWith('image/') ? 'image' : 'file'"
-          :preview-url="file.url ?? ''"
-          :preview-label="t('chat.attachmentPreview', { name: file.filename || t('chat.attachment') })"
-          :remove-label="t('composer.removeAttachment')"
-          @preview="openPreview(file.filename || t('chat.attachment'), file.url)"
-          @remove="removeFile(file.id)" />
-      </li>
-      <li v-for="attachment in uploadedAttachments" :key="attachment.fileId">
-        <ComposerAttachmentChip
-          :name="uploadedAttachmentLabel(attachment)"
-          :kind="attachment.mediaType.toLowerCase().startsWith('image/') ? 'image' : 'file'"
-          :preview-url="uploadedPreviews[attachment.fileId] ?? ''"
-          :preview-label="t('chat.attachmentPreview', { name: uploadedAttachmentLabel(attachment) })"
-          :remove-label="t('composer.removeAttachment')"
-          @preview="openPreview(uploadedAttachmentLabel(attachment), uploadedPreviews[attachment.fileId])"
-          @remove="removeUploadedAttachment(attachment.fileId)" />
-      </li>
-      <li v-for="path in mentionImages" :key="path">
-        <ComposerAttachmentChip
-          :name="mentionImageLabel(path)"
-          kind="image"
-          :tip="path"
-          :remove-label="t('composer.removeAttachment')"
-          @remove="removeMentionImage(path)" />
-      </li>
-    </ul>
+    <div v-if="attachmentItems.length" class="relative">
+      <ul ref="attListRef" class="flex flex-wrap items-center gap-2 px-3 pt-3" data-testid="attachments-row"
+        :aria-label="t('prompt.attached')">
+        <li v-for="item in shownAttachmentItems" :key="item.key">
+          <ComposerAttachmentChip
+            :name="item.name"
+            :kind="item.kind"
+            :tip="item.tip"
+            :preview-url="item.previewUrl"
+            :preview-label="item.previewLabel"
+            :remove-label="item.removeLabel"
+            @preview="item.preview?.()"
+            @remove="item.remove()" />
+        </li>
+        <li v-if="foldedAttachments && !attachmentsExpanded">
+          <button
+            type="button"
+            class="composer-att-fold"
+            data-testid="attachments-expand"
+            :aria-label="t('composer.expandAttachments', { count: hiddenAttachmentCount })"
+            @click="expandAttachments"
+          >+{{ hiddenAttachmentCount }}</button>
+        </li>
+        <li v-else-if="foldedAttachments && attachmentsExpanded">
+          <button
+            type="button"
+            class="composer-att-fold"
+            data-testid="attachments-collapse"
+            :aria-label="t('composer.collapseAttachments')"
+            @click="collapseAttachments"
+          >
+            <ChevronUp aria-hidden="true" />
+            <span>{{ t('composer.collapseAttachments') }}</span>
+          </button>
+        </li>
+      </ul>
+      <div ref="attProbeRef" class="att-probe pointer-events-none invisible absolute left-0 top-0 flex w-max items-center gap-2" aria-hidden="true" inert>
+        <ComposerAttachmentChip v-for="item in attachmentItems" :key="`probe-${item.key}`" measure
+          :name="item.name" :kind="item.kind" :tip="item.tip" :preview-url="item.previewUrl"
+          :preview-label="item.previewLabel" :remove-label="item.removeLabel" />
+        <span ref="moreProbeRef" class="composer-att-fold" />
+      </div>
+    </div>
     <div class="relative">
     <!-- No `leading-normal` beside `text-base … md:text-sm`: in Tailwind v4 a
          leading-* utility sets `--tw-leading`, which every text-* utility reads,
@@ -1043,3 +1223,47 @@ function onRootRowClick(e: MouseEvent) {
       @close="previewing = null" />
   </div>
 </template>
+
+<style scoped>
+.composer-att-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--forebrain-text-2);
+  font-family: var(--forebrain-ui-font);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.composer-att-fold:hover {
+  border-color: var(--forebrain-divider-strong);
+  background: var(--forebrain-bg-alt);
+  color: var(--forebrain-text);
+}
+.composer-att-fold:focus-visible {
+  outline: 2px solid var(--forebrain-brand-1);
+  outline-offset: 2px;
+}
+.composer-att-fold svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.composer-att-fold span {
+  display: inline-flex;
+  align-items: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-att-fold { transition: none; }
+}
+</style>

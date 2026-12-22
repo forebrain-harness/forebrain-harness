@@ -710,14 +710,42 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 			mediaType = strings.TrimSpace(arr[0].Header.Get("Content-Type"))
 		}
 	}
-	rec, err := s.createUpload(r.Context(), sessionID, r.FormValue("dir"), filename, fh, mediaType)
+	rec, err := s.createUpload(r.Context(), sessionID, r.FormValue("dir"), filename, fh, mediaType, uploadOptions{
+		createDir:   formBool(r, "create_dir", false),
+		rememberDir: formBool(r, "remember_dir", true),
+	})
 	if err != nil {
 		writeUploadError(w, err)
 		return
 	}
+	savedName := strings.TrimSpace(rec.OriginalName)
+	if rec.ProjectPath != "" {
+		savedName = filepath.Base(rec.ProjectPath)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{"file_id": rec.ID})
+	_ = json.NewEncoder(w).Encode(map[string]any{"file_id": rec.ID, "name": savedName})
+}
+
+// uploadOptions are the per-upload choices the form carries beyond the file:
+// creating the named project directory (a clipboard paste lands in
+// .forebrain/attachments without a "save to" dialog) and leaving the dialog's
+// remembered directory alone.
+type uploadOptions struct {
+	createDir   bool
+	rememberDir bool
+}
+
+// formBool reads a boolean form field, falling back when the field is absent
+// or unrecognized.
+func formBool(r *http.Request, name string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(r.FormValue(name))) {
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	}
+	return fallback
 }
 
 // createUpload saves one upload for a session. On the local backend the file is
@@ -726,7 +754,7 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 // what makes a directory, so an upload never creates one implicitly) and the
 // project remembers dir as its last attach directory. The S3 backend has no
 // project path: it ignores dir and keeps its workspace-backed behaviour.
-func (s *Server) createUpload(ctx context.Context, sessionID, dir, filename string, body io.Reader, mediaType string) (*state.File, error) {
+func (s *Server) createUpload(ctx context.Context, sessionID, dir, filename string, body io.Reader, mediaType string, opts uploadOptions) (*state.File, error) {
 	if s.Files == nil {
 		return nil, fmt.Errorf("files disabled")
 	}
@@ -755,15 +783,23 @@ func (s *Server) createUpload(ctx context.Context, sessionID, dir, filename stri
 		return nil, err
 	}
 	if st, statErr := os.Stat(abs); statErr != nil || !st.IsDir() {
-		return nil, errUploadDirMissing
+		if !opts.createDir {
+			return nil, errUploadDirMissing
+		}
+		if mkErr := os.MkdirAll(abs, 0o755); mkErr != nil {
+			return nil, mkErr
+		}
 	}
 	rec, err := s.Files.CreateInProject(ctx, sessionID, root, rel, filename, body, 0, mediaType)
 	if err != nil {
 		return nil, err
 	}
 	// The dialog reopens here. A failure to remember is not worth failing the
-	// upload over: the file is already saved.
-	_ = store.SetLastAttachDir(ctx, project.ID, rel)
+	// upload over: the file is already saved. A clipboard paste names its own
+	// folder and leaves the dialog's remembered directory alone.
+	if opts.rememberDir {
+		_ = store.SetLastAttachDir(ctx, project.ID, rel)
+	}
 	return rec, nil
 }
 

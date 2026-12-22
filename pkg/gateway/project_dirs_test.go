@@ -44,11 +44,20 @@ func projectDirServer(t *testing.T) (*Server, string, string) {
 // uploadFile POSTs one file through handleFiles with an optional project dir.
 func uploadFile(t *testing.T, s *Server, sessionID, dir, name string, content []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	return uploadFileWith(t, s, sessionID, dir, name, content, nil)
+}
+
+// uploadFileWith is uploadFile with extra form fields (create_dir, remember_dir).
+func uploadFileWith(t *testing.T, s *Server, sessionID, dir, name string, content []byte, extra map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
 	require.NoError(t, form.WriteField("session_id", sessionID))
 	if dir != "" {
 		require.NoError(t, form.WriteField("dir", dir))
+	}
+	for key, value := range extra {
+		require.NoError(t, form.WriteField(key, value))
 	}
 	part, err := form.CreateFormFile("file", name)
 	require.NoError(t, err)
@@ -133,6 +142,51 @@ func TestUploadRefusesMissingDir(t *testing.T) {
 	s, _, _ := projectDirServer(t)
 	rec := uploadFile(t, s, "s-1", "nope", "x.png", []byte("x"))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}
+
+// TestUploadCreatesClipboardDirWithoutRemembering pins the clipboard-paste
+// upload: create_dir makes the .forebrain/attachments folder, the response
+// names the saved file (deduped), and remember_dir=0 leaves the save-to
+// dialog's remembered directory untouched.
+func TestUploadCreatesClipboardDirWithoutRemembering(t *testing.T) {
+	s, projectID, root := projectDirServer(t)
+	ctx := context.Background()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "docs"), 0o755))
+	require.Equal(t, http.StatusCreated, uploadFile(t, s, "s-1", "docs", "a.txt", []byte("a")).Code)
+
+	fields := map[string]string{"create_dir": "1", "remember_dir": "0"}
+	rec := uploadFileWith(t, s, "s-1", ".forebrain/attachments", "image.png", []byte("png"), fields)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var out struct {
+		FileID string `json:"file_id"`
+		Name   string `json:"name"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	require.NotEmpty(t, out.FileID)
+	require.Equal(t, "image.png", out.Name)
+	require.FileExists(t, filepath.Join(root, ".forebrain", "attachments", "image.png"))
+	f, err := s.Files.Get(ctx, "main", out.FileID)
+	require.NoError(t, err)
+	require.Equal(t, ".forebrain/attachments/image.png", f.ProjectPath)
+
+	// A second image of the same name keeps both files; the answer names the
+	// deduped file that was actually saved.
+	again := uploadFileWith(t, s, "s-1", ".forebrain/attachments", "image.png", []byte("png2"), fields)
+	require.Equal(t, http.StatusCreated, again.Code, again.Body.String())
+	var next struct {
+		Name string `json:"name"`
+	}
+	require.NoError(t, json.Unmarshal(again.Body.Bytes(), &next))
+	require.Equal(t, "image (1).png", next.Name)
+	require.FileExists(t, filepath.Join(root, ".forebrain", "attachments", "image (1).png"))
+
+	project, err := s.Projects.Get(ctx, projectID)
+	require.NoError(t, err)
+	require.Equal(t, "docs", project.LastAttachDir)
+
+	// create_dir never escapes the project root.
+	escape := uploadFileWith(t, s, "s-1", "../escape", "x.png", []byte("x"), fields)
+	require.Equal(t, http.StatusBadRequest, escape.Code, escape.Body.String())
 }
 
 // TestUploadRequiresAProject pins that a conversation with no project — a
