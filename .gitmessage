@@ -55,5 +55,5 @@ Verification:
 # The executor model and reasoning effort that made the changes in this
 # commit, copied exactly as shown in the UI footer: its Model value, then
 # `@`, then its Effort value, including provider and capitalization.
-# e.g. Executor: qoqo/DeepSeek-Flash@max
-Executor:
+# e.g. Executed-by: qoqo/DeepSeek-Flash@max
+Executed-by:

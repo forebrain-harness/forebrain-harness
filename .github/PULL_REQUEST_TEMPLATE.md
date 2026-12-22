@@ -13,6 +13,6 @@
 
 <!-- Required commit footer: copy the executor model and reasoning effort
      exactly as shown in the UI footer, as <provider>/<ModelName>@<effort>:
-     Executor: qoqo/DeepSeek-Flash@max
+     Executed-by: qoqo/DeepSeek-Flash@max
      Keep it last. -->
-Executor:
+Executed-by:
