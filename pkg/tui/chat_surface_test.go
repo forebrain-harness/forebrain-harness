@@ -5480,13 +5480,13 @@ func TestRawSelectorSelectRendersPanel(t *testing.T) {
 		"  pick",
 		"  Choose one",
 		"",
-		"❯ one",
+		"> one",
 		"  two",
 		"  three",
 		"",
 		"  ↑/↓ to navigate enter to confirm esc",
 		"  to cancel",
-	}, filterBarPlain(40, "⌕", "Type to filter"))
+	}, filterBarPlain(40, panelFilterGlyph, "Type to filter"))
 	if strings.Join(plain, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("panel = %q, want %q", plain, want)
 	}

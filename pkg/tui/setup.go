@@ -51,12 +51,14 @@ func RunOnboarding(ctx context.Context, in io.Reader, out io.Writer) error {
 		readLine: readLine,
 	}
 	restore := func() {}
+	consoleFont := consoleFontState{}
 	if f, ok := in.(*os.File); ok {
 		if sel, wrapped, restorePages, ready := NewStandaloneRawSelector(f, out); ready {
 			restore = restorePages
 			w.out = ensureWriter(wrapped)
 			w.selector = sel
 			w.rawInput = true
+			consoleFont = prepareConsoleFont(out)
 		}
 	}
 	if w.selector == nil {
@@ -69,6 +71,8 @@ func RunOnboarding(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err == nil {
 		w.printSummary(ensureWriter(out))
 	}
+	// Last, so the summary is not reflowed by the font going back.
+	consoleFont.Restore()
 	return err
 }
 

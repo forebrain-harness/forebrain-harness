@@ -7,6 +7,9 @@
   "bin": {
     "forebrain": "bin/forebrain.js"
   },
+  "scripts": {
+    "postinstall": "node bin/install-console-font.js"
+  },
   "files": [
     "bin/",
     "README.md"

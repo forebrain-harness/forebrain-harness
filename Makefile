@@ -31,6 +31,13 @@
 # fetched into assets/fonts/ by scripts/fetch-pdfium-fonts.sh (the `pdfium-fonts`
 # target). install-assets.sh ships them beside the binary as the "fonts" asset
 # and the runtime seeds them into $FOREBRAIN_HOME/fonts at startup.
+#
+# The console font the TUI's icons need in a classic Windows console window is
+# fetched into assets/console-fonts/ by scripts/fetch-console-fonts.sh (the
+# `console-fonts` target, a build prerequisite on Windows alone). It rides
+# beside the binary as the "console-fonts" asset, and only a Windows binary
+# ships it: the TUI (pkg/tui) installs it for the user and switches the
+# console window to it while it runs.
 
 VERSION      := $(shell cat VERSION)
 LDFLAGS      := -s -w -X github.com/forebrain-harness/forebrain-harness/pkg/home.Version=v$(VERSION)
@@ -65,7 +72,7 @@ PDFIUM_RPATH := -Wl,-rpath,$(PDFIUM_DIR)/lib
 endif
 export CGO_LDFLAGS := -L$(PDFIUM_DIR)/lib -lpdfium $(PDFIUM_RPATH) $(CGO_LDFLAGS)
 
-.PHONY: all ui libtokenizers pdfium pdfium-fonts build test hooks docker release clean
+.PHONY: all ui libtokenizers pdfium pdfium-fonts console-fonts build test hooks docker release clean
 
 all: build
 
@@ -100,11 +107,23 @@ pdfium:
 pdfium-fonts:
 	scripts/fetch-pdfium-fonts.sh
 
+## console-fonts: fetch the font the TUI's icons need in a classic Windows
+## console window (scripts/fetch-console-fonts.sh; a no-op when the pinned file
+## is present). It rides beside the binary as the "console-fonts" asset
+## (llm.assetEntries), and only a Windows binary ships it, so a build for any
+## other system does not fetch it.
+console-fonts:
+	scripts/fetch-console-fonts.sh
+
 ## build: compile the binary with the embedded UI, then install the dictionary
 ## and models.json beside it (build/bin/dict, build/bin/models.json)
 ## CGO is mandatory on every platform (Windows included): it pulls in the
 ## weixin silk voice decoder, sqlite, and other cgo-backed features.
-build: ui libtokenizers pdfium pdfium-fonts
+BUILD_PREREQS := ui libtokenizers pdfium pdfium-fonts
+ifeq ($(OS),Windows_NT)
+BUILD_PREREQS += console-fonts
+endif
+build: $(BUILD_PREREQS)
 	scripts/gen-subscription-plugins.sh
 	CGO_ENABLED=1 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/forebrain
 	scripts/install-dictionary.sh $(dir $(BIN))
@@ -115,7 +134,10 @@ build: ui libtokenizers pdfium pdfium-fonts
 ## the memory-search FTS5 tables exist). On Windows go test runs every package
 ## binary from a temporary directory, where the loader cannot see
 ## third_party/pdfium/windows_amd64/bin: that directory rides PATH for the run,
-## the same way the packaged binary carries the DLL beside itself.
+## the same way the packaged binary carries the DLL beside itself. The timeout
+## is raised from the 10m default: the whole repository's packages run at once,
+## and on Windows the largest of them (pkg/process) runs past that bound under
+## the load without a single test failing.
 ifeq ($(OS),Windows_NT)
 TEST_PDFIUM_PATH := $(shell cygpath -u "$(CURDIR)" 2>/dev/null || echo "$(CURDIR)")/third_party/pdfium/windows_amd64/bin
 TEST_ENV := PATH="$(TEST_PDFIUM_PATH):$$PATH"
@@ -124,7 +146,7 @@ TEST_ENV :=
 endif
 
 test: libtokenizers pdfium pdfium-fonts
-	$(TEST_ENV) CGO_ENABLED=1 go test -tags fts5 ./... -count=1
+	$(TEST_ENV) CGO_ENABLED=1 go test -tags fts5 -timeout 30m ./... -count=1
 
 ## hooks: point git at this repository's hooks (commit title check + DCO
 ## sign-off). A developer choice: installing them equals agreeing to the DCO.

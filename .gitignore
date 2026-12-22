@@ -21,6 +21,10 @@ third_party/pdfium/
 # scripts/fetch-pdfium-fonts.sh places them at assets/fonts/*.otf
 # (pinned npm package + sha256, OFL-1.1). See assets/fonts/README.md.
 assets/fonts/*.otf
+# The console font the TUI's icons need is fetched the same way:
+# scripts/fetch-console-fonts.sh places it at assets/console-fonts/*.ttf
+# (pinned release + sha256, OFL-1.1). See assets/console-fonts/README.md.
+assets/console-fonts/*.ttf
 # The models.dev snapshot is owner-local input for
 # scripts/merge-catalog-into-models.sh: the regenerated assets/models.json is
 # what gets committed and shipped, the snapshot never is.

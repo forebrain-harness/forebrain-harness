@@ -6153,11 +6153,11 @@ func agentRosterIndexForView(snapshot AgentRosterSnapshot, activeView string) in
 	return -1
 }
 
-// agentRosterMarkedIndex is the row carrying the ❯: the row the user is on —
+// agentRosterMarkedIndex is the row carrying the >: the row the user is on —
 // the one Enter would open — while they are moving through the roster, and none
 // otherwise. The marker is the keyboard's place, exactly as in a picker: with
 // the keyboard in the composer the composer shows its caret and the roster
-// shows no ❯, never both.
+// shows no >, never both.
 //
 // Every change of the view carries the roster's cursor onto it, so the first
 // Down lands on the agent whose transcript is on screen. cursorIndex is where
@@ -8307,7 +8307,7 @@ func (l panelLine) rowsStacks(width int, stack bool) []string {
 // it. It has no side rules — the composer card has none either. The bar
 // keeps one background whether or not the keyboard is in it — only its glyph
 // and its text dim while the keyboard is on the list, which is the only place
-// the ❯ then stands.
+// the > then stands.
 type panelField struct {
 	text        []rune
 	cursor      int
@@ -8316,14 +8316,23 @@ type panelField struct {
 	glyph string
 	// blurred is set while the keyboard is on the list under the field: the
 	// caret is hidden and the bar's glyph and text dim, so a picker shows its
-	// ❯ or its caret, never both. The bar's background stays put.
+	// > or its caret, never both. The bar's background stays put.
 	blurred bool
 }
 
+// panelFilterGlyph fronts a picker's filter: a magnifier, which cannot be
+// mistaken for the ❯ on a row the way the composer's › was. It is the default
+// until a run settles it (prepareConsoleFont): the Nerd Font's magnifier on a
+// console window that was switched to the font carrying it, a plain slash on
+// one that stays on a font that has neither.
+var panelFilterGlyph = defaultFilterGlyph
+
 const (
-	// panelFilterGlyph fronts a picker's filter: a magnifier, which cannot be
-	// mistaken for the ❯ on a row the way the composer's › was.
-	panelFilterGlyph = "⌕"
+	defaultFilterGlyph = "⌕"
+	// filterFallbackGlyph is the filter's mark where no magnifier can be
+	// drawn at all: a classic console window on a font without the glyph
+	// draws ⌕ as a box.
+	filterFallbackGlyph = "/"
 	// panelAnswerGlyph fronts the answer of a form, which has no list under it
 	// to be confused with: the composer's own prompt marker.
 	panelAnswerGlyph = "›"
@@ -8747,7 +8756,7 @@ type panelBuilder struct {
 	// heading is the body line of the open group's heading, -1 before the
 	// first group; grouped counts the selectable rows added under it.
 	heading, grouped int
-	// unmarked leaves the selected row without its ❯ while the keyboard is
+	// unmarked leaves the selected row without its > while the keyboard is
 	// elsewhere (a picker's filter). The row still takes the focus, so the
 	// body keeps its scroll.
 	unmarked bool

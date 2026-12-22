@@ -2,13 +2,17 @@
 // forebrain launcher
 // 1. Resolve platform-specific Go binary from @forebrain-harness/forebrain-{platform}-{arch}
 // 2. Spawn binary, inherit stdio, forward exit code & signals
+//
+// The resolution is also what the package's postinstall uses to reach the same
+// binary (bin/install-console-font.js), so it is exported and main() runs only
+// when this file is the program.
 
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,16 +46,20 @@ const PLATFORM_PACKAGES = {
   },
 };
 
-function die(msg, code = 1) {
-  process.stderr.write(`forebrain: ${msg}\n`);
-  process.exit(code);
+// LauncherError is the message the launcher ends a run with: what main()
+// prints before exiting 1. Thrown, not printed, so another caller — the
+// postinstall — can decide for itself what a missing binary means.
+export class LauncherError extends Error {}
+
+function fail(msg) {
+  throw new LauncherError(msg);
 }
 
-function resolvePlatformPackage() {
+export function resolvePlatformPackage() {
   const key = `${process.platform}-${process.arch}`;
   const meta = PLATFORM_PACKAGES[key];
   if (!meta) {
-    die(
+    fail(
       `unsupported platform/arch: ${key}. Supported: ${Object.keys(PLATFORM_PACKAGES).join(", ")}`,
     );
   }
@@ -80,7 +88,7 @@ function resolvePlatformPackage() {
     return { meta, root: repoRoot, source: "repo-build", repoBinary };
   }
 
-  die(
+  fail(
     `platform package ${meta.pkg} not installed and no local build found.\n` +
       `  Options:\n` +
       `    A) Install via npm: \`npm i -g @forebrain-harness/forebrain\` (ensures optionalDependencies install)\n` +
@@ -89,20 +97,30 @@ function resolvePlatformPackage() {
   );
 }
 
-function binaryPath(ctx) {
+export function binaryPath(ctx) {
   if (ctx.source === "repo-build") return ctx.repoBinary;
   const { meta, root } = ctx;
   const ext = process.platform === "win32" ? ".exe" : "";
   const p = path.join(root, "vendor", meta.triple, "bin", `${meta.binary}${ext}`);
   if (!existsSync(p)) {
-    die(`forebrain binary missing at ${p}`);
+    fail(`forebrain binary missing at ${p}`);
   }
   return p;
 }
 
+function die(msg, code = 1) {
+  process.stderr.write(`forebrain: ${msg}\n`);
+  process.exit(code);
+}
+
 function main() {
-  const platform = resolvePlatformPackage();
-  const binary = binaryPath(platform);
+  let binary;
+  try {
+    binary = binaryPath(resolvePlatformPackage());
+  } catch (err) {
+    if (err instanceof LauncherError) die(err.message);
+    throw err;
+  }
 
   const env = { ...process.env };
 
@@ -127,4 +145,16 @@ function main() {
   });
 }
 
-main();
+// A bin shim may name this file through a symlink (npm link, a global bin):
+// the real path is what import.meta.url holds.
+const invokedDirectly = () => {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+};
+
+if (invokedDirectly()) {
+  main();
+}

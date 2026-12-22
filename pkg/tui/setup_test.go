@@ -1359,6 +1359,10 @@ func TestUsageGateDropsALateAnswerAfterTheSignInWasForgotten(t *testing.T) {
 
 	withSubscriptions(t, sub)
 	setup := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+	// askUsage opens the state database through the setup; run() is the usual
+	// closer and this test does not call it. Windows cannot remove the file
+	// while the handle is open.
+	t.Cleanup(setup.closeState)
 	setup.askUsage(context.Background(), sub)
 	// The sign-out forgets the id while the vendor is still thinking.
 	setup.forgetSubscription(sub.ID())

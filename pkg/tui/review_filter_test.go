@@ -328,8 +328,8 @@ func TestPlanHandOffPickerFiltersModels(t *testing.T) {
 }
 
 // The bar's caret is the only cursor the picker shows while the keyboard is in
-// it — the rows keep no ❯ then — and it walks right through the query as the
-// user types. On the rows the caret is gone and the ❯ is back.
+// it — the rows keep no > then — and it walks right through the query as the
+// user types. On the rows the caret is gone and the > is back.
 func TestPlanReviewPickerFilterTakesTheCaret(t *testing.T) {
 	overlay := planReviewFilterOpen(t, planReviewFilterRequest(t, planReviewFilterFixtures()))
 	lines := planReviewFilterLines(t, overlay, 100)
@@ -358,7 +358,7 @@ func TestPlanReviewPickerFilterTakesTheCaret(t *testing.T) {
 		t.Fatalf("the caret is at column %d, want %d (start %d plus the query)", moved, start+displayLineWidth("deep"), start)
 	}
 
-	// Back on the rows the bar is blurred: no caret, and the ❯ marks the row.
+	// Back on the rows the bar is blurred: no caret, and the > marks the row.
 	if _, done := overlay.handlePlanReviewKey(parsedKey{kind: rawKeyDown}); done {
 		t.Fatal("Down ended the picker")
 	}
@@ -368,7 +368,7 @@ func TestPlanReviewPickerFilterTakesTheCaret(t *testing.T) {
 	}
 	plain := stripANSI(strings.Join(rendered, "\n"))
 	if !strings.Contains(plain, selectorCursorGlyph+" deepseek") {
-		t.Fatalf("the ❯ must come back to the selected row:\n%s", plain)
+		t.Fatalf("the > must come back to the selected row:\n%s", plain)
 	}
 }
 
@@ -404,7 +404,7 @@ func TestPlanReviewPickerFilterShortListKeepsJK(t *testing.T) {
 	}
 }
 
-// Backspace on an empty filter the keyboard is not in must not steal the ❯ to
+// Backspace on an empty filter the keyboard is not in must not steal the > to
 // edit nothing — the guard every other picker keeps — while a filter that does
 // hold text still takes the keyboard back from the rows.
 func TestPlanReviewPickerFilterEmptyKeepsTheKeyboardOnTheRows(t *testing.T) {
@@ -422,7 +422,7 @@ func TestPlanReviewPickerFilterEmptyKeepsTheKeyboardOnTheRows(t *testing.T) {
 	}
 	plain := strings.Join(planReviewFilterLines(t, overlay, 120), "\n")
 	if !strings.Contains(plain, selectorCursorGlyph+" deepseek/deepseek-chat") {
-		t.Fatalf("the ❯ must stay on the selected row:\n%s", plain)
+		t.Fatalf("the > must stay on the selected row:\n%s", plain)
 	}
 
 	// The way back: a query does hold text, so Backspace from the rows edits it
@@ -474,7 +474,7 @@ func TestPlanReviewPickerFilterTypesFromTheRows(t *testing.T) {
 
 // The bar follows the caret row, so a plan tall enough to scroll its overlay
 // cannot take the bar off screen while the user types: the query and its caret
-// stay visible on every keystroke, and the rows below hold no ❯ until the
+// stay visible on every keystroke, and the rows below hold no > until the
 // keyboard returns to them.
 func TestPlanReviewPickerFilterBarStaysOnScreen(t *testing.T) {
 	r := newComposerRenderer(t, 80, 24)
@@ -501,7 +501,7 @@ func TestPlanReviewPickerFilterBarStaysOnScreen(t *testing.T) {
 			t.Fatalf("the bar scrolled off screen while typing %q:\n%s", key.r, screen)
 		}
 		if strings.Contains(screen, selectorCursorGlyph+" opencode-go") {
-			t.Fatalf("the rows must hold no ❯ while the keyboard is in the bar (typed %q):\n%s", key.r, screen)
+			t.Fatalf("the rows must hold no > while the keyboard is in the bar (typed %q):\n%s", key.r, screen)
 		}
 	}
 	if !strings.Contains(paintedScreen(r), "model-0") {

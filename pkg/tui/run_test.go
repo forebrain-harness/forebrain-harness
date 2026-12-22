@@ -5685,7 +5685,7 @@ func TestMCPInventorySourceKeepsTerminalConfigAndLogsDir(t *testing.T) {
 }
 
 // panelTestLines lays the panel out whole at width and returns its rows and
-// the row the ❯ marks (-1 when the page has no selection).
+// the row the > marks (-1 when the page has no selection).
 func panelTestLines(panel *uiPanel, width int, spinner string) ([]string, int) {
 	lines := buildUIPanel(panel, spinner, width+viewportRightPadding).layout(width, 0, 0, false).lines
 	focus := -1
@@ -5803,7 +5803,7 @@ func TestMCPPanelGoldenWidths(t *testing.T) {
 				t.Fatalf("width %d: mcp panel missing %q:\n%s", width, want, joined)
 			}
 		}
-		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "❯ broken") {
+		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "> broken") {
 			t.Fatalf("width %d: focus row %d is not the selected server:\n%s", width, focus, joined)
 		}
 	}
@@ -6049,7 +6049,7 @@ func TestLSPPanelListLayout(t *testing.T) {
 				t.Fatalf("width %d: lsp panel missing %q:\n%s", width, want, joined)
 			}
 		}
-		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "❯ pyright") {
+		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "> pyright") {
 			t.Fatalf("width %d: focus row %d is not the selected server:\n%s", width, focus, joined)
 		}
 	}
@@ -8125,7 +8125,7 @@ func rosterFocusFixture() AgentRosterSnapshot {
 }
 
 // Entering a subagent's view — whichever way — puts the keyboard on that
-// agent's row of the roster: the ❯ on it, its hint beside it, and no caret in
+// agent's row of the roster: the > on it, its hint beside it, and no caret in
 // the composer. Leaving for the conversation, or entering a view whose row has
 // left the roster, forces nothing.
 func TestEnteringASubagentViewPutsTheKeyboardOnItsRosterRow(t *testing.T) {
@@ -8151,8 +8151,8 @@ func TestEnteringASubagentViewPutsTheKeyboardOnItsRosterRow(t *testing.T) {
 	}
 	block := r.buildComposerBlock(ComposerRenderState{Text: "", Cursor: ptrInt(0), AgentRoster: roster, RosterFocused: st.agentRosterFocused}, 100)
 	painted := stripANSI(strings.Join(block.lines, "\n"))
-	if !strings.Contains(painted, "❯ explore") || !strings.Contains(painted, agentRosterSubagentHint) {
-		t.Fatalf("the focused row must carry the ❯ and its hint:\n%s", painted)
+	if !strings.Contains(painted, "> explore") || !strings.Contains(painted, agentRosterSubagentHint) {
+		t.Fatalf("the focused row must carry the > and its hint:\n%s", painted)
 	}
 	if block.cursorRow >= 0 {
 		t.Fatalf("the composer shows a caret (row %d) while the roster holds the keyboard", block.cursorRow)
@@ -9596,7 +9596,7 @@ func TestProcessesPanelListLayout(t *testing.T) {
 				t.Fatalf("width %d: processes list missing %q:\n%s", width, want, joined)
 			}
 		}
-		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "❯ #2 go run ./cmd/api") {
+		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "> #2 go run ./cmd/api") {
 			t.Fatalf("width %d: focus row %d is not the selected process:\n%s", width, focus, joined)
 		}
 	}

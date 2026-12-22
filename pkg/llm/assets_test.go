@@ -34,6 +34,14 @@ func TestInstallAssetsCopiesEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fontsDir, "NotoSansSC-Regular.otf"), font, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// ... and, on Windows, the console-fonts/ directory the TUI's icons need.
+	consoleFonts := filepath.Join(src, "console-fonts")
+	if err := os.MkdirAll(consoleFonts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(consoleFonts, "stand-in.ttf"), []byte("stand-in ttf bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	bin := t.TempDir()
 	if err := InstallAssets(src, bin); err != nil {
@@ -63,6 +71,67 @@ func TestInstallAssetsCopiesEntries(t *testing.T) {
 
 	if err := InstallAssets(t.TempDir(), t.TempDir()); err == nil {
 		t.Fatal("expected an error when the source models.json is missing")
+	}
+}
+
+// TestInstallAssetsForTargetKeepsPlatformEntries: an entry marked for one
+// GOOS rides beside that target's binary and no other's — a checkout that
+// never fetched it still builds the other targets — and its target cannot
+// build without it.
+func TestInstallAssetsForTargetKeepsPlatformEntries(t *testing.T) {
+	const windowsOnly = "console-fonts"
+	src := t.TempDir()
+	for _, entry := range assetEntries {
+		path := filepath.Join(src, entry.name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("stand-in "+entry.name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	other := t.TempDir()
+	if err := InstallAssetsFor("linux", src, other); err != nil {
+		t.Fatalf("InstallAssetsFor linux: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(other, windowsOnly)); !os.IsNotExist(err) {
+		t.Fatalf("a linux binary ships %s (stat err = %v), want only the every-platform assets", windowsOnly, err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "models.json")); err != nil {
+		t.Fatalf("a linux binary lost models.json: %v", err)
+	}
+
+	windows := t.TempDir()
+	if err := InstallAssetsFor("windows", src, windows); err != nil {
+		t.Fatalf("InstallAssetsFor windows: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(windows, windowsOnly))
+	if err != nil {
+		t.Fatalf("a windows binary lost %s: %v", windowsOnly, err)
+	}
+	if string(got) != "stand-in "+windowsOnly {
+		t.Fatalf("a windows binary's %s holds %q", windowsOnly, got)
+	}
+
+	unfetched := t.TempDir()
+	for _, entry := range assetEntries {
+		if entry.goos != "" {
+			continue
+		}
+		path := filepath.Join(unfetched, entry.name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("stand-in "+entry.name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := InstallAssetsFor("linux", unfetched, t.TempDir()); err != nil {
+		t.Fatalf("a linux target without the windows-only asset must still install: %v", err)
+	}
+	if err := InstallAssetsFor("windows", unfetched, t.TempDir()); err == nil {
+		t.Fatalf("a windows target without %s must fail the install", windowsOnly)
 	}
 }
 

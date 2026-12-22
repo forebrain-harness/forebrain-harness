@@ -71,7 +71,7 @@ type approvalOverlay struct {
 	planReviewShown  bool
 	planReviewTopRow int
 	// planReviewFilter narrows the reviewer list and planReviewInFilter is true
-	// while the keyboard is in it: the list keeps no ❯ then, exactly like every
+	// while the keyboard is in it: the list keeps no > then, exactly like every
 	// other picker's filter. planReviewFiltered indexes req.PlanReviewModels in
 	// the order the list draws them — positions, not copies, so a row keeps its
 	// id and endpoint.
@@ -82,7 +82,7 @@ type approvalOverlay struct {
 	// thinking levels — is open. planEffortModel is the row chosen on the first
 	// screen (it carries the levels and the one it is configured with),
 	// planEffortOptions the levels drawn, and planEffortCursor the one under
-	// the ❯.
+	// the >.
 	planEffortPicking bool
 	planEffortModel   turn.PlanReviewModelOption
 	planEffortPurpose planPickerPurpose
@@ -851,7 +851,7 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 			lineCount++
 			if o.planReviewInFilter {
 				// Only the field's own keyboard shows the hardware caret; on
-				// the rows the list's ❯ is the indicator, and the bar is
+				// the rows the list's > is the indicator, and the bar is
 				// dimmed. Handing the painter the row only while it is focused
 				// is also what keeps the bar on screen as the user types —
 				// the paint follows the caret row.
@@ -870,8 +870,8 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		for i, model := range models {
 			lead := panelIndent
 			if i == o.planReviewCursor {
-				// The list keeps its ❯ only while the keyboard is on it: a
-				// picker shows its cursor or its ❯, never both.
+				// The list keeps its > only while the keyboard is on it: a
+				// picker shows its cursor or its >, never both.
 				if !o.planReviewInFilter {
 					lead = panelCursor
 				}
@@ -1590,7 +1590,7 @@ func (o *approvalOverlay) planPickerDecision(selected turn.PlanReviewModelOption
 }
 
 // handlePlanEffortKey drives the second screen. It answers nothing until Enter:
-// ↑/↓ move the ❯, Esc returns to the model list, ctrl+c cancels like every
+// ↑/↓ move the >, Esc returns to the model list, ctrl+c cancels like every
 // other screen, and digit/j/k shortcuts do not apply — a short list of levels
 // does not need them and a stray key must not settle a decision (plan 282).
 func (o *approvalOverlay) handlePlanEffortKey(key parsedKey) (turn.ToolApprovalDecision, bool) {
@@ -1647,7 +1647,7 @@ func (o *approvalOverlay) handlePlanReviewKey(key parsedKey) (turn.ToolApprovalD
 			return turn.ToolApprovalDecision{}, false
 		}
 		// An empty filter the keyboard is not in has nothing to delete: taking
-		// the keyboard to edit nothing would trade the list's ❯ for a caret
+		// the keyboard to edit nothing would trade the list's > for a caret
 		// that changes no query (the guard in selectState's rawKeyBackspace /
 		// rawKeyDelete cases).
 		if !o.planReviewInFilter && o.planReviewFilter.text == "" {
@@ -2850,7 +2850,7 @@ func approvalPlanFilePath(req turn.ToolApprovalRequest) string {
 //     a Submit tab, bounded by ← → arrows.
 //   - Question title (the question prompt).
 //   - Numbered options in compact-vertical layout with descriptions and a
-//     pointer (❯) on the focused row.
+//     pointer (>) on the focused row.
 //   - "Other" row that is a text field holding the caret for as long as it
 //     is focused.
 //   - Submit button (multi-select only) to advance after toggling options.
@@ -3663,7 +3663,7 @@ func (o *questionOverlay) renderQuestionView() {
 		btnFocused := o.cursor == si
 		pointer := "  "
 		if btnFocused {
-			pointer = "\x1b[36m❯\x1b[0m "
+			pointer = "\x1b[36m>\x1b[0m "
 			c.markFocusStart()
 		}
 		label := "Next"
@@ -3689,7 +3689,7 @@ func (o *questionOverlay) renderQuestionView() {
 	chatPointer := "  "
 	chatColor := ""
 	if chatFocused {
-		chatPointer = "\x1b[36m❯\x1b[0m "
+		chatPointer = "\x1b[36m>\x1b[0m "
 		chatColor = "\x1b[36m"
 		c.markFocusStart()
 	}
@@ -3756,14 +3756,14 @@ func (o *questionOverlay) renderFocusedPreview(c *qlineCollector, opt state.AskO
 }
 
 // renderOptionRow renders a single option line (and its description) in the
-// compact-vertical layout: `❯ 1. Label` for the focused row, `  1. Label`
+// compact-vertical layout: `> 1. Label` for the focused row, `  1. Label`
 // otherwise. Selected single-select options get a trailing ✓; multi-select
 // options get a `[x]` / `[ ]` prefix.
 func (o *questionOverlay) renderOptionRow(c *qlineCollector, i int, opt state.AskOption, sel map[int]bool, multi bool, idxWidth int) {
 	focused := o.cursor == i
 	pointer := "  "
 	if focused {
-		pointer = "\x1b[36m❯\x1b[0m "
+		pointer = "\x1b[36m>\x1b[0m "
 	}
 	numStr := fmt.Sprintf("%d.", i+1)
 	if len(numStr) < idxWidth+1 {
@@ -3815,7 +3815,7 @@ func (o *questionOverlay) renderOtherRow(c *qlineCollector, q *state.AskQuestion
 	focused := o.cursor == otherIdx
 	pointer := "  "
 	if focused {
-		pointer = "\x1b[36m❯\x1b[0m "
+		pointer = "\x1b[36m>\x1b[0m "
 	}
 	num := len(q.Options) + 1
 	numStr := fmt.Sprintf("%d.", num)
@@ -3962,7 +3962,7 @@ func (o *questionOverlay) renderSubmitView() {
 		pointer := "  "
 		color := ""
 		if i == o.submitCursor {
-			pointer = "\x1b[36m❯\x1b[0m "
+			pointer = "\x1b[36m>\x1b[0m "
 			color = "\x1b[36m"
 			c.markFocusStart()
 		}
@@ -4271,7 +4271,7 @@ func (o *heldPeerOverlay) answersLine() string {
 	parts := make([]string, 0, len(heldPeerAnswers))
 	for i, label := range heldPeerAnswers {
 		if i == o.cursor {
-			parts = append(parts, "\x1b[36m❯\x1b[0m "+label)
+			parts = append(parts, "\x1b[36m>\x1b[0m "+label)
 			continue
 		}
 		parts = append(parts, "  "+label)
@@ -5404,7 +5404,7 @@ const (
 // Picker glyphs: the cursor on the selected row and the check boxes of a
 // multi-select.
 const (
-	selectorCursorGlyph    = "❯"
+	selectorCursorGlyph    = ">"
 	selectorCheckedGlyph   = "●"
 	selectorUncheckedGlyph = "○"
 )
@@ -5691,7 +5691,7 @@ func (s *rawSelector) renderSelect(st *selectState) {
 }
 
 // panel lays the picker out as a slash panel: the label and the filter in the
-// head, one row per matching option — the ❯ on the focused one while the
+// head, one row per matching option — the > on the focused one while the
 // keyboard is on the rows, the filter's caret while it is in the filter, a
 // check box before each in a multi-select — and the keys.
 func (st *selectState) panel() slashPanel {
@@ -6921,7 +6921,7 @@ func (s *rawSelector) renderRichPicker(p *richPickerState, label string) {
 // panel lays the rich picker out as a slash panel: the label and the filter
 // in the head, the matching items grouped under their categories' headings,
 // each in two columns — the label, then its description, each left-aligned a
-// fixed gap apart — the ❯ on the focused one, and the keys.
+// fixed gap apart — the > on the focused one, and the keys.
 func (p *richPickerState) panel(label string) slashPanel {
 	b := newPanelBuilder()
 	b.unmarked = p.inFilter
