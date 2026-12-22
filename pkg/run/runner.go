@@ -98,6 +98,11 @@ type Deps struct {
 	// (stampFilePartEstimate). Nil on a Runner assembled without one; its
 	// PDFs are then estimated by the conservative bound.
 	PageCount func(path string, data []byte) (int, error)
+	// Browser is this process's bridge to the Forebrain browser extension
+	// (plans 547/550): nil on a Runner assembled without one, and every
+	// browser tool then answers the not-connected error. Installed by the
+	// composition root's StartBrowser, like Peers.
+	Browser BrowserBridge
 	// MCPResolve re-resolves this Runner's effective MCP list from the
 	// configuration and the project files on disk. Composition supplies it:
 	// pkg/process is the one place that knows the three scope layers, the
@@ -252,6 +257,11 @@ type Runner struct {
 	FileResolver  FileReferenceResolver
 	tools         *tool.State
 	mu            runnerLocks
+	// turnActivations holds each conversation's in-flight turn's explicit
+	// skill activations — the one part of a turn's request no stored row
+	// carries — for the side questions asked beside it (see
+	// beginTurnActivations). Guarded by its own lock.
+	turnActivations turnActivationBoard
 	// sessionPerm is the applied-preset tracker injectSessionPermission
 	// consults: session id -> the updated_at of the stored approval-preset
 	// row this process already applied. A zero Map means nothing applied
@@ -1358,6 +1368,7 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	_ = tool.RegisterDefaultTools(a, r.tools, rt)
 	_ = RegisterSkillTool(a, r.tools)
 	_ = RegisterCaptureTool(a, r.tools, r)
+	_ = RegisterBrowserTools(a, r.tools, r)
 	_ = RegisterSubagentTool(a, r.subagentFactory())
 	// This agent's workspace skills and its trusted project skill root are
 	// listed in the catalog; the user, ~/.agents, ~/.claude, ~/.codex and system
@@ -1687,13 +1698,29 @@ func (r *Runner) RunContent(ctx context.Context, parts []llm.ContentPart) (*agen
 	if len(parts) == 0 {
 		parts = []llm.ContentPart{llm.Text("")}
 	}
+	// A new turn of the conversation ends the skills its previous turn
+	// carried for its side questions; a resumed run is the same turn.
+	r.endTurnActivations(ctx)
 	preloaded, err := r.preloadExplicitSkills(ctx)
 	if err != nil {
 		// The Skill failure card has already been shown; ending here keeps the
 		// turn from spending an LLM request on instructions that never loaded.
 		return nil, err
 	}
+	// Beside this turn, a side question reads the skills it loaded: they are
+	// never stored (explicitSkillActivationMessage), so the record lives here
+	// for exactly as long as the turn runs — including a wait at an approval
+	// gate, which is a side question's own moment.
+	parked := false
+	if end := r.beginTurnActivations(ctx, preloaded, parts); end != nil {
+		defer func() {
+			if !parked {
+				end()
+			}
+		}()
+	}
 	res, err := main.Run(preloaded, parts...)
+	parked = IsRequiresAction(err)
 	if res != nil {
 		// Replace the inner agent's Summary.Usage with the runner-level
 		// accumulator snapshot. The inner agent's accumulator (created by

@@ -428,6 +428,17 @@ type AgentMessageContent struct {
 // only with both callers in view.
 const PreservedSkillLead = "These skills are active in this conversation; their instructions remain in force:"
 
+// ExplicitSkillActivationLead opens the meta user message that carries a skill
+// the person selected by name — a turn that starts with /<skill> …, or a
+// steer that carries one. The runner builds that message from it (pkg/run),
+// the compactor recognizes the message by it so the instructions survive a
+// mid-turn compaction (pkg/assembly), and the memory transcript leaves it out
+// by it so the instructions are never extracted as something the user said
+// (pkg/memory) — the same three-way contract PreservedSkillLead has. The lead
+// paragraph ends at the first blank line; what follows is the rendered <skill>
+// block. Change it only with all three callers in view.
+const ExplicitSkillActivationLead = "The user selected the `"
+
 // TextContent returns the concatenation of all text parts in the message.
 func (m Message) TextContent() string {
 	return TextContent(m.Parts...)

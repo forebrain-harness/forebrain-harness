@@ -52,6 +52,107 @@
       }
     }
   },
+  "browser_act_click": {
+    "v": 1,
+    "tool": "browser_act",
+    "status": "completed",
+    "action": "Acted in the browser",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "browser_act",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "browser_act {\"action\":\"click\",\"ref\":\"e12\",\"tab_id\":7}",
+        "input": {
+          "action": "click",
+          "ref": "e12",
+          "tab_id": 7
+        }
+      },
+      "browser": {
+        "tool": "browser_act",
+        "action": "click",
+        "tab_id": 7,
+        "target": "e12",
+        "site": "https://example.com/"
+      }
+    }
+  },
+  "browser_act_click_point": {
+    "v": 1,
+    "tool": "browser_act",
+    "status": "completed",
+    "action": "Acted in the browser",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "browser_act",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "browser_act {\"action\":\"click\",\"x\":320,\"y\":180}",
+        "input": {
+          "action": "click",
+          "x": 320,
+          "y": 180
+        }
+      },
+      "browser": {
+        "tool": "browser_act",
+        "action": "click",
+        "target": "(320, 180)",
+        "site": "https://example.com/"
+      }
+    }
+  },
+  "browser_evaluate": {
+    "v": 1,
+    "tool": "browser_evaluate",
+    "status": "completed",
+    "action": "Evaluated in the page",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "browser_evaluate",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "browser_evaluate {\"expression\":\"document.title + ' ' + document.querySelectorAll('a').length\"}",
+        "input": {
+          "expression": "document.title + ' ' + document.querySelectorAll('a').length"
+        }
+      },
+      "browser": {
+        "tool": "browser_evaluate",
+        "site": "https://example.com/",
+        "expression": "document.title + ' ' + document.querySelectorAll('a').length"
+      }
+    }
+  },
+  "browser_snapshot": {
+    "v": 1,
+    "tool": "browser",
+    "status": "completed",
+    "action": "Read the browser",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "browser",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "browser {\"action\":\"snapshot\",\"tab_id\":42}",
+        "input": {
+          "action": "snapshot",
+          "tab_id": 42
+        }
+      },
+      "browser": {
+        "tool": "browser",
+        "action": "snapshot",
+        "tab_id": 42,
+        "site": "https://example.com/"
+      }
+    }
+  },
   "canceled_call": {
     "v": 1,
     "tool": "shell",

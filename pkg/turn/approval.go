@@ -657,6 +657,11 @@ func rememberAvailable(policy ApprovalPolicy, act *state.Action, payload map[str
 	switch safety.CanonicalToolName(suggestion.PermissionToolName) {
 	case "WebFetch":
 		return strings.TrimSpace(suggestion.PrefixRuleContent) != ""
+	case "BrowserAct":
+		// browser_act's remembered form is the site's domain rule (plan 547),
+		// exactly as WebFetch's is: without a domain prefix there is nothing to
+		// remember, so the choice is never offered.
+		return strings.TrimSpace(suggestion.PrefixRuleContent) != ""
 	case "Bash":
 		return !safety.ToolApprovalHasAdditionalPermissions(payload) && !safety.MatchedRuleBlocksRemembering(policy.EvaluatePermissionForSession(act.SessionID, suggestion.PermissionToolName, suggestion.PermissionInput))
 	default:
@@ -870,6 +875,9 @@ func setApprovalDestinations(req *ToolApprovalRequest, suggestion safety.ToolApp
 		req.DestinationOptions = []safety.PermissionDestination{safety.DestinationLocalSettings}
 		req.SuggestedDestination = safety.DestinationLocalSettings
 	case strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "WebFetch") && suggestion.PrefixRuleContent != "":
+		req.DestinationOptions = []safety.PermissionDestination{safety.DestinationLocalSettings}
+		req.SuggestedDestination = safety.DestinationLocalSettings
+	case strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "BrowserAct") && suggestion.PrefixRuleContent != "":
 		req.DestinationOptions = []safety.PermissionDestination{safety.DestinationLocalSettings}
 		req.SuggestedDestination = safety.DestinationLocalSettings
 	case safety.ApprovalFileTool(suggestion.PermissionToolName):

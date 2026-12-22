@@ -1,6 +1,6 @@
 # Plan 547: 浏览器桥接核心——native-messaging host、harness 端点、安装器与三个 `browser` 工具
 
-- **Generated and delivered by**: zhipuai/glm-5.4@max
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
@@ -74,7 +74,7 @@ Chrome（每个装了扩展的 profile）
   - 「不再询问」的真实语义（评审修正 M5）：`accept_for_session` 对非 file/非 MCP kind 直接拒绝（`pkg/turn/approval.go:566-571`、`pkg/tool/permissions.go:531-537`）；本工具族唯一可记忆形式与 WebFetch 相同——`accept_and_remember` → `DestinationLocalSettings`（持久，`approval.go:573`、`rememberAvailable :653`），文案是「不再询问 <host>」而不是「本会话」。需要 `pkg/safety/permission_types.go:779 BuildApprovalDecisionOptions` 加 `case CanonicalToolName(…)== "BrowserAct" && PrefixRuleContent != ""` → `{Accept, AcceptAndRemember, Cancel}`，否则 TUI/web/VS Code 都不出现记忆按钮（选项完全由服务端 `AvailableDecisions` 决定，`pkg/tui/overlays.go:252-283`、`pkg/turn/approval.go:821`）。
   - 闸门集合（评审修正 M7）：`tab_open(有 url) | navigate(url) | tab_adopt | click | hover | type | fill_form | press_key | scroll | upload | dialog | clear_site_data`。目标 URL：`tab_open/navigate{url}` 用 `url`；`clear_site_data` 用 `"https://"+domain`；`navigate{back|forward|reload}` 与其余动作先 `tab_info{tabId}` 取 `{url,host}`。请求信封/args 带驼峰 `approvedHost`，扩展执行前校验 host 未变（变了回 `HOST_CHANGED`，工具报错让模型重试＝重新审批）。不问的：`tab_activate/tab_close/handover/done`、`tab_open` 无 url。
   - `approval: never`：`browser_act` 全部不问（只有 `toolOwnsApprovalProtocol` 登记后这条路才存在）；`browser_evaluate` 不看 `approval`，永远问（除非 `allow_evaluate:false` 整体拒绝）。登录/验证码墙由扩展识别并在结果文本里给出 `NEEDS_HUMAN` 指引，模型用 `handover` 把标签页切到前台。
-- **扩展 ID 钉死**（manifest `key`，`allowed_origins` 依赖它）：公钥（base64 DER，单行）`MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5AjAl/M5u57gyK3yF8ePZe4EKlhMkz/L+XCcip5T4Mw18J3I04gk6h6wbZC+ruIpM4eiXjtLn/rBkQBnK14aY141pHhk7hMMP6+NZuNKlm+nZmJ6yz2gvxOUGhkne6PY5FevJ6/vGfR/OyKEGg0DBJ2njZhsvURXKbNRExiXanh/YRub6axiQ0Mi5Hkc9gVFb4chBZI1RD4CmKhYAIpjeTrLgpu5A76fDl+jO8BhJHGtkwLo/0UeFlEB1ZTgl7xHSZLGz/M72uTilxg6+LmnYBU8fT7lbYYlrUlHDIBk/aO8xYv2D0HA4VSPDGYl/OD5Za5rcTd6DEIxFGHdWcZK7QIDAQAB`，对应扩展 ID **`offdaengnilonmdlhojbjjcbnkgigaji`**（算法：公钥 DER 的 sha256 前 16 字节，每个 hex 位映射 `0-9a-f → a-p`；本计划 Step 5 的 `ExtensionID` 用它做测试向量）。私钥不入库，owner 保管（本会话已放 `~/.forebrain/keys/forebrain-browser-extension.pem`，仅上架 Chrome Web Store 打 CRX 时需要）。
+- **扩展 ID 钉死**（manifest `key`，`allowed_origins` 依赖它）：公钥（base64 DER，单行）`MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5AjAl/M5u57gyK3yF8ePZe4EKlhMkz/L+XCcip5T4Mw18J3I04gk6h6wbZC+ruIpM4eiXjtLn/rBkQBnK14aY141pHhk7hMMP6+NZuNKlm+nZmJ6yz2gvxOUGhkne6PY5FevJ6/vGfR/OyKEGg0DBJ2njZhsvURXKbNRExiXanh/YRub6axiQ0Mi5Hkc9gVFb4chBZI1RD4CmKhYAIpjeTrLgpu5A76fDl+jO8BhJHGtkwLo/0UeFlEB1ZTgl7xHSZLGz/M72uTilxg6+LmnYBU8fT7lbYYlrUlHDIBk/aO8xYv2D0HA4VSPDGYl/OD5Za5rcTd6DEIxFGHdWcZK7QIDAQAB`，对应扩展 ID **`offdaengnilonmdlhojbjjcbnkgigaji`**（算法：公钥 DER 的 sha256 前 16 字节，每个 hex 位映射 `0-9a-f → a-p`；本计划 Step 5 的 `ExtensionID` 用它做测试向量）。私钥不入库，owner 保管（本会话已放 `~/.forebrain/keys/forebrain-browser-extension.pem`）。**553 的前置裁决（owner「必须上架」）**：Chrome Web Store 的官方流程是上传 ZIP、由商店生成密钥，身份大概率不是这把自带密钥——553 Step 0 用草稿上传探明商店分配的 Item ID 后，若不同则把商店公钥回填到本段、manifest `key` 与 `TestExtensionIDMatchesPinnedKey` 的向量（553 Step 0.2 列出全部五处）；`ExtensionID` 默认值、`allowed_origins` 自动跟随。私钥 `~/.forebrain/keys/forebrain-browser-extension.pem`（PKCS#1）仅 553 Step 0.3 自带密钥路线需要（且须临时转 PKCS#8），商店密钥路线下它不是发布身份。
 
 ## Current state
 
@@ -665,7 +665,7 @@ func hostMode(argv0 string) bool {
 - **子代理**：浏览器工具对子代理与普通工具同等；若将来要禁止 explore 子代理用 `browser_act`，改 `pkg/agent/subagent_defs.go` 的策略表，不改工具。
 - **评审重点**：① 审批边界的三处登记（`approvalFreeTools`/`toolOwnsApprovalProtocol`/`BuildApprovalDecisionOptions`）与工具闸门内的规则重评估（记忆的 `domain:<host>` 只在这条路上匹配）；② host 的 stdout 纪律（任何调试输出都不得进 stdout）与 home 标记文件；③ `Call` 的超时与连接关闭竞态（pending 全部有出口，含 `bye`）；④ 安装器只写存在的浏览器目录、幂等、卸载不误删用户文件。
 - **既有相邻问题（评审发现，不在本计划范围，留 owner 决定是否立项）**：`web_fetch` 的工具内闸门（`pkg/tool/web_tools.go:247-262`）在生产里**不可达**——通用中间件先于它用模型原始参数发问；因其 `domain:` 前缀由 `BuildToolApprovalSuggestion` 的 WebFetch 分支从 payload `url` 推出，记忆规则仍然可用，但 `gated`/`webFetchPreapprovedHosts`（`:130`）预批准列表实际不生效（公共文档站仍会被问）。
-- **刻意不做**：Chrome Web Store 上架与 CRX；`chrome://`、Web Store 等受保护页由扩展侧硬拒（550）；TUI/web 的浏览器连接状态面板（550 之后）。
+- **刻意不做**：Chrome Web Store 上架与 CRX——**已由 owner 裁决「必须上架」并立项 [553](553-browser-web-store.md)**（本计划的安装器 `--from` 是开发路径，553 把它改名 `--unpacked`、默认模式改为商店分发：macOS 用户级/Windows 注册表外部扩展登记 + 打开商店页，native host manifest 不变；553 Step 0 还可能把本计划钉死的扩展公钥/ID 回填为商店分配的身份）；`chrome://`、Web Store 等受保护页由扩展侧硬拒（550）；TUI/web 的浏览器连接状态面板（550 之后）。**2026-12-21 更新**：owner 改裁决不上架商店，553 转 REJECTED；分发走 npm 平台包随带 `browser-extension/` ＋ `forebrain browser install`（见 README 顶部裁决条），扩展公钥/ID 保持钉死值，无回填。
 
 ## 评审记录（独立 plan 评审子代理零上下文冷读；文件头的 Review rounds 由写入钩子维护，只记官方 `/review-plan` 门的轮次，这里是实际记录）
 
@@ -673,3 +673,34 @@ func hostMode(argv0 string) bool {
 - **二轮** → NEEDS-REWORK：N1 `RequiresActionError.ToolInput` 须为 payload map（VS Code/web/子代理路径建 suggestion 用它）；N2 host 向晚加入的 harness 重放缓存的 `hello`；N3 卡头守卫在 `header_parts.go`；N4 访问器命名；N5 `setApprovalDestinations`；N6 十处（about:blank、Profile 路由、sessionTitle 清理、Done grep、Scope sys_*、Close 兜底等）。全部折入。
 - **三轮** → NEEDS-REWORK：MAJOR-1 重放竞态改用 `r.Actions.Get`（先例 `approvedExitPlanAction`）而非 `sync.Map`；MINOR：stop 闭包保留端口、Close 幂等、`os.Args[0]`/`os.Executable` 平台规则、`headerStateAction` 三短语、引用行号、NOT_CONNECTED Message/Hint。全部折入。
 - **四轮** → **SOUND**；派发前小修三条已折入：基线重钉 `545076c0`、`Actions.Get` 仅在带 ApprovedActionID 时做、`TestRunBrowserHostExitsOnStdinEOF` 设临时 `FOREBRAIN_HOME`；`@types/chrome` 自带 `chrome.debugger` 类型。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（tech lead 亲跑复核；0 修订轮）
+- **Worktree / branch**: `.worktrees/exec-547-browser-bridge-core` / `exec-547-browser-bridge-core`
+- **Base commit**: `8bde2304`（派发时 dev HEAD，含 plan 552）
+- **Executor commits**: 12 笔 `da1fe585`…`fc0c98fa`（每步一笔 + 全量门禁发现的两笔 fix `3dc635b9`、`fc0c98fa`），60 文件 +7516/−8，DCO；最新 `fc0c98fa`
+- **Merge**: 已按 owner 常设规则 ff-only 合入 dev `8bde2304..fc0c98fa`（未 push）；worktree 与分支 `exec-547-browser-bridge-core` 已删除
+- **Tasks**: Steps 1–12 全部完成（协议/帧/记录 → 端点 → Service → host 中继 → 安装器+ExtensionID → 配置+架构表 → 审批接线 → 三个 `pkg/run` 工具 → `pkg/process` 启动+三表面+pool+factory → CLI+host 分发 → 三端审批文案+卡头 → 全量门禁）
+- **Deviations**（均已 agent 说明并接受）:
+  - Scope 外两处必要文件：`frontend/src/locales/index.ts`（+6 行：`chat.browserQuestion`/`chat.browserActQuestion`/`chat.browserEvaluateQuestion` 中英，`approvalGates.ts` 的 `t()` 键必须有文案）；`pkg/process/config_defaults.go`（+7 行：`Browser.Enabled/AllowEvaluate/Approval` 显式默认值，既有守卫 `TestStoredConfigDefaultsCoverEveryField` 要求新字段有 stored default）
+  - `pkg/tui/chat_session.go` 加 `stopBrowser` 字段并在 `Close` 调用（Step 9 括注允许）；`pkg/run/permissions_test.go`、`pkg/safety/permission_rules_test.go` 等测试文件符合 Test plan 的「扩展」清单
+  - 命名：安装器 `Status(home)` 与 Service 状态类型冲突 → Service 的返回类型名 `browser.ServiceStatus`；`browser.NotConnectedMessage(home)` 抽成一处供 service 与工具层共用
+  - `ReadNative` 接受 0 长度载荷（计划测试要求空载荷 round-trip）
+  - `BuildToolApprovalSuggestion` 对空 URL 的 `browser_act` 仍返回 `PermissionToolName: "BrowserAct"`（无 exact/prefix），保留卡片的 accept/cancel 选项（计划摘录为返回空 suggestion）
+  - 安装器平台函数放在 `sys_*.go` 而非新增 `install_windows.go` 等超出 Scope 文件表的文件
+  - `forebrain browser … --home DIR` 复用 root 持久 `--home` flag（写 `FOREBRAIN_HOME`）；`hostMode` 同时识别 `/` 与 `\`
+  - 全量门禁首轮抓到两个真实失败并修：`pkg/process` 新字段缺 stored default、`pkg/run/browser.go` 的 `jsonschema:"description=…"` 逗号截断（改用 `jsonschema_description`）
+  - 前端环境：`pnpm typecheck` 在 worktree **基线即失败**（vue-tsc 于多处无关文件报 TS7006），故前端证据为 `vitest src/lib/approvalGates.test.ts` 20/20 + VS Code `npm run typecheck` 与 `npm test` 通过；web 端 `accept_and_remember` 按钮文案走既有 `usePendingActions.ts` 通用 `chat.approvalScopeAlways`（不在 Scope）
+  - 未做：真实 Chrome/扩展联调（550 范围）、Windows 真机注册表（仅交叉编译 vet）
+- **Verification run by tech lead (in worktree)**:
+  - Scope: `git diff --stat 8bde2304..HEAD` = 60 文件（全部在 Scope 或上列已记偏差），worktree `git status --porcelain` 空；diff 全文审阅，新测试断言有效。
+  - Done 判据 greps 全过：`"browser": 1`（:412）、`"run": {current: 15`（:225）、`"process": {current: 22`（:249）、`RegisterBrowserTools` 于 runner.go 恰 1 行（:1366）、`browser_act`/`browseract` 在各表各 ≥1、`"browser":` 于 engine.go:484、`"browser_act", "browser_evaluate"` 于 permissions.go:455、`StartBrowser` 三表面各恰 1 行（notify:1907 / serve_run:230 / appserver:154）、`ownerBrowser` factory.go ≥2 行、四端表项 ≥1、`git diff --stat 39d89faf -- pkg/tool/display_header.go` 空。
+  - `gofmt -l cmd pkg plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` exit 0；`CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./pkg/browser` 与 `GOOS=linux` exit 0。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/browser -count=1` → ok（1.658s）。
+  - 聚焦包全 ok：run 57.9s / safety 10.2s / turn 5.3s / config 2.4s / process 62.9s / architecture 3.6s / cmd/forebrain 21.8s。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -run 'Approval|ToolHeader|CardHead' -count=1` → ok（26.3s）。
+  - 前端 `pnpm exec vitest run src/lib/approvalGates.test.ts` → 20 passed；`editors/vscode` `npm run typecheck` ok、`npm test` → 179 pass / 1 skipped / 0 fail。
+  - 全量门禁：`FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./... -count=1` → exit 0，全部包 `ok`（pkg/tui 234.6s、pkg/run 57.6s、pkg/process 63.5s、pkg/browser 3.7s、pkg/architecture 4.0s，无 FAIL）。
+- **TUI 真机后续（owner 2026-12-21 要求）**: 真机 TUI 走查（run-forebrain driver + 真 Chrome 159）验证了 TUI 端 `browser`/`browser_act`/`browser_evaluate` 闭环（审批卡、记住站点规则、只读免问、截图 image chip、done 关组、HOST_CHANGED 重放保护），并发现 3 处审批卡呈现缺陷 → 立 [555](555-tui-browser-approval-card.md) 修复并真机复验通过（详见 [550](550-browser-chrome-extension.md) Implementation Status）。
+- **2026-12-21 收尾复核（dev `e9a0b735`）**: Done 判据 greps 全过（architecture 三预算、`RegisterBrowserTools` 恰 1 行、`browser_act`/`BrowserAct` 各表、approvalFreeTools/toolOwnsApprovalProtocol、三表面 `StartBrowser` 各恰 1 行、`ownerBrowser` ≥2、四端文案表项、`display_header.go` 相对 39d89faf 无变更）；`gofmt -l cmd pkg plugins` 空、`go test -tags fts5 ./pkg/browser ./pkg/architecture` ok、`go test -tags fts5 ./cmd/forebrain -run 'Browser|HostMode|Visible'` ok、`go vet` darwin（fts5）/windows/amd64/linux/amd64 三平台 exit 0。**限制（非阻塞）**：Windows 真机注册表写入仍未实测（本机 macOS，无 Windows 机器）——Windows 路径目前仅交叉编译 vet ＋ 单测覆盖，留待有 Windows 机器时补验。

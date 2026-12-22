@@ -1,6 +1,6 @@
 # Plan 550: Forebrain 浏览器扩展（手与眼）+ 打包交付 + 真机验收
 
-- **Generated and delivered by**: zhipuai/glm-5.4@max
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
@@ -42,7 +42,7 @@ grep -n '"browser":' pkg/safety/engine.go; grep -n '"browser_act", "browser_eval
 | 类型检查 | `cd editors/chrome && npm run typecheck` | exit 0 |
 | 单测 | `cd editors/chrome && npm test` | 全部 `# pass`，无 `# fail` |
 | 构建二进制 | `CGO_ENABLED=1 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain` | exit 0 |
-| 安装到本机 | `./build/bin/forebrain browser install --from editors/chrome/dist` | 打印 manifest 路径与 Load unpacked 步骤 |
+| 安装到本机（开发路径） | `./build/bin/forebrain browser install --from editors/chrome/dist`（553 合入后改为 `--unpacked editors/chrome/dist`；默认模式＝商店分发） | 打印 manifest 路径与 Load unpacked 步骤 |
 | 真机 Go 测试 | `FOREBRAIN_BROWSER_LIVE=1 CGO_ENABLED=1 go test -tags fts5 ./pkg/browser -run TestLiveExtension -count=1 -v`（**不设 `FOREBRAIN_HOME`**——评审修正 B1：Chrome 拉起的 host 按安装器写的 home 标记解析到真实 home，临时 home 的 harness 它永远找不到；测试只在真实 home 的 `run/browser/` 下写自己的临时记录并在 Close 时删除） | `--- PASS` |
 | Go 门禁 | `gofmt -l cmd pkg plugins` 空；`CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/cardview ./pkg/browser -count=1` | 全部 ok |
 | 前端 | `cd frontend && pnpm typecheck && pnpm exec vitest run src/components/settings/SettingsWebToolsTab.test.ts src/composables/usePendingActions.test.ts` | exit 0 |
@@ -193,7 +193,7 @@ Chrome（每个 profile）
 
 ### Step 11: 端到端验收（owner 真机，证据留档）
 
-1. `make chrome && CGO_ENABLED=1 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain && ./build/bin/forebrain browser install`；Chrome `chrome://extensions` Load unpacked `<home>/browser-extension`，ID 必须 `offdaengnilonmdlhojbjjcbnkgigaji`。
+1. `make chrome && CGO_ENABLED=1 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain && ./build/bin/forebrain browser install --from editors/chrome/dist`（开发路径；553 合入后同一命令为 `--unpacked editors/chrome/dist`，默认模式改为商店分发）；Chrome `chrome://extensions` Load unpacked `<home>/browser-extension`，ID 必须 `offdaengnilonmdlhojbjjcbnkgigaji`。
 2. TUI 场景 A（example.com 全闭环，含审批记忆）：对话「用浏览器打开 https://example.com，截图给我，点 More information…，读页面文字，最后 done」→ 期望：navigate 审批卡（Site: https://example.com）→ 批准并选「不再询问 example.com」（`accept_and_remember`，评审修正 B2：依赖 547 评审修正 B1/M5 已落地——click 的审批 payload 带 `url`、有记忆选项）→ 后续 click 不再问（审批卡不再出现） → 截图以图片出现在 TUI → `done` 关组。证据：`capture` 工具对 TUI/浏览器截图 ≥3 张 + 对话 transcript。
 3. 场景 B（登录墙 handover）：对话「打开 https://github.com/login 并登录」→ 期望 `NEEDS_HUMAN` 文本、`handover` 把标签页切到前台、badge「登录」、模型停下并在对话里说明；用户在浏览器完成/或直接回复「已完成」→ 模型 snapshot 确认后继续。
 4. 场景 C（两会话两组）：两个 TUI 同时开任务 → 两个标签页组、标题不同、互不串台；其中一个 `done` 不影响另一个。
@@ -232,7 +232,7 @@ Chrome（每个 profile）
 - **v2：跨源 OOPIF 内元素寻址**——`snapshot` 对每个 frame 的候选用 `allFrames:true` 收集（已能做），点击坐标由 `Page.getFrameOwner(frameId)`→`DOM.getBoxModel` 逐级累加 iframe 偏移；嵌套 OOPIF 的 owner 节点在父 OOPIF 里，主 session 不可达，需 `Target.setAutoAttach`（`chrome.debugger` 不支持子 session），所以 v2 顶部跨源帧可控、嵌套帧仍只列出。
 - **已知残余（评审四轮备注）**：`navigate{back|forward}` 的 approvedHost 比对的是导航**前**的 `host(tab.url)`，历史目标页可能是另一个 host；扩展执行前用 `Page.getNavigationHistory` 的目标项 URL 再比对一次即可封口，本期不做（登录站点间的来回是主要场景，审批卡显示的是当前页）。
 - **评审重点**：① 后台标签页不切走用户当前标签页（`snapBack`）；② `approvedHost` 校验在每个改动工具（含 `evaluate`）前执行；③ `settle` 不会无限等（在途 4s 过期 + 总超时）；④ 空闲 detach 让「开始调试此浏览器」信息条在任务结束后消失；⑤ `blockedHosts` 与受保护页两道闸都在 `dispatch` 入口；⑥ `page.js` 自包含（无 import）且只在隔离世界运行。
-- **刻意不做**：Chrome Web Store；常驻 content script；扩展内 agent 循环（永远在 harness）。
+- **刻意不做**：Chrome Web Store 上架——**owner 裁决「必须上架」，由 [553](553-browser-web-store.md) 承担**（CRX 打包、商店素材、隐私政策、安装器商店模式）；本计划的 Load unpacked 验收是**开发路径**，与商店副本共用同一 ID（manifest `key`；553 Step 0 若探明商店分配了别的 ID，则回填商店公钥），`public/manifest.json` 不得含 `update_url`（商店安装由 Chrome 注入）；商店要求的 `description`（≤132）、`_locales/{en,zh_CN}`、`default_locale` 由 553 补齐（550 的 manifest 只需可开发加载）；常驻 content script；扩展内 agent 循环（永远在 harness）。**2026-12-21 更新**：owner 改裁决不上架商店，[553](553-browser-web-store.md) 转 REJECTED；分发＝npm 平台包随带 `browser-extension/` ＋ `forebrain browser install`（见 README 顶部裁决条），扩展 ID 保持钉死值。
 
 ## 评审记录（独立 plan 评审子代理零上下文冷读；文件头的 Review rounds 由写入钩子维护，只记官方 `/review-plan` 门的轮次，这里是实际记录）
 
@@ -240,3 +240,39 @@ Chrome（每个 profile）
 - **二轮** → NEEDS-REWORK：N2 `bye` 方向（host→harness，Chrome 侧无分支）；N7 web 设置字段来自 `pkg/gateway/api_extra_settings.go settingsFieldList` 与 `settingsSchema.ts`；N8 approvedHost 规则（navigate/tab_open 用目标 URL host）；N9 tsconfig `types` 加 node；N10 popup `profileLabel`、可选参数豁免、navigate 回退消歧、重复「期望」行。全部折入。
 - **三轮** → NEEDS-REWORK：MAJOR-2 approvedHost 对 `back|forward|reload` 与 `clear_site_data` 的比较对象；MAJOR-3 `globals.d.ts` 不得重声明 `self`；MINOR：build.mjs platform、`limit?`、Step 9 不动标题、引用。全部折入。
 - **四轮** → NEEDS-REWORK（仅三条文本）：漂移检查第三条 grep 必为空（改为 Done 判据的 grep）、漂移检查第一条必非空（基线重钉为 547 合入提交）、Step 4/6 的 `tabOf` 措辞（`tab_open`/`clear_site_data`/`done` 不经 `tabOf`）。**三条已全部折入，未再送审**——派发前按四轮清单复核这三处即可。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（tech lead 亲跑复核；0 修订轮）
+- **Worktree / branch**: `.worktrees/exec-550-browser-extension` / `exec-550-browser-extension`
+- **Base commit**: `fc0c98fa`（547 合入）；合并前 rebase 到 `e333a4c8`（并行会话的 composer 提交；`locales/index.ts` 无冲突）
+- **Executor commits**: 10 笔（原基线 `14c38be3`…`4415e0dc`），rebase 后 tip `a5512d55`；61 文件 +7512/−6；DCO
+- **Merge**: 已按 owner 常设规则 ff-only 合入 dev `e333a4c8..a5512d55`（未 push）；worktree 与分支 `exec-550-browser-extension` 已删除
+- **Tasks**: Steps 1–10 完成；Step 11 完成——`forebrain browser install --from editors/chrome/dist`（真实 home）、经 macOS UI 自动化在 owner 的 Chrome 159 `Load unpacked`（ID `offdaengnilonmdlhojbjjcbnkgigaji`）、howto 页打开；随后 owner 追加「tui端也必须支持 computer use 和 chrome 插件，必须真机验证」→ TUI 闭环真机走查与 555 修复见下；场景 A 早先达成，B/C/D 2026-12-21 真机补验（D 经 app-server 通道，见下）。
+- **Owner 中途裁决（直接改在 executor 对话里，已采纳）**: `4415e0dc` 把 `howto.html` 改为按 `navigator.language` 只显示一种语言（`src/howto.ts` → `dist/howto.js`，MV3 CSP 禁内联脚本）、按产品自有 token 重设计、加实时「已连上 forebrain」状态条；文案去掉破折号/排比/翻译腔并修正「popup 会变绿」的错句。
+- **Deviations**（均已说明并接受）:
+  - Scope 外 8 行×2：`frontend/src/lib/testdata/config-db-settings-preview.html` 与 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 保持逐字一致（`settingsSchema.test.ts` 比较两份孪生）
+  - 计划外两笔 commit：Step 8 live 测试单独一笔；`fix(chrome): a click that navigated says so`（首轮 live 暴露 click 结果需带 `Navigated → …/next`）
+  - `pkg/tool/testdata/card_facts_corpus.json` 按 golden 再生（+4 例）；`settings.addHost` locale 键
+  - `npm/scripts/build-platform-packages.sh` 产物路径是 scoped 包名：`npm/dist/@forebrain-harness/forebrain-darwin-arm64/vendor/aarch64-apple-darwin/bin/browser-extension/manifest.json`（计划的 glob 只匹配非 scoped）
+  - 该打包脚本会把 VSIX 装进 VS Code（既有行为，非本计划引入）
+  - `pnpm typecheck` 在本基线通过（547 报告过的 TS7006 未复现）
+- **Verification run by tech lead (in worktree)**:
+  - Scope: `git diff --stat fc0c98fa..HEAD` = 61 文件（`editors/chrome/**` 新建 + Scope 所列非 chrome 文件），worktree `git status --porcelain` 空；diff 审阅，新测试断言有效。
+  - `editors/chrome`: `npm run typecheck` ok；`npm test` → 19 pass / 0 fail；`node build.mjs` + `node scripts/smoke.mjs` ok；manifest `key` 长度 392、`permissions` 9。
+  - Go: `gofmt -l cmd pkg plugins` 空；`CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/cardview ./pkg/browser -count=1` → 全 ok（26.7s / 0.44s / 1.64s）。
+  - 真机 live：`FOREBRAIN_BROWSER_LIVE=1 CGO_ENABLED=1 go test -tags fts5 ./pkg/browser -run TestLiveExtension -count=1 -v`（不设 FOREBRAIN_HOME）→ `--- PASS: TestLiveExtension (1.97s)`（owner 真实 Chrome 159 + 已加载扩展；status/tab_open/snapshot/type 回读/click 导航/read_text/JPEG 截图/done 关组）。
+  - 前端：`pnpm typecheck` ok；`pnpm exec vitest run src/components/settings/SettingsWebToolsTab.test.ts src/composables/usePendingActions.test.ts src/lib/approvalGates.test.ts src/lib/settingsSchema.test.ts` → 4 files / 45 passed；`pnpm build` ok。
+  - `cd editors/vscode && npm run typecheck && npm test` → typecheck ok；180 pass / 1 skipped / 0 fail。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -run Settings -count=1` → ok；打包产物存在且 manifest version 0.1.0 / 9 permissions / 钉死 key 前缀。
+- **TUI 真机走查（owner 2026-12-21 要求，dev `6f947032`，run-forebrain driver + 真 Chrome 159；细节与修复见 [555](555-tui-browser-approval-card.md)）**:
+  - 环境：`driver.sh tool` 脚本工具调用（隔离 home），`~/.forebrain/browser-extension/bin/forebrain-browser-home` 临时指向隔离 home（走查后已还原 `/Users/doudou/.forebrain` + 重启 host）；隔离 home 的模型行 `cap_images=1` 用于接收截图。
+  - PASS：`browser_act tab_open` 弹审批卡并给「不再询问 `example.com`」选项 → 记住后同站 `click` 不再问；`browser_evaluate` 每次问且只有 accept/cancel；只读 `snapshot`/`read_text`/`tabs` 从不问；工具卡显示 `Action:`/`Site:`；截图以 `▤ browser-….jpeg 2560×1266 108.9 KB click to open` 出现在 TUI；`done` 关组；HOST_CHANGED 重放保护生效；evaluate 结果回填。
+  - 发现 3 处 TUI 呈现缺陷（标题回退 `Allow this call?`、主区缺 Action/Site、记住确认行说 fetch）→ 立 [555](555-tui-browser-approval-card.md)，已修（`6f947032`）并真机复验通过：标题 `Let the agent do this in your browser?` / `Run this JavaScript in the page?`、主区 `Action: tab_open` + `Site: https://example.com`、确认行 `always act on example.com`。
+  - 既有观察（不属本计划）：resumed 会话在 turn 结束后重放 transcript 不显示工具卡（shell 工具同样复现）；未修。
+- **Step 11 场景 B/C/D 真机补验（2026-12-21，dev `e9a0b735`；证据目录 `/private/tmp/plan550/`）**:
+  - **B 登录墙 handover**：owner Chrome 的 github.com/login 已登录（重定向 dashboard，且 github 需代理）→ 另用本地夹具登录页 `http://127.0.0.1:8899/`（密码框＋Sign in 按钮）走完整闭环：`snapshot` 报 `NEEDS_HUMAN … sign-in form (password field)`；`browser_act handover` 返回 NEEDS_HUMAN、标签页切前台、badge「登录」；owner 回「已完成」后再 `snapshot` 正常、回合收尾。github 侧 handover 同样切前台＋badge（组「登录 GitHub」）。证据：`b-1-approval.txt`、`b-2-results.txt`、`b-3-chrome-after-handover.png`、`b-4-local-approval.txt`、`b-5-local-results.txt`、`b-6-chrome-local-login.png`、`b-transcript.txt`。偏差：github 首次 `tab_open` settle 43s 超时（页面长期不安静），本地夹具无此问题。
+  - **C 双 TUI 会话双分组**：run-forebrain driver 起两个 tmux 会话（fb-c1/fb-c2，共享同一隔离 home，PORT 8761），各自 `tab_open example.com`（组 Plan550-C1/C2，各弹审批并批准）；`tabs` 同时列两组；会话 1 `done` → 「Closed 1 tab(s) in 1 group(s): Plan550-C1.」，会话 2 的组与后续 `tabs` 调用不受影响。证据：`c-1-s1-approval.txt`、`c-2-s2-approval.txt`、`c-3-s1-done.txt`、`c-4-s2-tabs.txt`、`c-5-chrome-two-groups-after-done.png`。
+  - **D app-server 表面（VS Code 扩展所 spawn 的同一进程）**：GUI webview 自动化在共享屏幕上有误操作风险，改为直接驱动 `forebrain app-server` 的 stdio LSP JSON-RPC 通道（webview 是其薄客户端）：隔离 home `/private/tmp/fb-plan550d/home`、fake provider 8762、Python 客户端建会话/bind_session/start_run、经 HTTP `/api/actions/{id}/approve` 批准。回合 1：`tab_open`（审批）→ `screenshot`（JPEG 2560×1266 回传模型）→ `snapshot` → `click e1`（审批，导航 iana，Chrome 实证）→ `read_text` → run_completed；回合 2（同会话、新 app-server 进程）：`done` → 「Closed 2 tab(s) in 1 group(s): Plan550-D.」（2＝同名组跨两次 run 累积的标签页，一并关闭；Chrome 无残留）。证据：`d-1-run-output.txt`、`d-2-screenshot-tool.jpeg`、`d-3-chrome-group-open.png`、`d-4-done-output.txt`、`d-frames-turn1.jsonl`、`d-frames-turn2.jsonl`。偏差：①首跑 screenshot 因隔离 home 模型行 `cap_images=0` 报「does not accept image input」（`d-frames-capfail.jsonl`），置 1 后通过——与 TUI 走查同一配方；②`read_text` 与 click 导航竞态，读到尚未跳转的 example.com（导航随后完成，Chrome 实证）；③D 未在实际 webview GUI 里重复（owner 可随时在 VS Code 面板复跑同一流程）。
+  - **`forebrain browser status` 留档**：`status-after-restore.txt`（真实 home；环境恢复后 host 由 Chrome 重新拉起，bridge `listening=true`、扩展 0.1.0 connected，Chrome 159）。
+  - 环境已恢复：home marker 还原 `/Users/doudou/.forebrain`、host 重启、8762 provider 与 8899 httpd 已停、B/C/D 测试标签页全部关闭。

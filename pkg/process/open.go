@@ -15,6 +15,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	"github.com/forebrain-harness/forebrain-harness/pkg/assembly"
+	"github.com/forebrain-harness/forebrain-harness/pkg/browser"
 	"github.com/forebrain-harness/forebrain-harness/pkg/channel"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
@@ -182,6 +183,10 @@ type Environment struct {
 	// peers is this process's peer registration (plan 195); Close stops it
 	// before anything it reads from goes away.
 	peers *peerService
+	// browser is this process's browser bridge service (plan 547): the socket
+	// and registration record the native-messaging host dials. StartBrowser
+	// installs it and Close is the second, idempotent stop.
+	browser *browser.Service
 	// peerDelivery is the in-process delivery table (deliverPrimary). It is
 	// wired even where the cross-process registration cannot run: a subagent
 	// reporting to its own dispatcher is in-process work and must not depend
@@ -278,6 +283,11 @@ func (env *Environment) Close() {
 	// run store below: stop it first, cancelling any wait it is in, so no
 	// worker is left delivering into a torn-down environment (plan 518).
 	env.closeProcessExits()
+	// The browser bridge reads nothing below, but its record and socket name
+	// this process: stop it before the stores it answers about go away. The
+	// surface's own stop is normally first; this is the fallback for a
+	// teardown that skipped it.
+	env.closeBrowser()
 	// The peer registration reads the controller and the stores below; stop
 	// it before they go. Its own stop is once-guarded, so the surface's
 	// separate stop function stays safe to call.

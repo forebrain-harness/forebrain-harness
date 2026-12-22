@@ -243,6 +243,12 @@ func NewWebFetchTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			// Private space is never covered by the preapproved list: those
 			// entries vouch for a public documentation host, not for whatever
 			// address one might resolve to.
+			//
+			// This gate is the only place a fetch is ever a question on the
+			// production path (plan 552): the middleware judges rules for
+			// web_fetch and does not ask on its own, because only here are the
+			// preapproved hosts and the two facts the approval must disclose
+			// known.
 			gated := ShouldWebFetchRequestPermission(u.String()) || allowPrivate
 			if hook := st.ActionHook(); hook != nil && gated {
 				if ApprovedActionIDFromContext(ctx) == "" && !PolicyApprovedFromContext(ctx) {
@@ -258,9 +264,18 @@ func NewWebFetchTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 						return "", err
 					}
 					if ok && id != "" {
-						return "", &RequiresActionError{ActionID: id, ActionKind: "web_fetch", ToolName: "web_fetch", ToolInput: in}
+						// The wait row and every surface project the request from
+						// ToolInput (file_tools.go's write_file gate is the
+						// precedent): the URL alone would drop the routing and
+						// private-address facts (plan 552).
+						CaptureToolRequiresAction(ctx, id, "web_fetch", map[string]any{"requires_action": true})
+						return "", &RequiresActionError{ActionID: id, ActionKind: "web_fetch", ToolName: "web_fetch", ToolInput: payload}
 					}
 				}
+			} else if gated && st.ActionHook() == nil && ApprovedActionIDFromContext(ctx) == "" && !PolicyApprovedFromContext(ctx) {
+				// Fail closed like the file tools: a fetch that needs a question
+				// must not run unattended because nobody can ask it.
+				return "", fmt.Errorf("web_fetch: this fetch needs approval but no approval hook is wired")
 			}
 			maxB := defaultWebFetchMaxBytes
 			if dok {

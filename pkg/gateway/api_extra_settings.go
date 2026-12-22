@@ -1198,6 +1198,15 @@ var settingsFieldList = []settingsField{
 	{path: "agents.defaults.web_fetch.deepseek.api_key", section: "agents", secret: true, kind: settingsText},
 	{path: "agents.defaults.web_fetch.allow_private_ip", section: "agents", kind: settingsBool, def: false},
 
+	// 浏览器（plans 547/550）：扩展驱动用户自己的 Chrome，这五行是它的总开关、
+	// 审批、profile、屏蔽站点与页内 JS 开关。
+	{path: "agents.defaults.browser.enabled", section: "agents", kind: settingsBool, def: true},
+	{path: "agents.defaults.browser.approval", section: "agents", kind: settingsText,
+		def: config.BrowserApprovalAsk, rule: "ask（每站点问一次），或 never（从不问）"},
+	{path: "agents.defaults.browser.profile", section: "agents", kind: settingsText},
+	{path: "agents.defaults.browser.blocked_hosts", section: "agents", kind: settingsStrings},
+	{path: "agents.defaults.browser.allow_evaluate", section: "agents", kind: settingsBool, def: true},
+
 	// 会话
 	{path: "compact.auto_compact_percent", section: "compact", kind: settingsNumber,
 		def: config.DefaultAutoCompactPercent, rule: "50–90 %"},

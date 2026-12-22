@@ -1795,3 +1795,111 @@ func TestSummaryBudgetReadsTheSessionsRow(t *testing.T) {
 		t.Fatalf("budget with the row = %d, want a positive budget", got)
 	}
 }
+
+// explicitActivationMessage is the shape of the runner's own message for a
+// skill the person selected by name (pkg/run explicitSkillActivationMessage):
+// a meta user message — ephemeral, so no stored row has it — whose lead
+// paragraph ends at the first blank line and whose remainder is the block.
+func explicitActivationMessage(name, block string) llm.Message {
+	msg := llm.UserMessage(llm.Text(llm.ExplicitSkillActivationLead + name + "` skill for this request. " +
+		"Its full instructions are included below; follow them for this turn.\n\n" + block))
+	msg.IsMeta = true
+	msg.Ephemeral = true
+	return msg
+}
+
+// A skill the person selected by name — a turn opened with /<skill> …, or a
+// steer carrying one — reaches the compactor in the runner's meta message,
+// which the replacement otherwise drops with the rest of the history. It is
+// kept exactly like a skill the model loaded through the skill tool: without
+// it the rest of the turn runs without the instructions and nothing says so.
+func TestPreservedSkillExplicitSelectionIsKept(t *testing.T) {
+	ctx := context.Background()
+	block := skillBlock("review", "/s/review/SKILL.md", "Review carefully.")
+	history := append(realisticAgentHistory(3), explicitActivationMessage("review", block), llm.UserMessage(llm.Text("review it")))
+	replacement, _, err := preservedSkillService(t).compactLiveMessages(ctx, history, "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := joinedMessageText(replacement)
+	if got := strings.Count(joined, "Review carefully."); got != 1 {
+		t.Fatalf("Review carefully. appears %d times, want 1: %q", got, joined)
+	}
+	last := replacement[len(replacement)-1]
+	if last.Role != llm.RoleUser || !last.IsMeta || !strings.HasPrefix(last.TextContent(), preservedSkillLead) {
+		t.Fatalf("last message = %+v, want the meta user message opening with the lead", last)
+	}
+	if strings.Contains(joined, "The user selected the") {
+		t.Fatalf("the lead paragraph was kept too; only the block is re-attached: %q", joined)
+	}
+	if _, err := (&providerLikeLLM{limitTokens: 1 << 20}).Execute(ctx, replacement, nil); err != nil {
+		t.Fatalf("replacement is not a structurally valid request: %v", err)
+	}
+}
+
+// The same skill from both sources is one copy, and the newest wins whichever
+// produced it: the name is read from the block, not from how it arrived.
+func TestPreservedSkillExplicitSelectionDedupesWithTheTool(t *testing.T) {
+	ctx := context.Background()
+	older := skillBlock("review", "/s/review/SKILL.md", "Review once.")
+	newer := skillBlock("review", "/s/review/SKILL.md", "Review twice.")
+	for _, tc := range []struct {
+		name    string
+		history []llm.Message
+		keep    string
+		drop    string
+	}{
+		{"the tool loaded it, then the person selected it",
+			append(appendSkillActivation(realisticAgentHistory(2), "s1", older), explicitActivationMessage("review", newer)),
+			"Review twice.", "Review once."},
+		{"the person selected it, then the tool loaded it",
+			appendSkillActivation(append(realisticAgentHistory(2), explicitActivationMessage("review", older)), "s1", newer),
+			"Review twice.", "Review once."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replacement, _, err := preservedSkillService(t).compactLiveMessages(ctx, tc.history, "s1", false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined := joinedMessageText(replacement)
+			if strings.Count(joined, tc.keep) != 1 || strings.Contains(joined, tc.drop) {
+				t.Fatalf("kept %q and dropped %q not honored: %q", tc.keep, tc.drop, joined)
+			}
+		})
+	}
+}
+
+// The lead alone makes nothing a skill: typed by the person it is their words
+// (a message the person typed is never meta), and a meta message with the lead
+// but no block carries nothing to keep.
+func TestPreservedSkillExplicitSelectionNeedsTheRunnerAndABlock(t *testing.T) {
+	ctx := context.Background()
+	block := skillBlock("review", "/s/review/SKILL.md", "Review carefully.")
+	typed := llm.UserMessage(llm.Text(llm.ExplicitSkillActivationLead + "review` skill for this request.\n\n" + block))
+	hollow := llm.UserMessage(llm.Text(llm.ExplicitSkillActivationLead + "review` skill for this request."))
+	hollow.IsMeta = true
+	for _, tc := range []struct {
+		name string
+		msg  llm.Message
+	}{
+		{"typed by the person", typed},
+		{"meta with the lead and no block", hollow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := append(realisticAgentHistory(2), tc.msg)
+			replacement, _, err := preservedSkillService(t).compactLiveMessages(ctx, history, "s1", false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined := joinedMessageText(replacement)
+			if strings.Contains(joined, preservedSkillLead) {
+				t.Fatalf("a message that is not the runner's activation was kept as a skill: %q", joined)
+			}
+			// The person's own words stay what they are — a real user turn the
+			// compaction retains verbatim — and are never re-attached as a skill.
+			if tc.msg.IsMeta && strings.Contains(joined, "Review carefully.") {
+				t.Fatalf("a lead with no block produced a skill: %q", joined)
+			}
+		})
+	}
+}

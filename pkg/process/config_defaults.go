@@ -79,6 +79,13 @@ func defaultStoredAgents() appcfg.AgentsSection {
 	defaults.WebSearch.Provider = appcfg.WebSearchProviderNone
 	defaults.WebSearch.Tavily = &appcfg.WebSearchTavily{SearchDepth: "basic"}
 	defaults.WebFetch.Provider = appcfg.WebFetchProviderBuiltin
+	// The browser bridge's tools are on out of the box and page evaluation is
+	// allowed (plan 547): the two switches are stored as the explicit true so
+	// the settings surfaces show a real value instead of an unset placeholder,
+	// and the approval mode is stored at its "ask" default.
+	defaults.Browser.Enabled = appcfg.BoolPtr(defaults.Browser.EnabledOrDefault())
+	defaults.Browser.AllowEvaluate = appcfg.BoolPtr(defaults.Browser.AllowEvaluateOrDefault())
+	defaults.Browser.Approval = defaults.Browser.ApprovalOrDefault()
 	return appcfg.AgentsSection{
 		Defaults:    defaults,
 		Definitions: map[string]appcfg.AgentDefinition{},

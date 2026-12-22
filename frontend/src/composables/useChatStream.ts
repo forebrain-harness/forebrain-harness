@@ -6669,9 +6669,10 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
   let sendEpoch = 0
 
   // Mode switching is its own gateway op, not a slash command: the web chat
-  // reaches plan/agent mode through the ModeChip, which sends switch_mode and
-  // reads the mode_changed reply. A short-lived socket carries the one op so a
-  // mode change never starts a run or disturbs the observer's event stream.
+  // reaches plan/agent mode through the "+" sheet's plan switch, which sends
+  // switch_mode and reads the mode_changed reply. A short-lived socket carries
+  // the one op so a mode change never starts a run or disturbs the observer's
+  // event stream.
   async function switchMode(next: SessionMode, options?: { sessionId?: string }): Promise<void> {
     const sid = String(options?.sessionId ?? sessionId.value ?? '').trim()
     if (!sid || typeof WebSocket === 'undefined') return

@@ -202,8 +202,6 @@ async function mountView(extraStubs: Record<string, unknown> = {}, router = make
         SubagentTab: true,
         ChatWorkbench: true,
         ContextDebugPanel: true,
-        // The real picker hands a new chat's pick over through takeDraft.
-        ApprovalPresetPicker: { template: '<div />', methods: { takeDraft: () => null } },
         SessionHeartbeat: true,
         LspRecommendationCard: true,
         AutoContinueBanner: true,
@@ -1728,8 +1726,8 @@ describe('ChatView mode switch', () => {
   })
 
   async function choosePlan(wrapper: Awaited<ReturnType<typeof mountView>>) {
-    await wrapper.find('[data-testid="mode-chip"]').trigger('click')
-    await wrapper.find('[data-testid="mode-option-plan"]').trigger('click')
+    await wrapper.find('[data-testid="composer-plus"]').trigger('click')
+    await wrapper.find('[data-testid="plus-plan-switch"]').trigger('click')
     await flushPromises()
   }
 
@@ -2678,7 +2676,6 @@ describe('ChatView in a batch execution', () => {
           SubagentTab: true,
           ChatWorkbench: true,
           ContextDebugPanel: true,
-          ApprovalPresetPicker: { template: '<div />', methods: { takeDraft: () => null } },
           SessionHeartbeat: true,
           LspRecommendationCard: true,
           AutoContinueBanner: true,

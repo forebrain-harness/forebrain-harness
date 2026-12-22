@@ -9574,13 +9574,21 @@ func newProcessesPanelForTest(session *fakeProcessPanelSession) *uiPanel {
 	}
 }
 
-// The list draws the engine's running rows, the refresh row and the scope
-// note at three widths; an empty snapshot says so and still offers refresh.
+// The list draws the engine's running rows and the refresh row at three
+// widths; an empty snapshot says so in the pinned head and offers only the
+// refresh row with an honest key hint.
 func TestProcessesPanelListLayout(t *testing.T) {
 	session := newFakeProcessPanelSession()
 	panel := newProcessesPanelForTest(session)
 	panel.cursor = 1
 	for _, width := range []int{120, 80, 50} {
+		built := buildUIPanel(panel, "⠋", width+viewportRightPadding)
+		if len(built.head) != 1 || built.head[0].text != "Background processes" {
+			t.Fatalf("width %d: head = %+v, want the title alone", width, built.head)
+		}
+		if len(built.body) != 3 {
+			t.Fatalf("width %d: body rows = %d, want two processes and the refresh row", width, len(built.body))
+		}
 		lines, focus := panelTestLines(panel, width, "⠋")
 		assertRowsFit(t, lines, width)
 		joined := stripANSI(strings.Join(lines, "\n"))
@@ -9590,11 +9598,13 @@ func TestProcessesPanelListLayout(t *testing.T) {
 			"#1 npm run dev pid 4242 · sess-a",
 			"#2 go run ./cmd/api pid 4243 · sess-b",
 			"Refresh the list",
-			processPanelScopeNote,
 		} {
 			if !strings.Contains(folded, want) {
 				t.Fatalf("width %d: processes list missing %q:\n%s", width, want, joined)
 			}
+		}
+		if strings.Contains(folded, "Only processes of this harness process") {
+			t.Fatalf("width %d: the scope note must be gone:\n%s", width, joined)
 		}
 		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "> #2 go run ./cmd/api") {
 			t.Fatalf("width %d: focus row %d is not the selected process:\n%s", width, focus, joined)
@@ -9602,8 +9612,19 @@ func TestProcessesPanelListLayout(t *testing.T) {
 	}
 
 	empty := &uiPanel{kind: "processes", page: "list", processSession: session, notice: map[string]string{}}
+	built := buildUIPanel(empty, "⠋", 80+viewportRightPadding)
+	if len(built.head) != 2 || built.head[0].text != "Background processes" ||
+		built.head[1].text != "No background processes running" {
+		t.Fatalf("empty head = %+v, want the title and the empty-state line", built.head)
+	}
+	if len(built.body) != 1 || built.body[0].text != "Refresh the list" {
+		t.Fatalf("empty body = %+v, want the refresh row only — nothing else may read as an option", built.body)
+	}
+	if built.hint != "enter to refresh esc to close" {
+		t.Fatalf("empty hint = %q, want only the key that does something", built.hint)
+	}
 	lines, _ := panelTestLines(empty, 80, "⠋")
-	joined := stripANSI(strings.Join(lines, "\n"))
+	joined := strings.Join(strings.Fields(stripANSI(strings.Join(lines, "\n"))), " ")
 	for _, want := range []string{"Background processes", "No background processes running", "Refresh the list"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("empty processes panel missing %q:\n%s", want, joined)

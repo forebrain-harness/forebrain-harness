@@ -1543,3 +1543,158 @@ func TestProcessKillFollowsTheShellPolicy(t *testing.T) {
 		t.Fatalf("an ask rule on kill must ask: ran=%t err=%v", ran, err)
 	}
 }
+
+// web_fetch owns its approval question (plan 552). The middleware judges
+// rules — a deny still refuses, an allow still skips every question — and
+// leaves the rest to the tool, which is the only place that knows the
+// preapproved documentation hosts and the two facts the approval card has to
+// disclose (a private address being opened, a fetch routed through a
+// third-party provider). Asking here with the raw arguments asked about every
+// documentation site and showed neither fact.
+func TestWebFetchPreapprovedHostIsNotAQuestionThroughMiddleware(t *testing.T) {
+	type fixture struct {
+		tool     *llm.Tool
+		wrapped  llm.ToolHandler
+		reached  *bool
+		approved *bool
+	}
+	build := func(t *testing.T, store *safety.Store) fixture {
+		t.Helper()
+		db, err := state.OpenStateForTest(context.Background(), filepath.Join(t.TempDir(), "state.sqlite"))
+		if err != nil {
+			t.Fatalf("OpenStateForTest: %v", err)
+		}
+		t.Cleanup(func() { db.Close() })
+		ensureRunSessions(t, db, "conv-webfetch")
+
+		st := tool.NewState(t.TempDir())
+		collector := &toolCollector{}
+		if err := tool.RegisterDefaultTools(collector, st, nil); err != nil {
+			t.Fatalf("RegisterDefaultTools: %v", err)
+		}
+		webFetch := collector.byName("web_fetch")
+		if webFetch == nil {
+			t.Fatal("web_fetch was not registered")
+		}
+		hookCalls := 0
+		st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+			hookCalls++
+			return "", false, nil
+		})
+		r := &Runner{
+			Deps:        &Deps{Actions: &state.ActionService{DB: db}},
+			permRuntime: safety.NewRuntimeWithStore(store),
+			tools:       st,
+		}
+		reached, approved := false, false
+		wrapped := r.newToolPermissionMiddleware()(webFetch, func(callCtx context.Context, _ string) (any, error) {
+			reached = true
+			approved = tool.PolicyApprovedFromContext(callCtx)
+			return "ok", nil
+		})
+		return fixture{tool: webFetch, wrapped: wrapped, reached: &reached, approved: &approved}
+	}
+	call := func(t *testing.T, fx fixture, rawURL string) error {
+		t.Helper()
+		if fx.tool.Name() != "web_fetch" {
+			t.Fatalf("tool=%q want web_fetch", fx.tool.Name())
+		}
+		args, err := json.Marshal(map[string]any{"url": rawURL})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		ctx := tool.WithConversationSessionID(context.Background(), "conv-webfetch")
+		_, err = fx.wrapped(ctx, string(args))
+		return err
+	}
+	asked := func(err error) bool {
+		var required *tool.RequiresActionError
+		return errors.As(err, &required)
+	}
+
+	t.Run("preapproved host", func(t *testing.T) {
+		fx := build(t, safety.NewStore())
+		err := call(t, fx, "https://pkg.go.dev/testing")
+		t.Logf("url=https://pkg.go.dev/testing asked=%t reached=%t err=%v", asked(err), *fx.reached, err)
+		if err != nil {
+			t.Fatalf("a preapproved documentation host must not be a question: %v", err)
+		}
+		if !*fx.reached {
+			t.Fatal("the tool must be reached so its own gate decides")
+		}
+	})
+
+	t.Run("other host", func(t *testing.T) {
+		fx := build(t, safety.NewStore())
+		err := call(t, fx, "https://example.com/")
+		t.Logf("url=https://example.com/ asked=%t reached=%t err=%v", asked(err), *fx.reached, err)
+		if err != nil {
+			t.Fatalf("the middleware must not raise the question the tool owns: %v", err)
+		}
+		if !*fx.reached {
+			t.Fatal("the tool must be reached so its own gate decides")
+		}
+	})
+
+	t.Run("deny rule still refuses before the tool", func(t *testing.T) {
+		store := safety.NewStore()
+		store.AddRule(safety.SourceSession, safety.BehaviorDeny, safety.PermissionRuleValue{
+			ToolName: "WebFetch", RuleContent: "domain:example.com", SessionID: "conv-webfetch",
+		})
+		fx := build(t, store)
+		err := call(t, fx, "https://example.com/")
+		if *fx.reached {
+			t.Fatal("a deny rule must refuse before the tool runs")
+		}
+		if err == nil || !strings.Contains(err.Error(), "permission denied (matched_deny_rule) by rule WebFetch(domain:example.com)") {
+			t.Fatalf("err=%v, want the deny rule to name itself", err)
+		}
+	})
+
+	t.Run("allow rule skips the question", func(t *testing.T) {
+		store := safety.NewStore()
+		store.AddRule(safety.SourceSession, safety.BehaviorAllow, safety.PermissionRuleValue{
+			ToolName: "WebFetch", RuleContent: "domain:example.com", SessionID: "conv-webfetch",
+		})
+		fx := build(t, store)
+		err := call(t, fx, "https://example.com/")
+		if err != nil {
+			t.Fatalf("an allow rule must not turn into a question: %v", err)
+		}
+		if !*fx.reached || !*fx.approved {
+			t.Fatalf("reached=%t policyApproved=%t, want the allowed call to run pre-approved", *fx.reached, *fx.approved)
+		}
+	})
+}
+
+func TestPermissionInputForBrowserKinds(t *testing.T) {
+	cases := []struct {
+		kind    string
+		payload map[string]any
+		want    string
+	}{
+		{"browser_act", map[string]any{"action": "navigate", "url": "https://github.com/x"}, "https://github.com/x"},
+		{"browser_act", map[string]any{"action": "click", "url": ""}, ""},
+		{"browser_evaluate", map[string]any{"expression": ""}, ""},
+		{"browser_evaluate", map[string]any{"expression": "document.title", "url": "https://example.com/"}, "document.title"},
+		{"browser", map[string]any{"action": "snapshot"}, `{"action":"snapshot"}`},
+	}
+	for _, tc := range cases {
+		if got := permissionInput(tc.kind, tc.payload); got != tc.want {
+			t.Errorf("permissionInput(%s, %v) = %q, want %q", tc.kind, tc.payload, got, tc.want)
+		}
+	}
+}
+
+func TestBrowserKindsOwnApprovalProtocol(t *testing.T) {
+	for _, name := range []string{"browser_act", "browser_evaluate", "Browser_Act", " browser_evaluate "} {
+		if !toolOwnsApprovalProtocol(name) {
+			t.Errorf("toolOwnsApprovalProtocol(%q) = false, want true: the browser tools ask their own question", name)
+		}
+	}
+	// The read-only browser tool is approval-free in the engine, not a tool
+	// that owns a question.
+	if toolOwnsApprovalProtocol("browser") {
+		t.Error("toolOwnsApprovalProtocol(browser) = true, want false")
+	}
+}

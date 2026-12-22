@@ -1901,6 +1901,10 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, c
 		Publish:        s.publishPeerRunEvent,
 		Wake:           s.wakeForPeer,
 	})
+	// The browser bridge (plan 547): this process's socket and record, which
+	// the native-messaging host Chrome starts dials. Close stops it alongside
+	// the peer registration; the environment's own Close is the second stop.
+	s.stopBrowser = env.StartBrowser(ctx, "tui")
 	// SetViewingSession asks this environment for the record to be written now:
 	// the conversation on screen is part of what peers see (plan 466).
 	s.peerEnv = env

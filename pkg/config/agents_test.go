@@ -1237,3 +1237,132 @@ func TestValidatePromptSuggestionModel(t *testing.T) {
 		t.Fatalf("err = %v, want the loader to refuse an effort with no model", err)
 	}
 }
+
+// agents.defaults.browser is the operator's switchboard for the browser tools
+// (plan 547): a zero value must read as "on, ask, evaluate allowed", a bad
+// approval mode must fail the load naming the key, and every field must survive
+// a YAML → JSON round trip under the same name.
+func TestBrowserConfigDefaults(t *testing.T) {
+	var cfg BrowserConfig
+	if !cfg.EnabledOrDefault() {
+		t.Fatal("EnabledOrDefault = false on a zero config, want true")
+	}
+	if !cfg.AllowEvaluateOrDefault() {
+		t.Fatal("AllowEvaluateOrDefault = false on a zero config, want true")
+	}
+	if got := cfg.ApprovalOrDefault(); got != "ask" {
+		t.Fatalf("ApprovalOrDefault = %q, want ask", got)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("zero BrowserConfig rejected: %v", err)
+	}
+	never := "NEVER"
+	if got := (BrowserConfig{Approval: never}).ApprovalOrDefault(); got != "never" {
+		t.Fatalf("ApprovalOrDefault = %q, want never", got)
+	}
+	off := false
+	if (BrowserConfig{Enabled: &off}).EnabledOrDefault() || (BrowserConfig{AllowEvaluate: &off}).AllowEvaluateOrDefault() {
+		t.Fatal("explicit false read as true")
+	}
+	if err := (BrowserConfig{BlockedHosts: []string{"example.com", "*.example.com"}}).Validate(); err != nil {
+		t.Fatalf("valid blocked_hosts rejected: %v", err)
+	}
+	for _, bad := range []string{"", "https://example.com", "example.com/path", "example.com:443", "*", "ex*.com", "*.", ".example.com"} {
+		if err := (BrowserConfig{BlockedHosts: []string{bad}}).Validate(); err == nil {
+			t.Fatalf("blocked_hosts %q was accepted", bad)
+		}
+	}
+}
+
+func TestBrowserConfigRejectsBadApproval(t *testing.T) {
+	// The runtime sections are composed from fb_config and validated on the
+	// same finish path a YAML root takes, so the YAML spelling is checked
+	// through that path rather than through Load (which reads only the file's
+	// own startup sections).
+	var section struct {
+		Agents struct {
+			Defaults struct {
+				Browser BrowserConfig `yaml:"browser"`
+			} `yaml:"defaults"`
+		} `yaml:"agents"`
+	}
+	if err := yaml.Unmarshal([]byte("agents:\n  defaults:\n    browser:\n      approval: sometimes\n"), &section); err != nil {
+		t.Fatalf("yaml unmarshal: %v", err)
+	}
+	root := Root{Agents: AgentsSection{Defaults: AgentDefaults{Browser: section.Agents.Defaults.Browser}}}
+	if err := FinishLoad(&root); err == nil || !strings.Contains(err.Error(), "agents.defaults.browser.approval") {
+		t.Fatalf("FinishLoad error = %v, want a complaint naming agents.defaults.browser.approval", err)
+	}
+
+	good := `agents:
+  defaults:
+    browser:
+      approval: never
+      blocked_hosts:
+        - example.com
+        - "*.example.com"
+      profile: work
+`
+	section.Agents.Defaults.Browser = BrowserConfig{}
+	if err := yaml.Unmarshal([]byte(good), &section); err != nil {
+		t.Fatalf("yaml unmarshal good config: %v", err)
+	}
+	root = Root{Agents: AgentsSection{Defaults: AgentDefaults{Browser: section.Agents.Defaults.Browser}}}
+	if err := FinishLoad(&root); err != nil {
+		t.Fatalf("FinishLoad valid browser config: %v", err)
+	}
+	got := root.Agents.Defaults.Browser
+	if got.Approval != "never" || got.Profile != "work" {
+		t.Fatalf("browser config after load = %+v", got)
+	}
+	if len(got.BlockedHosts) != 2 || got.BlockedHosts[0] != "example.com" || got.BlockedHosts[1] != "*.example.com" {
+		t.Fatalf("blocked_hosts = %v", got.BlockedHosts)
+	}
+}
+
+func TestBrowserConfigRoundTrip(t *testing.T) {
+	enabled, evaluate := true, false
+	cfg := BrowserConfig{Enabled: &enabled, Approval: "never", Profile: "work", BlockedHosts: []string{"*.example.com"}, AllowEvaluate: &evaluate}
+	yamlBody, err := yaml.Marshal(BrowserConfig{})
+	if err != nil {
+		t.Fatalf("yaml marshal empty: %v", err)
+	}
+	if strings.Contains(string(yamlBody), "approval") {
+		t.Fatalf("an empty browser section must stay omitted from YAML: %s", yamlBody)
+	}
+	jsonBody, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json marshal: %v", err)
+	}
+	for _, key := range []string{`"enabled"`, `"approval"`, `"profile"`, `"blocked_hosts"`, `"allow_evaluate"`} {
+		if !strings.Contains(string(jsonBody), key) {
+			t.Fatalf("json %s is missing %s", jsonBody, key)
+		}
+	}
+	yamlData, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("yaml marshal: %v", err)
+	}
+	for _, key := range []string{"enabled:", "approval:", "profile:", "blocked_hosts:", "allow_evaluate:"} {
+		if !strings.Contains(string(yamlData), key) {
+			t.Fatalf("yaml %s is missing %s", yamlData, key)
+		}
+	}
+	var back BrowserConfig
+	if err := yaml.Unmarshal(yamlData, &back); err != nil {
+		t.Fatalf("yaml unmarshal: %v", err)
+	}
+	if back.Approval != cfg.Approval || back.Profile != cfg.Profile || len(back.BlockedHosts) != 1 || back.BlockedHosts[0] != "*.example.com" {
+		t.Fatalf("yaml round trip changed the config: %+v", back)
+	}
+	if back.EnabledOrDefault() != true || back.AllowEvaluateOrDefault() != false {
+		t.Fatalf("yaml round trip lost the switches: %+v", back)
+	}
+	var fromJSON BrowserConfig
+	if err := json.Unmarshal(jsonBody, &fromJSON); err != nil {
+		t.Fatalf("json unmarshal: %v", err)
+	}
+	if fromJSON.Approval != "never" || fromJSON.Profile != "work" || fromJSON.AllowEvaluateOrDefault() != false {
+		t.Fatalf("json round trip changed the config: %+v", fromJSON)
+	}
+}

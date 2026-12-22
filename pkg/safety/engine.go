@@ -334,7 +334,7 @@ func ruleMatchesForBehavior(rule PermissionRuleValue, toolName, input string, be
 		}
 		return ShellRuleMatches(content, input)
 	}
-	if isWebFetchTool(toolName) {
+	if isWebFetchTool(toolName) || isBrowserActTool(toolName) {
 		return WebFetchRuleMatches(content, input)
 	}
 	if hasUnescapedStar(content) {
@@ -472,13 +472,16 @@ var safeInternalTools = map[string]struct{}{
 // approvalFreeTools are asked about by no approval preset (owner 2026-12-05).
 // Each is a capability of the product itself rather than a reach beyond the
 // workspace: capture takes the picture the call asked for, the two peer tools
-// are how the agents of one conversation speak to each other, and
-// list_usable_models reads the model table. A rule the operator wrote still
+// are how the agents of one conversation speak to each other,
+// list_usable_models reads the model table, and browser only reads the page the
+// user already has open (plan 547: its page-changing sibling browser_act owns
+// its own question). A rule the operator wrote still
 // governs them — the deny and ask rules are matched first — but no preset
 // adds such a rule, so under every preset these calls simply run. A capture
 // whose command the sandbox refuses still asks like any other refused
 // command (pkg/run/capture.go): that question is the sandbox's, not a preset's.
 var approvalFreeTools = map[string]struct{}{
+	"browser":            {},
 	"capture":            {},
 	"list_usable_models": {},
 	"peer_list":          {},

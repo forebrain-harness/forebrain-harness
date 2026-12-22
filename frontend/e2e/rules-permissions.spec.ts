@@ -162,21 +162,27 @@ test('settings approval tab persists the preset', async ({ page }) => {
 test('session picker switches the approval preset', async ({ page }) => {
   await signIn(page)
   await page.goto('/', { waitUntil: 'networkidle' })
-  // Without a session the picker holds a draft for the conversation the next
-  // message opens: it is usable, showing the agent default (plan 203).
-  const picker = page.locator('[data-testid="approval-picker"]')
-  await expect(picker).toBeEnabled()
-  await expect(picker).toContainText('Workspace write')
+  // Without a session the "+" sheet's Full Access switch holds a draft for
+  // the conversation the next message opens: it is usable, showing the agent
+  // default (plan 203).
+  await page.click('[data-testid="composer-plus"]')
+  const draftFull = page.locator('[data-testid="plus-full-switch"]')
+  await expect(draftFull).toBeEnabled()
+  await expect(draftFull).toHaveAttribute('aria-checked', 'false')
   // Open a conversation (plan 029: every conversation belongs to a project).
   const readOnlySession = await seedProjectSession(page, 'rules-a')
   await page.goto(`/?session=${readOnlySession}`, { waitUntil: 'networkidle' })
-  await page.waitForSelector('[data-testid="approval-picker"]:not([disabled])', { timeout: 15_000 })
-  await page.click('[data-testid="approval-picker"]')
+  await page.click('[data-testid="composer-plus"]')
+  const full = page.locator('[data-testid="plus-full-switch"]')
+  await expect(full).toBeEnabled({ timeout: 15_000 })
   // Two presets and no read-only one (plan 215): the choice this conversation
   // alone keeps.
-  await page.click('[data-testid="approval-option-full_access"]')
-  // The choice is accepted (no error surface) and the picker shows it.
-  await expect(page.locator('[data-testid="approval-picker"]')).toContainText(/完全访问|Full Access/)
+  await full.click()
+  await expect(full).toHaveAttribute('aria-checked', 'true')
+  // The choice is accepted (no error surface) and the "+" names the state.
+  await expect(page.locator('[data-testid="approval-picker-error"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="composer-plus"]')).toHaveAttribute('aria-label', /完全访问|Full Access/)
+  await expect(page.locator('[data-testid="plus-full-access-dot"]')).toBeVisible()
   const readOnlyURL = page.url()
   // The preset is this conversation's alone: another one does not inherit it.
   const otherSession = await seedProjectSession(page, 'rules-b')
@@ -185,11 +191,14 @@ test('session picker switches the approval preset', async ({ page }) => {
     && !res.url().includes(encodeURIComponent(readOnlySession)))
   await page.goto(`/?session=${otherSession}`, { waitUntil: 'networkidle' })
   expect((await otherRead).ok()).toBe(true)
-  await page.waitForSelector('[data-testid="approval-picker"]:not([disabled])', { timeout: 15_000 })
-  await expect(page.locator('[data-testid="approval-picker"]')).not.toContainText(/完全访问|Full Access/)
+  await page.click('[data-testid="composer-plus"]')
+  const otherFull = page.locator('[data-testid="plus-full-switch"]')
+  await expect(otherFull).toBeEnabled({ timeout: 15_000 })
+  await expect(otherFull).toHaveAttribute('aria-checked', 'false')
   // Coming back to the first conversation finds its own choice still there.
   await page.goto(readOnlyURL, { waitUntil: 'networkidle' })
-  await expect(page.locator('[data-testid="approval-picker"]')).toContainText(/完全访问|Full Access/, { timeout: 10_000 })
+  await page.click('[data-testid="composer-plus"]')
+  await expect(page.locator('[data-testid="plus-full-switch"]')).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 })
 })
 
 test('project perm tab gates on trust', async ({ page }) => {

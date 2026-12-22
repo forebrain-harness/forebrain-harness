@@ -326,6 +326,18 @@ func isWebFetchTool(toolName string) bool {
 	}
 }
 
+// isBrowserActTool reports the page-changing browser tool. Its rules are
+// domain rules like WebFetch's — a remembered "don't ask again for github.com"
+// is stored as "domain:github.com" — so the one domain matcher serves both.
+func isBrowserActTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "browser_act", "browseract":
+		return true
+	default:
+		return false
+	}
+}
+
 // CanonicalToolName maps internal tool kinds and public tool aliases to a
 // single canonical form so rules written against either name match. The
 // canonical form preserves PascalCase user-facing names where they exist,
@@ -369,6 +381,12 @@ var canonicalToolAliases = map[string]string{
 	"webfetch":   "WebFetch",
 	"web_search": "WebSearch",
 	"websearch":  "WebSearch",
+
+	// Browser (plans 547/550)
+	"browser_act":      "BrowserAct",
+	"browseract":       "BrowserAct",
+	"browser_evaluate": "BrowserEvaluate",
+	"browserevaluate":  "BrowserEvaluate",
 
 	// Session/meta
 	"ask_user":        "AskUserQuestion",

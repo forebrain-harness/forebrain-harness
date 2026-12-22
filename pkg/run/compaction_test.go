@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1767,4 +1768,95 @@ func TestSummaryChainStillSeesTheFilteredToolTable(t *testing.T) {
 	if containsName(seen, "write_file") || !containsName(seen, "read_file") {
 		t.Fatalf("the summary request carried %v, want the typed subagent's filtered table", seen)
 	}
+}
+
+// handoffLLM answers every request with one sentence: what a summary request
+// needs, and nothing a placement assertion can mistake for a skill.
+type handoffLLM struct{}
+
+func (handoffLLM) Execute(context.Context, []llm.Message, []*llm.Tool) (*llm.Result, error) {
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("handoff summary of the work so far")})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// TestExplicitSkillActivationSurvivesMidTurnCompaction pins that a turn opened
+// with /<skill> keeps the skill's instructions through a mid-turn compaction.
+// The live list the turn's requests are built from carries the activation as
+// an ephemeral meta message (explicitSkillActivationMessage); the compactor
+// re-attaches a skill the model loaded through the skill tool
+// (assembly.preservedSkillInstructions) and must do the same for the one the
+// user selected, or the rest of the turn runs without the instructions and
+// nothing says so (owner 2026-12-21: /audit beside /btw, adjacent finding).
+func TestExplicitSkillActivationSurvivesMidTurnCompaction(t *testing.T) {
+	ctx := context.Background()
+	const sid = "cli-skill-compact"
+	skillPath := filepath.Join(t.TempDir(), "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: review\ndescription: review changes\n---\nReview carefully, then stop.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, sessions := newSideQuestionRunner(t, handoffLLM{}, sid)
+	if _, err := sessions.Append(ctx, sid, "user", "review it"); err != nil {
+		t.Fatal(err)
+	}
+	// The turn's request, built the way the agent builds it from the skills
+	// the preload loaded, then one tool round of progress.
+	preloaded, err := r.preloadExplicitSkills(WithExplicitSkillSelection(llm.WithAgentSessionID(ctx, sid), "review", skillPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, _, err := r.transcript.build(preloaded, []llm.ContentPart{llm.Text("review it")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live = append(live,
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("looking")}, llm.ToolCall{ID: "call-grep", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "grep", Arguments: `{}`}}),
+		llm.ToolResultMessage("call-grep", llm.Text("tool output")),
+	)
+	if n := skillBodyCopies(live); n != 1 {
+		t.Fatalf("the live list carries the skill body %d times, want the one activation", n)
+	}
+	// The production compaction service, forced as an over-threshold request.
+	svc := CompactionService(r, sessions)
+	summarize := svc.ConversationSummary(sid)
+	if summarize == nil {
+		t.Fatal("a loaded runner has no conversation summarizer")
+	}
+	replacement, ok, err := svc.TryCompactOnMessages(llm.WithAgentSessionID(ctx, sid), live, r.main.Tools(), sid, false, summarize, 1<<20)
+	if err != nil || !ok {
+		t.Fatalf("compaction did not run: ok=%v err=%v", ok, err)
+	}
+	if n := skillBodyCopies(replacement); n != 1 {
+		t.Fatalf("the compacted context carries the skill body %d times, want 1: the rest of the turn would run without the skill it was opened with\nroles: %v", n, transcriptRolesText(replacement))
+	}
+	for _, msg := range replacement {
+		if strings.Contains(msg.TextContent(), "Review carefully, then stop.") && (msg.Role != llm.RoleUser || !msg.IsMeta) {
+			t.Fatalf("the re-attached skill is not a meta user message: (%s) meta=%v", msg.Role, msg.IsMeta)
+		}
+	}
+}
+
+// skillBodyCopies counts the messages that carry the test skill's body.
+func skillBodyCopies(messages []llm.Message) int {
+	n := 0
+	for _, msg := range messages {
+		if strings.Contains(msg.TextContent(), "Review carefully, then stop.") {
+			n++
+		}
+	}
+	return n
+}
+
+func transcriptRolesText(messages []llm.Message) string {
+	out := make([]string, 0, len(messages))
+	for _, msg := range messages {
+		text := msg.TextContent()
+		if len(text) > 40 {
+			text = text[:40] + "…"
+		}
+		out = append(out, msg.Role+":"+"meta="+strconv.FormatBool(msg.IsMeta)+":"+text)
+	}
+	return strings.Join(out, " | ")
 }

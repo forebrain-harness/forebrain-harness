@@ -431,6 +431,10 @@ func deniedRequestPermissionsResult(ctx context.Context, next llm.ToolHandler, a
 	return next(tool.WithRequestPermissionsDenied(ctx, reason), arguments)
 }
 
+// toolOwnsApprovalProtocol reports the tools that raise their own approval
+// question. The middleware still judges the operator's rules for them first —
+// a deny refuses before the tool runs and an allow skips every question — and
+// only whether the call is a question at all is left to the tool.
 func toolOwnsApprovalProtocol(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "write_file", "edit_file":
@@ -439,6 +443,22 @@ func toolOwnsApprovalProtocol(name string) bool {
 		// an invalid path into an approval with no target or accept choices.
 		return true
 	case "user_interaction", "enter_plan_mode", "exit_plan_mode":
+		return true
+	case "web_fetch":
+		// The fetch tool owns its question (plan 552): it knows the public
+		// documentation hosts that are not a question at all, and it is the only
+		// place that can put the two facts the approval must disclose into the
+		// payload — a private address being allowed, and the fetch being routed
+		// through a third-party provider. Asking here with the raw arguments
+		// asked about every documentation site and showed neither fact.
+		return true
+	case "browser_act", "browser_evaluate":
+		// The browser tools ask their own question (plan 547): browser_act knows
+		// the URL the tab is really on only after asking the extension for it
+		// (tab_info), which is also what makes the remembered domain rule
+		// possible; browser_evaluate asks every time, and nothing above this
+		// line could know that. The operator's deny and allow rules are still
+		// judged here first.
 		return true
 	case "skill_publish":
 		// Publishing a draft asks its own question, and the question is the
@@ -722,6 +742,14 @@ func permissionInput(kind string, payload map[string]any) string {
 	case strings.EqualFold(k, "web_search"):
 		if q, ok := payload["query"].(string); ok {
 			return strings.TrimSpace(q)
+		}
+	case strings.EqualFold(k, "browser_act"):
+		if u, ok := payload["url"].(string); ok {
+			return strings.TrimSpace(u)
+		}
+	case strings.EqualFold(k, "browser_evaluate"):
+		if expr, ok := payload["expression"].(string); ok {
+			return strings.TrimSpace(expr)
 		}
 	}
 	b, _ := json.Marshal(payload)

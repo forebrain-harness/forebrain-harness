@@ -511,6 +511,7 @@ const G = (id, title, key, fields, o = {}) => ({id, title, key, fields, ...o});
 const is = (p, v) => d => d[p] === v;
 const WS = 'agents.defaults.web_search', WF = 'agents.defaults.web_fetch', TE = 'agents.defaults.token_estimate';
 const CI = 'agents.defaults.context_inject', GR = 'agents.defaults.guardrails';
+const BR = 'agents.defaults.browser';
 // pkg/assembly/service.go:28 DefaultPrompt, shown verbatim as the field's default.
 const BUILTIN_HANDOFF = `You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
@@ -564,6 +565,13 @@ const FORMS = {
       F(WF+'.provider','服务','enum',{opts:[['','内置'],['deepseek','DeepSeek']],def:''}),
       F(WF+'.deepseek.api_key','DeepSeek Key','secret',{when:is(WF+'.provider','deepseek')}),
       F(WF+'.allow_private_ip','允许内网地址','bool',{def:false,warn:true}),
+    ]),
+    G('br','浏览器','',[
+      F(BR+'.enabled','浏览器功能','bool',{def:true}),
+      F(BR+'.approval','改动页面前的审批','enum',{opts:[['ask','每次询问'],['never','从不询问']],def:'ask'}),
+      F(BR+'.profile','Chrome 配置名称','text'),
+      F(BR+'.blocked_hosts','禁止的站点','list',{add:'添加站点'}),
+      F(BR+'.allow_evaluate','允许在页面里运行 JavaScript','bool',{def:true}),
     ]),
   ],
   session: [

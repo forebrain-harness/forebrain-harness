@@ -199,6 +199,9 @@ func validateLoadedRoot(r *Root) error {
 	if v := r.Agents.Defaults.NetworkRetryMax; v != nil && *v < 0 {
 		return fmt.Errorf("agents.defaults.network_retry_max must be non-negative")
 	}
+	if err := r.Agents.Defaults.Browser.Validate(); err != nil {
+		return err
+	}
 	if v := r.Agents.Defaults.StreamIdleTimeoutSeconds; v != nil && *v < 0 {
 		return fmt.Errorf("agents.defaults.stream_idle_timeout_seconds must be non-negative")
 	}

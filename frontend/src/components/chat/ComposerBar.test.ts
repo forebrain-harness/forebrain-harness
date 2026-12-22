@@ -9,7 +9,6 @@ import { setLocale } from '@/locales'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { PendingActionsKey } from '@/composables/providePendingActions'
 import ComposerPlusMenu from './ComposerPlusMenu.vue'
-import ModeChip from './ModeChip.vue'
 import EffortChip from './EffortChip.vue'
 import ContextRing from './ContextRing.vue'
 import McpNotice from './McpNotice.vue'
@@ -21,10 +20,9 @@ config.global.directives = { tip }
 
 /**
  * The composer's new bottom bar, one test per rule the plan sets: the "+"
- * menu inserts the goal command and the session's skills, the mode chip is
- * disabled while a run is going, the context ring turns at 80%, the effort
- * chip offers only the levels the catalog reports, and the MCP notice keeps
- * the raw error behind "查看详情".
+ * menu inserts the goal command and the session's skills, the context ring
+ * turns at 80%, the effort chip offers only the levels the catalog reports,
+ * and the MCP notice keeps the raw error behind "查看详情".
  */
 
 beforeAll(() => {
@@ -66,19 +64,6 @@ describe('ComposerPlusMenu', () => {
     await menu.find('[data-testid="plus-skill-improve"]').trigger('click')
 
     expect(menu.emitted('insert')).toEqual([['/goal '], ['/improve ']])
-    wrapper.unmount()
-  })
-})
-
-describe('ModeChip', () => {
-  it('is disabled while a run is going and selects through the page', async () => {
-    const wrapper = mount(ModeChip, { props: { mode: 'agent', disabled: true } })
-    expect(wrapper.find('[data-testid="mode-chip"]').attributes('disabled')).toBeDefined()
-
-    await wrapper.setProps({ disabled: false })
-    await wrapper.find('[data-testid="mode-chip"]').trigger('click')
-    await wrapper.find('[data-testid="mode-option-plan"]').trigger('click')
-    expect(wrapper.emitted('select')).toEqual([['plan']])
     wrapper.unmount()
   })
 })

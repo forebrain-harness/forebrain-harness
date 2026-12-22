@@ -490,8 +490,12 @@ func approvalConfirmationText(req turn.ToolApprovalRequest, decision turn.ToolAp
 		return "You approved forebrain to run " + rule + " every time this session", true
 	default:
 		// A remembered host is not a command; "run domain:example.com" would
-		// describe the wrong thing entirely.
+		// describe the wrong thing entirely. What the rule grants depends on
+		// the tool that asked: a browser action is not a fetch (plan 555).
 		if host := strings.TrimSpace(strings.TrimPrefix(rule, "domain:")); host != rule && host != "" {
+			if isApprovalBrowserAct(req) {
+				return "You approved forebrain to always act on " + host, true
+			}
 			return "You approved forebrain to always fetch " + host, true
 		}
 		// The confirmation spells the command out; printApprovalConfirmation

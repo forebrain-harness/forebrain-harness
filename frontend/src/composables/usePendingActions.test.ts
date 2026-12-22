@@ -107,6 +107,27 @@ describe('usePendingActions approvalDecisionLabel', () => {
     expect(approvalDecisionLabel({ decision: 'cancel' }, action)).toBe('不要取')
   })
 
+  it('remembers a browser action by its site, like a fetch', () => {
+    const action = {
+      id: 'act-browser',
+      kind: 'browser_act',
+      status: 'pending',
+      payloadJson: JSON.stringify({ action: 'click', url: 'https://github.com/login', summary: 'click e12' }),
+      createdAt: 1,
+      updatedAt: 1,
+      permissionSuggestion: {
+        permissionToolName: 'BrowserAct',
+        permissionInput: 'https://github.com/login',
+        prefixRuleContent: 'domain:github.com',
+        availableDecisions: ['accept', 'accept_and_remember', 'cancel'],
+      },
+    } as ActionRow
+    expect(approvalDecisionLabel({ decision: 'accept_and_remember' }, action)).toBe('不再询问 github.com')
+    // Without a domain rule the generic "always" wording stands.
+    const noRule = { ...action, permissionSuggestion: { ...action.permissionSuggestion, prefixRuleContent: '' } } as ActionRow
+    expect(approvalDecisionLabel({ decision: 'accept_and_remember' }, noRule)).toBe('以后都不再问')
+  })
+
   it('says no engine word anywhere in the eight decision ids', () => {
     // The two engine-word buttons the retired generic card printed, spliced
     // so this file keeps the retirement grep over the tree at zero hits.

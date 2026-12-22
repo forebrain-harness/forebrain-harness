@@ -79,9 +79,11 @@ async function parkedOfficePlan(page: Page): Promise<string> {
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   // Plan mode is the person's own switch, and the office gate only exists
   // while it is on: exit_plan_mode in agent mode is a hallucination.
-  await page.click('[data-testid="mode-chip"]')
-  await page.click('[data-testid="mode-option-plan"]')
-  await expect(page.locator('[data-testid="mode-chip"]')).toContainText('计划')
+  await page.click('[data-testid="composer-plus"]')
+  await page.click('[data-testid="plus-plan-switch"]')
+  await expect(page.locator('[data-testid="plus-plan-switch"]')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('[data-testid="composer-plus"]')).toHaveAttribute('aria-label', /计划模式/)
+  await page.keyboard.press('Escape')
   // Entering plan mode starts a fresh episode and forgets earlier ownership,
   // so the plan is seeded once the switch has landed, the way the model's own
   // write inside plan mode leaves it.

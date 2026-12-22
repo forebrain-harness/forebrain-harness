@@ -869,6 +869,16 @@ func BuildApprovalDecisionOptions(actionKind, toolName string, toolInput any) []
 		return []ApprovalDecisionOption{
 			{Decision: DecisionAccept}, {Decision: DecisionAcceptAndRemember}, {Decision: DecisionCancel},
 		}
+	case strings.EqualFold(CanonicalToolName(suggestion.PermissionToolName), "BrowserAct") &&
+		strings.TrimSpace(suggestion.PrefixRuleContent) != "":
+		// browser_act's memory is the site, not the session: "don't ask again
+		// for <host>" writes a domain rule into local settings, the same shape
+		// WebFetch offers (plan 547). Without this option no surface — terminal,
+		// web or VS Code — draws the remember button, because every surface
+		// renders AvailableDecisions.
+		return []ApprovalDecisionOption{
+			{Decision: DecisionAccept}, {Decision: DecisionAcceptAndRemember}, {Decision: DecisionCancel},
+		}
 	case ApprovalFileTool(suggestion.PermissionToolName):
 		return []ApprovalDecisionOption{{Decision: DecisionAccept}, {Decision: DecisionAcceptForSession}, {Decision: DecisionCancel}}
 	case ApprovalMemoryTool(suggestion.PermissionToolName):

@@ -930,21 +930,6 @@ html.dark[data-brand="graphite"] {
   outline-offset: 1px;
 }
 
-/* The composer's bare icon button (prototype .icon-btn, :522): no border and no
-   surface of its own — it reads as a mark in the bar until it opens, and then
-   it takes the soft surface the prototype gives an open one. */
-.forebrain-chip-btn.composer-icon-btn.forebrain-chip-btn--pressed,
-.forebrain-chip-btn.composer-icon-btn[aria-pressed="true"] {
-  background: var(--forebrain-bg-alt);
-  color: var(--forebrain-text);
-}
-
-.forebrain-chip-btn--plan {
-  border-color: var(--forebrain-brand-border);
-  color: var(--forebrain-brand-1);
-  background: var(--forebrain-brand-soft);
-}
-
 .forebrain-chip-btn .forebrain-chip-count {
   min-width: 16px;
   height: 16px;

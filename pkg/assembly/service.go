@@ -948,10 +948,16 @@ const preservedSkillLead = llm.PreservedSkillLead
 // meta so no later pass mistakes them for something the user typed.
 //
 // A source is recognized by what produced it, never by what it looks like:
-// only the skill tool's own result carries an activation, and only this
-// file's own earlier message carries earlier activations. Any other tool can
-// return text that opens with <skill> — a file the model read, an MCP
-// response — and that is content, not an instruction the conversation adopted.
+// only the skill tool's own result carries an activation, only this file's own
+// earlier message carries earlier activations, and only the runner's own meta
+// message (llm.ExplicitSkillActivationLead) carries a skill the person
+// selected by name — a turn opened with /<skill> … or a steer carrying one,
+// whose instructions the live list holds as a message (the steer's copy is
+// also a stored row; a turn-opening one is rebuilt per request). Any
+// other tool can return text that opens with <skill> — a file the model read,
+// an MCP response — and that is content, not an instruction the conversation
+// adopted; nor does a message the person typed count, meta or not being the
+// difference the lead alone cannot make.
 func preservedSkillInstructions(messages []llm.Message, budget int, e llm.Estimator) []llm.Message {
 	calls := make(map[string]string)
 	for _, msg := range messages {
@@ -1000,6 +1006,18 @@ func preservedSkillInstructions(messages []llm.Message, budget int, e llm.Estima
 				if !keep(preservedSkillOpen + parts[j]) {
 					return preservedSkillMessage(kept)
 				}
+			}
+		case msg.Role == llm.RoleUser && msg.IsMeta && strings.HasPrefix(text, llm.ExplicitSkillActivationLead):
+			// The runner's message for a skill the person selected by name: a
+			// lead paragraph, a blank line, then the one rendered block — the
+			// same block the skill tool returns (a pinned test keeps the two
+			// byte-identical), so the same name dedupe applies across sources.
+			_, block, found := strings.Cut(text, "\n\n")
+			if !found {
+				continue
+			}
+			if !keep(strings.TrimSpace(block)) {
+				return preservedSkillMessage(kept)
 			}
 		}
 	}

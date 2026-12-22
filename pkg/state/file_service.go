@@ -822,6 +822,11 @@ type FileRefInfo struct {
 type TranscriptEntry struct {
 	Message  llm.Message
 	FileRefs []FileRefInfo
+	// RowID is the stored row the entry was read from, so a reader that places
+	// something beside the history can address a row by identity rather than
+	// by position. A row a compaction checkpoint rebuilt carries the negative
+	// id that projection gives it (listProjectedMessageRows).
+	RowID int64
 }
 
 // ExtractFileRefInfos parses raw parts JSON and returns only the
@@ -904,6 +909,7 @@ func (s *SessionStore) ListTranscriptMessagesWithRefs(ctx context.Context, sessi
 		out = append(out, TranscriptEntry{
 			Message:  msg,
 			FileRefs: ExtractFileRefInfos(row.PartsJSON),
+			RowID:    row.ID,
 		})
 	}
 	return out, nil

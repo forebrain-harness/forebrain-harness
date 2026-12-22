@@ -146,6 +146,8 @@ type CardFactsResult struct {
 	Skill *CardFactsSkill `json:"skill,omitempty"`
 	// Capture is a screenshot call's target.
 	Capture *CardFactsCapture `json:"capture,omitempty"`
+	// Browser is a browser, browser_act or browser_evaluate call's facts.
+	Browser *CardFactsBrowser `json:"browser,omitempty"`
 	// Budget is a context_budget call's reading.
 	Budget *CardFactsBudget `json:"budget,omitempty"`
 	// Peers is a peer_list, peer_send or list_usable_models call's readable
@@ -412,6 +414,17 @@ type CardFactsCapture struct {
 	URL  string `json:"url,omitempty"`
 }
 
+// CardFactsBrowser is a browser, browser_act or browser_evaluate call's facts:
+// what the agent did in the user's own browser, on which tab and site.
+type CardFactsBrowser struct {
+	Tool       string `json:"tool,omitempty"`
+	Action     string `json:"action,omitempty"`
+	TabID      int    `json:"tab_id,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Site       string `json:"site,omitempty"`
+	Expression string `json:"expression,omitempty"`
+}
+
 // CardFactsBudget is a context_budget call's reading: the gauge's two numbers.
 type CardFactsBudget struct {
 	PercentLeft         int `json:"percent_left,omitempty"`
@@ -592,6 +605,8 @@ func buildCardFactsResult(evt StepEvent, meta ToolMeta) *CardFactsResult {
 		res.Skill = buildSkillFacts(evt, meta)
 	case name == "capture":
 		res.Capture = buildCaptureFacts(evt)
+	case name == "browser" || name == "browser_act" || name == "browser_evaluate":
+		res.Browser = buildBrowserFacts(evt, name)
 	case name == "context_budget":
 		res.Budget = buildBudgetFacts(evt)
 	case name == "peer_list" || name == "peer_send" || name == "list_usable_models":
@@ -627,7 +642,7 @@ func genericCardNeeded(name string, res *CardFactsResult, evt StepEvent) bool {
 		"subagent_wait", "subagent_continue", "subagent_close", "subagent_list",
 		"present_files", "request_permissions", "retrieve_output", "lsp",
 		"memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note",
-		"skill_publish":
+		"skill_publish", "browser", "browser_act", "browser_evaluate":
 		return false
 	case "intermediate_tool":
 		action := strings.ToLower(strings.TrimSpace(firstString(evt.Input, "action")))
@@ -1276,6 +1291,69 @@ func buildCaptureFacts(evt StepEvent) *CardFactsCapture {
 		return nil
 	}
 	return c
+}
+
+// browserExpressionChars is how much of a browser_evaluate expression the card
+// quotes: enough to recognise it, short of a wall of JavaScript.
+const browserExpressionChars = 80
+
+// buildBrowserFacts reads what the call named: the action, the tab, the
+// element or point it addressed, the site it was about (from the URL the
+// navigate named or, for the rest, from the URL line the extension reported
+// back) and the first characters of an evaluation.
+func buildBrowserFacts(evt StepEvent, name string) *CardFactsBrowser {
+	b := &CardFactsBrowser{Tool: name}
+	b.Action = strings.ToLower(strings.TrimSpace(firstString(evt.Input, "action")))
+	if tabID, ok := firstInt(evt.Input, "tab_id"); ok {
+		b.TabID = tabID
+	}
+	switch name {
+	case "browser_evaluate":
+		b.Expression = browserExpressionQuote(firstString(evt.Input, "expression"))
+		b.Site = browserFactsSite(evt)
+		return b
+	case "browser":
+		b.Site = browserFactsSite(evt)
+		return b
+	}
+	if ref := firstString(evt.Input, "ref"); ref != "" {
+		b.Target = ref
+	} else if x, xok := firstInt(evt.Input, "x"); xok {
+		if y, yok := firstInt(evt.Input, "y"); yok {
+			b.Target = fmt.Sprintf("(%d, %d)", x, y)
+		}
+	}
+	b.Site = browserFactsSite(evt)
+	return b
+}
+
+// browserFactsSite is the site a call was about: the URL it named (or the
+// domain it cleared), else the URL line the extension's answer starts with.
+func browserFactsSite(evt StepEvent) string {
+	if url := strings.TrimSpace(firstString(evt.Input, "url")); url != "" {
+		return url
+	}
+	if domain := strings.TrimSpace(firstString(evt.Input, "domain")); domain != "" {
+		return "https://" + domain
+	}
+	for _, line := range strings.Split(rawAnswerText(evt.Output), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "URL: ") {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, "URL: "))
+		}
+	}
+	return ""
+}
+
+// browserExpressionQuote is the first browserExpressionChars characters of an
+// expression.
+func browserExpressionQuote(expression string) string {
+	trimmed := strings.TrimSpace(expression)
+	runes := []rune(trimmed)
+	if len(runes) <= browserExpressionChars {
+		return trimmed
+	}
+	return string(runes[:browserExpressionChars-1]) + "…"
 }
 
 func buildBudgetFacts(evt StepEvent) *CardFactsBudget {

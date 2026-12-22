@@ -179,6 +179,11 @@ var fanOutBudgets = map[string]fanOutBudget{
 	// peer is the protocol library: the standard library plus x/sys, uuid and
 	// x/text (NFKC), and not one pkg/... import — see packageLayer.
 	"peer": {current: 0, target: 0},
+	// browser is the browser bridge's local half (plan 547): the protocol, the
+	// endpoint and records, the native-messaging host relay and the installer.
+	// Like peer it imports no pkg/... package — pkg/process starts it and
+	// pkg/run calls it.
+	"browser": {current: 0, target: 0},
 
 	// The tool layer gained pkg/pdf as a deliberate direct dependency: read_file
 	// hands the model the pixels of a PDF's pages, so the renderer is an
@@ -217,7 +222,7 @@ var fanOutBudgets = map[string]fanOutBudget{
 
 	"session": {current: 6, target: 6},
 	"turn":    {current: 12, target: 12},
-	"run":     {current: 14, target: 12}, // over by two
+	"run":     {current: 15, target: 12}, // over by three: plan 547 imports pkg/browser (owner 2026-12-20)
 	// The card layer (plan 521C) reaches exactly its one Layer-2 input: the
 	// facts and the display vocabulary pkg/tool owns (its payload types ride
 	// inside tool's own event types). Its consumers hold it behind
@@ -238,7 +243,10 @@ var fanOutBudgets = map[string]fanOutBudget{
 	// its pages — because pkg/run may not import pkg/pdf and every other
 	// host sits at its measured maximum. The owner raised this one ceiling
 	// from 20 to 21 on 2026-12-06; it may not grow again without the owner.
-	"process": {current: 21, target: -1}, // §3.7 sets no limit for the composition root
+	// 21 → 22 with plan 547: the composition root is the only place that can
+	// start the per-process browser bridge (pkg/browser), for the same reason
+	// it owns the peer protocol. The owner raised this ceiling on 2026-12-20.
+	"process": {current: 22, target: -1}, // §3.7 sets no limit for the composition root
 
 	// The P4–P7 gap. Both may import only process, turn, event, config, llm
 	// and channel; both currently reach twenty. TUI is at twenty: /migrate is
@@ -396,6 +404,12 @@ var packageLayer = map[string]int{
 	// reads and imports no pkg/... package at all: pkg/process is the only
 	// importer, and it reaches the protocol through this library.
 	"peer": 1,
+	// pkg/browser is the browser bridge's local IPC layer (plan 547): the
+	// protocol the Chrome extension speaks, the per-process endpoint and
+	// registration records, the native-messaging host relay and the installer.
+	// It imports no pkg/... package; pkg/process starts it and pkg/run imports
+	// it directly.
+	"browser": 1,
 	// pkg/pdf renders PDF pages to images for the tool layer to hand the model.
 	// It imports pkg/llm for the shared asset-location contract (llm.AssetsDir)
 	// that resolves the packaged fonts' fallback directory, and the tool layer
@@ -999,8 +1013,16 @@ func TestEveryPackageHasDocGo(t *testing.T) {
 // and the image-refusal recorder, which is why it hangs off the Runner rather
 // than off any one chain — a per-chain ledger would restart the call numbers
 // every time a summary or a refusal ran between two chat calls.
+//
+// 29 fields (was 28): turnActivations is each conversation's in-flight turn's
+// explicit skill activations, kept for the side questions (/btw) asked beside
+// the turn (plan 556). It hangs off the Runner because the two parties are
+// different callers of one Runner — the turn records when its skills load,
+// the side request reads while the turn is still running — and no chain of
+// the turn owns both; a stored row cannot hold it (the message is ephemeral
+// by design, see TestExplicitSkillActivationMessageIsEphemeral).
 const (
-	runnerFields = 28
+	runnerFields = 29
 	// BatchBoundaryFor joins the surface with plans/216: the batch execution's
 	// filesystem boundary is resolved where the runtime already resolves the
 	// skill roots it names, and the turn environment (pkg/process) asks for it

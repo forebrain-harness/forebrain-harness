@@ -92,6 +92,8 @@ pkg/migrate/testdata/**/.DS_Store
 # editors/vscode build output (the VSIX is built from source by scripts/build-vscode-forebrain-ext.sh)
 editors/vscode/dist-test/
 editors/vscode/out/
+# editors/chrome build output (dist/ is covered by the `dist` rule above)
+editors/chrome/dist-test/
 # A VS Code the integration suite downloaded (npm run test:integration): the
 # local editor is used when it is where the launcher looks, so this appears
 # only on machines without one.

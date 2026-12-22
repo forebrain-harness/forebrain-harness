@@ -13,6 +13,9 @@
 #   vendor/{triple}/bin/console-fonts/ (Windows only: the font the TUI's icons
 #                                     need in a classic console window; see
 #                                     scripts/fetch-console-fonts.sh)
+#   vendor/{triple}/bin/browser-extension/ (the Chrome extension, copied into
+#                                     the forebrain home by `forebrain browser
+#                                     install`; built by `make chrome`)
 #   package.json (with os/cpu fields)
 #
 # The web UI is rebuilt here by default (`make ui`) so every platform binary
@@ -58,6 +61,8 @@
 #   FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
 #   FOREBRAIN_BUILD_TARGETS      — space-separated targets (e.g. "darwin/arm64 linux/amd64 windows/amd64"); default = host
 #   FOREBRAIN_SKIP_UI_BUILD      — set to 1 to skip the web UI rebuild and embed pkg/gateway/dist as-is
+#   FOREBRAIN_SKIP_CHROME_BUILD  — set to 1 to reuse editors/chrome/dist as-is instead of
+#                                  rebuilding the Chrome extension (`make chrome`)
 #   FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install);
 #                                  required on a machine with no VS Code CLI to install into
 #   FOREBRAIN_CC_WINDOWS_AMD64   — C compiler for windows/amd64 cross-build (default: x86_64-w64-mingw32-gcc)
@@ -93,6 +98,21 @@ else
     exit 1
   }
   echo "==> web UI rebuilt into pkg/gateway/dist (gitignored; nothing to commit)"
+fi
+
+# The Chrome extension rides in every platform package: `forebrain browser
+# install` copies it into the forebrain home from beside the binary.
+# editors/chrome/dist is gitignored, so build it here the same way the web UI
+# above is built, unless the caller says the tree already carries one.
+if [ "${FOREBRAIN_SKIP_CHROME_BUILD:-}" = "1" ]; then
+  [ -f "$ROOT_DIR/editors/chrome/dist/manifest.json" ] || { echo "editors/chrome/dist has no manifest.json; run make chrome first" >&2; exit 1; }
+else
+  echo "==> building the Chrome extension (make chrome)"
+  make -C "$ROOT_DIR" chrome || {
+    echo "Chrome extension build failed; fix editors/chrome, or set FOREBRAIN_SKIP_CHROME_BUILD=1 to reuse the existing editors/chrome/dist" >&2
+    exit 1
+  }
+  echo "==> Chrome extension rebuilt into editors/chrome/dist (gitignored; nothing to commit)"
 fi
 
 DIST_DIR="$NPM_DIR/dist"
@@ -224,6 +244,16 @@ build_target() {
   # target is named so the console font rides with the windows package alone.
   "$ROOT_DIR/scripts/install-dictionary.sh" "$pkg_dir/vendor/$triple/bin"
   "$ROOT_DIR/scripts/install-assets.sh" "$pkg_dir/vendor/$triple/bin" "$goos"
+  # The Chrome extension rides in the same package: `forebrain browser install`
+  # copies it into the forebrain home from beside the binary when --from is not
+  # given. It is platform independent and built once by `make chrome`.
+  local ext_dir="$ROOT_DIR/editors/chrome/dist"
+  if [ ! -f "$ext_dir/manifest.json" ]; then
+    echo "build-platform-packages: editors/chrome/dist has no manifest.json — run \`make chrome\` first" >&2
+    exit 1
+  fi
+  mkdir -p "$pkg_dir/vendor/$triple/bin/browser-extension"
+  cp -R "$ext_dir/." "$pkg_dir/vendor/$triple/bin/browser-extension/"
   # A package that cannot search memory is a package to reject here, not a
   # failure for the user to discover later. The dictionaries ship beside the
   # binary (above); the runtime seeds them into the forebrain home on first

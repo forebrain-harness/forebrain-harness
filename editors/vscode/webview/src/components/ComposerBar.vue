@@ -70,9 +70,16 @@
           </PromptInputBody>
           <PromptInputFooter class="wv-composer-footer px-2! pb-2! flex-wrap">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <ComposerPlusMenu :disabled="composerLocked" :side-questions="sideQuestions" @insert="(text: string) => emit('insert-plus', text)" />
-              <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="(next: string) => emit('select-mode', next)" />
-              <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
+              <ComposerPlusMenu
+                ref="composerPlusRef"
+                :disabled="composerLocked"
+                :side-questions="sideQuestions"
+                :mode="mode"
+                :mode-disabled="isStreaming || composerLocked"
+                :session-id="sessionId"
+                @insert="(text: string) => emit('insert-plus', text)"
+                @select-mode="(next: string) => emit('select-mode', next)"
+              />
               <!-- The session's todos, toggled in place: the panel's own
                    checklist, not a native tree. An unacknowledged update
                    hangs an unread badge on the chip. -->
@@ -152,7 +159,6 @@ import {
   type PendingInputPreview,
   type RuntimeStatus,
 } from '@/composables/useChatStream'
-import ApprovalPresetPicker from '@/components/chat/ApprovalPresetPicker.vue'
 import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
 import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
 import PeerHeldBanner from '@/components/chat/PeerHeldBanner.vue'
@@ -161,7 +167,6 @@ import type { PeerHeldRow } from '@/lib/api'
 import type { AutoContinueState } from '@/lib/autoContinue'
 import ContextRing from '@/components/chat/ContextRing.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
-import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
 import RunStatusLine from '@/components/chat/RunStatusLine.vue'
@@ -251,7 +256,7 @@ const emit = defineEmits<{
 
 const promptRef = ref<InstanceType<typeof ForebrainPromptTextarea> | null>(null)
 const pillRef = ref<InstanceType<typeof ProjectPill> | null>(null)
-const approvalPickerRef = ref<InstanceType<typeof ApprovalPresetPicker> | null>(null)
+const composerPlusRef = ref<InstanceType<typeof ComposerPlusMenu> | null>(null)
 
 const maxFiles = 10
 const composerNoticeDetail = computed(() => {
@@ -302,7 +307,7 @@ defineExpose({
   insertWorkspacePath: (path: string) => promptRef.value?.insertWorkspacePath(path),
   /** What a new chat's approval preset was set to, so its first send can
    *  write it onto the conversation it opens. Taking it clears the draft. */
-  takeDraftPreset: () => approvalPickerRef.value?.takeDraft() ?? null,
+  takeDraftPreset: () => composerPlusRef.value?.takeDraft() ?? null,
 })
 </script>
 
@@ -336,18 +341,19 @@ defineExpose({
 }
 /* The composer's chips draw at the web app's 30px/12px, which a wide view can
    carry and this bar cannot: they outgrow the text they sit under. One step
-   down for every chip keeps the row one weight (owner 2026-11-29). */
-.wv-composer :deep(.forebrain-chip-btn) {
+   down for every chip keeps the row one weight (owner 2026-11-29). The "+"
+   is not a chip: it keeps the prototype's 28px square and 16px mark. */
+.wv-composer :deep(.forebrain-chip-btn:not(.forebrain-plus-btn)) {
   height: 26px;
   padding: 0 8px;
   gap: 5px;
   font-size: 11.5px;
 }
-.wv-composer :deep(.forebrain-chip-btn svg.lucide) {
+.wv-composer :deep(.forebrain-chip-btn:not(.forebrain-plus-btn) svg.lucide) {
   width: 12px;
   height: 12px;
 }
-.wv-composer :deep(.forebrain-chip-btn .forebrain-chip-caret) {
+.wv-composer :deep(.forebrain-chip-btn:not(.forebrain-plus-btn) .forebrain-chip-caret) {
   width: 11px;
   height: 11px;
 }
@@ -363,22 +369,6 @@ defineExpose({
 .wv-composer :deep(.wv-send svg) {
   width: 14px;
   height: 14px;
-}
-/* Two groups sit in this row: the chips and the model/send cluster. A side
-   bar is too narrow for both, and sharing one line there squeezes the chips
-   into a sliver they run out of, under the cluster. Under this width each
-   group takes its own row, the cluster still closing on the right
-   (owner 2026-11-29). */
-@media (max-width: 640px) {
-  .wv-composer-footer {
-    row-gap: 6px;
-  }
-  .wv-composer-footer > :first-child {
-    flex-basis: 100%;
-  }
-  .wv-composer-footer > :last-child {
-    margin-left: auto;
-  }
 }
 .wv-runline {
   padding: 0 2px;

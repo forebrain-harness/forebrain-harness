@@ -274,6 +274,7 @@ type AgentDefaults struct {
 	TokenEstimate  TokenEstimateConfig `yaml:"token_estimate,omitempty" json:"token_estimate,omitempty"`
 	WebSearch      WebSearchConfig     `yaml:"web_search,omitempty" json:"web_search"`
 	WebFetch       WebFetchConfig      `yaml:"web_fetch,omitempty" json:"web_fetch"`
+	Browser        BrowserConfig       `yaml:"browser,omitempty" json:"browser"`
 	EnableSubagent *bool               `yaml:"enable_subagent,omitempty" json:"enable_subagent,omitempty"`
 	// NetworkRetryMax caps LLM transport-failure retries (default 100). Nil
 	// means the default; 0 disables network retries; load rejects negative

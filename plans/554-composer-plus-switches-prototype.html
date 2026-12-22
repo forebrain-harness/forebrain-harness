@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Composer 「+」面板：计划模式与完全访问开关</title>
+<style>
+/* Page chrome (not part of the product surface) */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  padding: 32px;
+  background: #EEF0F3;
+  color: #101828;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.lede { color: #475467; margin: 0 0 28px; max-width: 760px; }
+.states { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; max-width: 1180px; align-items: start; }
+@media (max-width: 980px) { .states { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { body { padding: 16px; } .states { gap: 20px; } }
+.state { min-width: 0; }
+.caption { font-size: 12px; color: #667085; margin: 0 0 8px; }
+.notes { max-width: 760px; margin-top: 28px; font-size: 12px; color: #475467; }
+.notes h2 { font-size: 12px; font-weight: 600; color: #101828; margin: 0 0 6px; }
+.notes ul { margin: 0; padding-left: 18px; }
+.notes li { margin: 2px 0; }
+.notes code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: 11px; }
+
+/* The sidebar frame: one mini viewport per state. No border on the box so
+   100cqw equals the panel width the product sees. */
+.frame {
+  width: min(var(--w), 100%);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 150px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px #C9D0DA;
+  background: var(--forebrain-bg);
+  color: var(--forebrain-text);
+  font-family: var(--forebrain-ui-font);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.frame--open { min-height: 520px; }
+
+.frame[data-theme="light"] {
+  --forebrain-bg: #FFFFFF;
+  --forebrain-surface: #FFFFFF;
+  --forebrain-bg-alt: #F7F8FA;
+  --forebrain-button-alt-bg: #F2F4F7;
+  --forebrain-button-alt-hover-bg: #EAECF0;
+  --forebrain-divider: #E4E7EC;
+  --forebrain-divider-strong: #D0D5DD;
+  --forebrain-text: #101828;
+  --forebrain-text-2: #475467;
+  --forebrain-muted-text: #667085;
+  --forebrain-brand-1: #1F4A9E;
+  --forebrain-brand-soft: #EBF0F9;
+  --forebrain-brand-border: #C3D2EC;
+  --forebrain-danger: #B42318;
+  --forebrain-warning: #B54708;
+  --forebrain-on-brand: #FFFFFF;
+  --forebrain-shadow-pop: 0 8px 24px rgba(16, 24, 40, 0.08);
+  --forebrain-ui-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --forebrain-mono-font: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+.frame[data-theme="dark"] {
+  --forebrain-bg: #13151A;
+  --forebrain-surface: #13151A;
+  --forebrain-bg-alt: #181B21;
+  --forebrain-button-alt-bg: #1D222A;
+  --forebrain-button-alt-hover-bg: #232A33;
+  --forebrain-divider: #282E37;
+  --forebrain-divider-strong: #3A424D;
+  --forebrain-text: #E8EBF0;
+  --forebrain-text-2: #B4BCC7;
+  --forebrain-muted-text: #8B95A3;
+  --forebrain-brand-1: #7EA2EA;
+  --forebrain-brand-soft: #1B2A46;
+  --forebrain-brand-border: #2C4573;
+  --forebrain-danger: #FF8C82;
+  --forebrain-warning: #F0B44E;
+  --forebrain-on-brand: #FFFFFF;
+  --forebrain-shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --forebrain-ui-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --forebrain-mono-font: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+/* Composer (ComposerBar.vue geometry: 10px side padding, 12px radius,
+   26px chips and send key, 28px plus) */
+.wv-composer {
+  flex: none;
+  padding: 6px 10px 10px;
+  border-top: 1px solid var(--forebrain-divider);
+  background: var(--forebrain-bg);
+}
+.composer {
+  border: 1px solid var(--forebrain-divider-strong);
+  border-radius: 12px;
+  background: var(--forebrain-surface);
+}
+.ctext {
+  padding: 10px 12px 4px;
+  min-height: 42px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--forebrain-text);
+}
+.ctext .ph { font-size: 12.5px; color: var(--forebrain-muted-text); }
+.cbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 8px 8px;
+}
+.cbar .left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.cbar .right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* The + is the only left control now: bare mark by default, soft brand
+   square in plan mode, danger dot at the corner in Full Access. */
+.plus-wrap { position: relative; flex: none; display: inline-flex; }
+.plus {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--forebrain-text-2);
+  cursor: pointer;
+  font-family: inherit;
+}
+.plus:hover { background: var(--forebrain-button-alt-bg); color: var(--forebrain-text); }
+.plus[aria-expanded="true"] { background: var(--forebrain-bg-alt); color: var(--forebrain-text); }
+.plus.is-plan,
+.plus.is-plan[aria-expanded="true"] { background: var(--forebrain-brand-soft); color: var(--forebrain-brand-1); }
+.plus:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 1px; }
+.plus .ic { width: 16px; height: 16px; }
+.plus-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--forebrain-danger);
+  box-shadow: 0 0 0 2px var(--forebrain-surface);
+}
+/* The app's one tip (AppTooltip.vue / .forebrain-tip): 12px label, arrow
+   under it. It appears the moment the pointer enters or the button takes
+   keyboard focus; there is no native title and no delay. Clamped to the
+   frame's left edge (4px) like AppTooltip does, with the arrow on the +'s
+   centre (29px from the tip's left edge). */
+.plus-tip {
+  position: absolute;
+  left: -15px;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #101828;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--forebrain-shadow-pop);
+  visibility: hidden;
+}
+.plus-tip::before {
+  content: "";
+  position: absolute;
+  left: 29px;
+  bottom: -3px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  background: #101828;
+  transform: rotate(45deg);
+}
+.plus:hover + .plus-tip,
+.plus:focus-visible + .plus-tip { visibility: visible; }
+/* An open sheet already says what the + is for; no tip stacked over it. */
+.plus[aria-expanded="true"]:hover + .plus-tip,
+.plus[aria-expanded="true"]:focus-visible + .plus-tip { visibility: hidden; }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 6px;
+  background: var(--forebrain-surface);
+  color: var(--forebrain-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chip .ic { width: 12px; height: 12px; flex: none; }
+.chip .caret { width: 11px; height: 11px; color: var(--forebrain-muted-text); }
+.send {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--forebrain-brand-1);
+  color: var(--forebrain-on-brand);
+  cursor: pointer;
+}
+.send .ic { width: 14px; height: 14px; }
+
+/* The + sheet (ComposerPlusMenu geometry). The two switches sit at the top,
+   then the existing 添加 / 技能 sections and the foot hints. */
+.sheet {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: clamp(260px, calc(100cqw - 38px), 440px);
+  background: var(--forebrain-surface);
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 12px;
+  box-shadow: var(--forebrain-shadow-pop);
+  z-index: 20;
+  padding: 6px;
+  display: grid;
+  gap: 1px;
+  text-align: left;
+}
+[hidden] { display: none !important; }
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 28px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--forebrain-text);
+  cursor: pointer;
+}
+.switch-row:hover { background: var(--forebrain-button-alt-bg); }
+.switch-row b { font-weight: 500; }
+.switch-row.is-disabled { color: var(--forebrain-muted-text); cursor: default; }
+.switch-row.is-disabled:hover { background: transparent; }
+
+/* SwitchComponent.vue geometry: 32x18 pill, 14px thumb inset 2px, brand on. */
+.fb-switch {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--forebrain-divider-strong);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.fb-switch[aria-checked="true"] { background: var(--forebrain-brand-1); }
+.fb-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+.fb-switch:focus-visible { outline: 2px solid var(--forebrain-brand-1); outline-offset: 2px; }
+.fb-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  transition: transform 120ms ease;
+}
+.fb-switch[aria-checked="true"] .fb-switch-thumb { transform: translateX(14px); }
+@media (prefers-reduced-motion: reduce) {
+  .fb-switch, .fb-switch-thumb { transition: none; }
+}
+
+.plus-error {
+  margin: 0;
+  padding: 0 10px 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--forebrain-danger);
+}
+
+.plus-cap { font-size: 11.5px; color: var(--forebrain-muted-text); padding: 6px 10px 2px; }
+.plus-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: var(--forebrain-text);
+  font-family: inherit;
+  font-size: 13px;
+}
+.plus-opt:hover,
+.plus-opt:focus-visible { background: var(--forebrain-button-alt-bg); }
+.plus-opt b { font-weight: 500; flex: none; }
+.plus-opt b.mono { font-family: var(--forebrain-mono-font); font-size: 12px; }
+.plus-opt .opt-desc { font-size: 12px; color: var(--forebrain-muted-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.plus-opt .ic { width: 14px; height: 14px; color: var(--forebrain-text-2); flex: none; }
+.plus-skills { max-height: 176px; overflow-x: hidden; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+
+.plus-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  border-top: 1px solid var(--forebrain-divider);
+  margin-top: 4px;
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  color: var(--forebrain-text-2);
+}
+.plus-foot span { display: inline-flex; align-items: center; gap: 6px; }
+.plus-foot kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 4px;
+  background: var(--forebrain-button-alt-bg);
+}
+.plus-foot kbd .ic { width: 10px; height: 10px; color: var(--forebrain-text-2); }
+.plus-foot .foot-ic { width: 13px; height: 13px; color: var(--forebrain-muted-text); }
+.plus-opt .ic,
+.plus-foot .ic,
+.chip .ic,
+.send .ic,
+.plus .ic { stroke-linecap: round; stroke-linejoin: round; fill: none; stroke: currentColor; stroke-width: 2; }
+</style>
+</head>
+<body>
+<h1>Composer 「+」面板：计划模式与完全访问开关</h1>
+<p class="lede">底栏的 Agent / 计划 与 工作区可写 / 完全访问 两个 chip 折进 + 面板，改成两行 switch；+ 按钮用品牌色与危险色圆点提示非默认状态。每个状态帧都可点：点 + 开关面板、点开关切换、Esc 关闭。</p>
+<div class="states" id="states"></div>
+<div class="notes">
+  <h2>口径</h2>
+  <ul>
+    <li>收起态：底栏左簇只剩 <code>+</code>（待办 chip 保持原样）；移除原强制两行的 <code>max-width: 640px</code> 规则，340/380/440 下 + 与右簇同行，放不下才自然换行。</li>
+    <li>+ 面板：顶部两行 switch，<b>计划模式</b>（关 = Agent，开 = 计划）与 <b>完全访问</b>（关 = 工作区可写，开 = 完全访问）；不加分组标题、说明句。其余「添加」「技能」「底部提示」不变。</li>
+    <li>开关交互：点开关或整行切换，不关闭面板；点外部或 Esc 关闭；选附件/目标/旁路提问/技能仍关闭面板。</li>
+    <li>+ 按钮状态：计划模式开时品牌色底（<code>--forebrain-brand-soft</code>）与品牌色图标；完全访问开时右上角 6px 危险色圆点（<code>--forebrain-danger</code>）；两个都开同时显示；默认无装饰；状态写进 <code>aria-label</code>（添加，计划模式，完全访问）。</li>
+    <li>禁用：运行中（isStreaming）计划模式开关禁用，完全访问仍可切；无沙箱或 --yolo 时完全访问固定打开并禁用（开关 on + disabled，+ 圆点常显）。</li>
+    <li>审批写入失败：错误原话显示在开关行下方（danger 色 <code>role="alert"</code>），开关保持原值。</li>
+    <li>三个共用底栏同步改：web ChatView、web WorkshopView、VS Code ComposerBar（同一个 ComposerPlusMenu）。</li>
+  </ul>
+</div>
+<script>
+const ICONS = {
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  lightbulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>',
+  'at-sign': '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+  slash: '<path d="M22 2 2 22"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+};
+
+function ic(name, cls) {
+  return '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[name] + '</svg>';
+}
+
+const COPY = {
+  zh: {
+    placeholder: '输入消息，/ 调出命令，@ 引用文件',
+    add: '添加', attach: '附件', goal: '目标', btw: '旁路提问', skills: '技能',
+    planMode: '计划模式', fullAccess: '完全访问',
+    skill1: 'plan-writing', skill1Desc: '评审计划', skill2: 'improve', skill2Desc: '审查计划',
+    footAt: '引用文件', footSlash: '命令与技能', footType: '输入以搜索',
+    model: 'DeepSeek-Flash', effort: '极致', send: '发送',
+  },
+  en: {
+    placeholder: 'Message, / for commands, @ to reference files',
+    add: 'Add', attach: 'Attachments', goal: 'Goal', btw: 'Side question', skills: 'Skills',
+    planMode: 'Plan mode', fullAccess: 'Full Access',
+    skill1: 'plan-writing', skill1Desc: 'Review a plan', skill2: 'improve', skill2Desc: 'Review a plan',
+    footAt: 'Reference a file', footSlash: 'Commands and skills', footType: 'Type to search',
+    model: 'DeepSeek-Flash', effort: 'max', send: 'Send',
+  },
+};
+
+const SCENES = [
+  { id: 'closed-dark-380', theme: 'dark', w: 380, lang: 'zh', open: false, plan: false, full: false,
+    caption: '深色 380 收起（默认）：底栏只剩 + 与模型、强度、发送，状态无装饰' },
+  { id: 'open-dark-380', theme: 'dark', w: 380, lang: 'zh', open: true, plan: false, full: false,
+    caption: '深色 380 展开（默认）：面板顶部两行开关，计划模式关、完全访问关' },
+  { id: 'open-dark-380-plan', theme: 'dark', w: 380, lang: 'zh', open: true, plan: true, full: false,
+    caption: '深色 380 展开（计划模式开）：+ 按钮品牌色底，计划模式开关开' },
+  { id: 'open-dark-380-full', theme: 'dark', w: 380, lang: 'zh', open: true, plan: false, full: true,
+    caption: '深色 380 展开（完全访问开）：+ 右上角危险色圆点，完全访问开关开' },
+  { id: 'closed-dark-380-both', theme: 'dark', w: 380, lang: 'zh', open: false, plan: true, full: true,
+    caption: '深色 380 收起（两者都开）：+ 品牌色底加右上角圆点' },
+  { id: 'open-dark-340-both', theme: 'dark', w: 340, lang: 'zh', open: true, plan: true, full: true,
+    caption: '深色 340 展开（两者都开）：窄侧栏下面板 302 宽，不横向溢出' },
+  { id: 'open-light-380', theme: 'light', w: 380, lang: 'zh', open: true, plan: false, full: false,
+    caption: '浅色 380 展开（默认）' },
+  { id: 'closed-light-380-full', theme: 'light', w: 380, lang: 'zh', open: false, plan: false, full: true,
+    caption: '浅色 380 收起（完全访问开）：浅色下的圆点' },
+  { id: 'open-dark-380-frozen', theme: 'dark', w: 380, lang: 'zh', open: true, plan: false, full: true, frozen: true,
+    caption: '深色 380 展开（无沙箱或 --yolo）：完全访问固定开且禁用' },
+  { id: 'open-dark-380-running', theme: 'dark', w: 380, lang: 'zh', open: true, plan: true, full: false, planDisabled: true,
+    caption: '深色 380 展开（运行中）：计划模式固定开且禁用，完全访问可切' },
+  { id: 'open-dark-380-error', theme: 'dark', w: 380, lang: 'zh', open: true, plan: false, full: false, error: 'HTTP 503',
+    caption: '深色 380 展开（审批写入失败）：错误原话在开关下方，状态保持原值' },
+  { id: 'open-dark-440-en', theme: 'dark', w: 440, lang: 'en', open: true, plan: true, full: false,
+    caption: '英文 440 展开（计划模式开）：Plan mode / Full Access / Add' },
+];
+
+const stateById = new Map();
+
+function applyScene(sceneEl) {
+  const scene = stateById.get(sceneEl.dataset.scene);
+  const t = COPY[scene.lang || 'zh'];
+  const frame = sceneEl.querySelector('.frame');
+  const plus = sceneEl.querySelector('.plus');
+  const dot = sceneEl.querySelector('.plus-dot');
+  const tip = sceneEl.querySelector('.plus-tip');
+  const sheet = sceneEl.querySelector('.sheet');
+  const plan = sceneEl.querySelector('[data-act="plan"]');
+  const full = sceneEl.querySelector('[data-act="full"]');
+  const planRow = sceneEl.querySelector('[data-switch-row="plan"]');
+  const fullRow = sceneEl.querySelector('[data-switch-row="full"]');
+  const error = sceneEl.querySelector('.plus-error');
+
+  frame.classList.toggle('frame--open', scene.open);
+  sheet.hidden = !scene.open;
+  plus.setAttribute('aria-expanded', String(scene.open));
+  plus.classList.toggle('is-plan', scene.plan);
+  plus.classList.toggle('is-full', scene.full);
+  dot.hidden = !scene.full;
+  const sep = scene.lang === 'en' ? ', ' : '，';
+  let label = t.add;
+  if (scene.plan) label += sep + t.planMode;
+  if (scene.full) label += sep + t.fullAccess;
+  plus.setAttribute('aria-label', label);
+  tip.textContent = label;
+
+  plan.setAttribute('aria-checked', String(scene.plan));
+  plan.disabled = Boolean(scene.planDisabled);
+  planRow.classList.toggle('is-disabled', Boolean(scene.planDisabled));
+
+  full.setAttribute('aria-checked', String(scene.full));
+  full.disabled = Boolean(scene.frozen);
+  fullRow.classList.toggle('is-disabled', Boolean(scene.frozen));
+
+  error.hidden = !scene.error;
+  error.textContent = scene.error || '';
+}
+
+function renderScene(scene) {
+  const t = COPY[scene.lang || 'zh'];
+  const pfx = 'sw_' + scene.id + '_';
+  const el = document.createElement('section');
+  el.className = 'state';
+  el.dataset.scene = scene.id;
+  el.innerHTML =
+    '<p class="caption">' + scene.caption + '</p>' +
+    '<div class="frame" data-theme="' + scene.theme + '" data-lang="' + (scene.lang || 'zh') + '" data-scene="' + scene.id + '" style="--w:' + scene.w + 'px">' +
+      '<div class="wv-composer">' +
+        '<div class="composer">' +
+          '<div class="ctext"><span class="ph">' + t.placeholder + '</span></div>' +
+          '<div class="cbar">' +
+            '<div class="left">' +
+              '<div class="plus-wrap">' +
+                '<button type="button" class="plus" aria-haspopup="menu" aria-expanded="false" data-act="plus">' +
+                  ic('plus') + '<span class="plus-dot" hidden></span>' +
+                '</button>' +
+                '<span class="plus-tip" role="tooltip"></span>' +
+                '<div class="sheet" role="dialog" aria-label="' + t.add + '" hidden>' +
+                  '<div class="switch-row" data-switch-row="plan">' +
+                    '<b id="' + pfx + 'plan">' + t.planMode + '</b>' +
+                    '<button type="button" class="fb-switch" role="switch" aria-checked="false" aria-labelledby="' + pfx + 'plan" data-act="plan"><span class="fb-switch-thumb"></span></button>' +
+                  '</div>' +
+                  '<div class="switch-row" data-switch-row="full">' +
+                    '<b id="' + pfx + 'full">' + t.fullAccess + '</b>' +
+                    '<button type="button" class="fb-switch" role="switch" aria-checked="false" aria-labelledby="' + pfx + 'full" data-act="full"><span class="fb-switch-thumb"></span></button>' +
+                  '</div>' +
+                  '<p class="plus-error" role="alert" data-testid="approval-picker-error" hidden></p>' +
+                  '<div class="plus-cap">' + t.add + '</div>' +
+                  '<button type="button" class="plus-opt" role="menuitem" data-act="attach">' + ic('paperclip') + '<b>' + t.attach + '</b></button>' +
+                  '<button type="button" class="plus-opt" role="menuitem" data-act="goal">' + ic('target') + '<b>' + t.goal + '</b></button>' +
+                  '<button type="button" class="plus-opt" role="menuitem" data-act="btw">' + ic('lightbulb') + '<b>' + t.btw + '</b></button>' +
+                  '<div class="plus-cap">' + t.skills + '</div>' +
+                  '<div class="plus-skills">' +
+                    '<button type="button" class="plus-opt" role="menuitem" data-act="skill1">' + ic('sparkles') + '<b class="mono">' + t.skill1 + '</b><span class="opt-desc">' + t.skill1Desc + '</span></button>' +
+                    '<button type="button" class="plus-opt" role="menuitem" data-act="skill2">' + ic('sparkles') + '<b class="mono">' + t.skill2 + '</b><span class="opt-desc">' + t.skill2Desc + '</span></button>' +
+                  '</div>' +
+                  '<div class="plus-foot">' +
+                    '<span><kbd>' + ic('at-sign') + '</kbd>' + t.footAt + '</span>' +
+                    '<span><kbd>' + ic('slash') + '</kbd>' + t.footSlash + '</span>' +
+                    '<span>' + ic('info', 'foot-ic') + t.footType + '</span>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="right">' +
+              '<button type="button" class="chip">' + ic('cpu') + '<span>' + t.model + '</span>' + ic('chevron-down', 'caret') + '</button>' +
+              '<button type="button" class="chip">' + ic('brain') + '<span>' + t.effort + '</span>' + ic('chevron-down', 'caret') + '</button>' +
+              '<button type="button" class="send" aria-label="' + t.send + '">' + ic('arrow-up') + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  const sceneCopy = Object.assign({}, scene, { error: scene.error || null });
+  stateById.set(scene.id, sceneCopy);
+  return el;
+}
+
+const statesEl = document.getElementById('states');
+for (const scene of SCENES) {
+  const el = renderScene(scene);
+  statesEl.appendChild(el);
+  applyScene(el);
+}
+
+let activeScene = null;
+
+function sceneElOf(node) {
+  return node && node.closest ? node.closest('.state') : null;
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const inside = sceneElOf(e.target);
+  if (inside) activeScene = inside;
+  if (!inside) return;
+  const scene = stateById.get(inside.dataset.scene);
+  if (!scene.open) return;
+  const wrap = inside.querySelector('.plus-wrap');
+  if (!wrap.contains(e.target)) {
+    scene.open = false;
+    applyScene(inside);
+  }
+});
+
+document.addEventListener('focusin', (e) => {
+  const inside = sceneElOf(e.target);
+  if (inside) activeScene = inside;
+});
+
+statesEl.addEventListener('click', (e) => {
+  const sceneEl = sceneElOf(e.target);
+  if (!sceneEl) return;
+  const scene = stateById.get(sceneEl.dataset.scene);
+  const actEl = e.target.closest('[data-act]');
+  if (actEl) {
+    const act = actEl.dataset.act;
+    if (act === 'plus') {
+      scene.open = !scene.open;
+      applyScene(sceneEl);
+    } else if (act === 'plan') {
+      if (scene.planDisabled) return;
+      scene.plan = !scene.plan;
+      applyScene(sceneEl);
+    } else if (act === 'full') {
+      if (scene.frozen) return;
+      scene.full = !scene.full;
+      scene.error = null;
+      applyScene(sceneEl);
+    } else {
+      scene.open = false;
+      applyScene(sceneEl);
+    }
+    return;
+  }
+  const row = e.target.closest('[data-switch-row]');
+  if (row) {
+    if (row.dataset.switchRow === 'plan') {
+      if (scene.planDisabled) return;
+      scene.plan = !scene.plan;
+    } else {
+      if (scene.frozen) return;
+      scene.full = !scene.full;
+      scene.error = null;
+    }
+    applyScene(sceneEl);
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  for (const sceneEl of document.querySelectorAll('.state')) {
+    const scene = stateById.get(sceneEl.dataset.scene);
+    if (!scene.open) continue;
+    if (activeScene && sceneEl !== activeScene) continue;
+    if (!activeScene) continue;
+    scene.open = false;
+    applyScene(sceneEl);
+    const plus = sceneEl.querySelector('.plus');
+    if (sceneEl.contains(document.activeElement) || document.activeElement === document.body) {
+      plus.focus();
+    }
+    e.preventDefault();
+    return;
+  }
+});
+
+window.composerSwitchesPrototype = {
+  scenes: SCENES,
+  state: (id) => {
+    const s = stateById.get(id);
+    return s ? { open: s.open, plan: s.plan, full: s.full, frozen: !!s.frozen, planDisabled: !!s.planDisabled, error: s.error } : null;
+  },
+};
+</script>
+</body>
+</html>

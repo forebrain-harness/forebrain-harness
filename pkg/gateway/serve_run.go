@@ -224,6 +224,11 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 	// goes away.
 	stopPeers := h.StartPeers(ctx, gw.PeerSurface(opts.PeerKind, opts.RunSurface))
 	defer stopPeers()
+	// The browser bridge (plan 547): this process's socket and record, which
+	// the native-messaging host Chrome starts dials. Stopped with the peer
+	// registration, before the environment goes away.
+	stopBrowser := h.StartBrowser(ctx, "gateway")
+	defer stopBrowser()
 	stopApprovalExpiry := state.StartExpireSweeper(ctx, actionSvc, state.ExpireSweeperConfig{
 		TTL:    process.ApprovalTTLFromEnv(),
 		Reason: "approval_ttl_expired",
@@ -301,6 +306,7 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 			// that read it have stopped.
 			core.StopAutoContinue()
 			stopApprovalExpiry()
+			stopBrowser()
 			stopPeers()
 			stopReaper()
 			h.Close()

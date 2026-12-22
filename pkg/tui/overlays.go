@@ -673,6 +673,17 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 	} else if isApprovalWebFetch(o.req) {
 		writeLine("Would you like me to fetch this page from the public web?")
 		writeLine("  %s", approvalWebFetchURL(o.req))
+	} else if isApprovalBrowserAct(o.req) {
+		// The question the title asks is about one action on one site: those
+		// are the facts the reader answers with, not the gate payload's own
+		// rule and summary keys (plan 555).
+		action, site := approvalBrowserActFacts(o.req)
+		if action != "" {
+			writeLine("Action: %s", action)
+		}
+		if site != "" {
+			writeLine("Site: %s", site)
+		}
 	} else if isApprovalRetrieveOutput(o.req) {
 		for _, detail := range retrieveOutputApprovalDetails(o.req) {
 			writeLine("%s", detail)
@@ -935,6 +946,14 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 				writeLine("Fails: authenticated URLs (private addresses are allowed by agents.defaults.web_fetch.allow_private_ip)")
 			} else {
 				writeLine("Fails: authenticated and private URLs")
+			}
+		} else if isApprovalBrowserAct(o.req) {
+			action, site := approvalBrowserActFacts(o.req)
+			if action != "" {
+				writeLine("Action: %s", action)
+			}
+			if site != "" {
+				writeLine("Site: %s", site)
 			}
 		} else if isApprovalRetrieveOutput(o.req) {
 			for _, detail := range retrieveOutputApprovalDetails(o.req) {
@@ -2008,8 +2027,18 @@ func approvalTitle(req turn.ToolApprovalRequest) string {
 			return "Call " + strings.Join(parts[2:], "__") + " on " + parts[1] + "?"
 		}
 	}
-	if title, ok := builtinApprovalTitle(tool, approvalInput(req)); ok {
+	payload := approvalInput(req)
+	if title, ok := builtinApprovalTitle(tool, payload); ok {
 		return title
+	}
+	// The engine builds its request with the tool's canonical permission name
+	// ("BrowserAct", "WebFetch", "Agent"), while the table is keyed by the
+	// registered snake name the call carries: retry with that name before
+	// settling for the generic question (plan 555).
+	if registered := strings.ToLower(strings.TrimSpace(req.ToolName)); registered != tool {
+		if title, ok := builtinApprovalTitle(registered, payload); ok {
+			return title
+		}
 	}
 	// Not a built-in tool and not an MCP call: nothing is known of it but
 	// that it wants a yes. TestEveryBuiltInToolHasAnApprovalTitle keeps
@@ -2045,6 +2074,9 @@ const approvalFallbackTitle = "Allow this call?"
 // notification carry the same table in their own words.
 var builtinApprovalTitles = map[string]func(payload map[string]any) string{
 	"apply_patch":              fixed("Apply this patch?"),
+	"browser":                  fixed("Read the browser?"),
+	"browser_act":              fixed("Let the agent do this in your browser?"),
+	"browser_evaluate":         fixed("Run this JavaScript in the page?"),
 	"capture":                  captureApprovalTitle,
 	"context_budget":           fixed("Read how full the context is?"),
 	"intermediate_tool":        fixed("Take a working note?"),
@@ -2416,11 +2448,24 @@ func isApprovalWebFetch(req turn.ToolApprovalRequest) bool {
 	return strings.EqualFold(safety.CanonicalToolName(approvalToolName(req)), "WebFetch")
 }
 
+// isApprovalBrowserAct reports the page-changing browser tool's approval: the
+// question is about one action on one site, and the site is what the remember
+// choice covers (plan 547).
+func isApprovalBrowserAct(req turn.ToolApprovalRequest) bool {
+	return strings.EqualFold(safety.CanonicalToolName(approvalToolName(req)), "BrowserAct")
+}
+
+// approvalBrowserActFacts reads the action and the page from the gate's
+// payload (pkg/run/browser.go's browserAct payload).
+func approvalBrowserActFacts(req turn.ToolApprovalRequest) (action, site string) {
+	payload := approvalInput(req)
+	return approvalArg(payload, "action"), approvalArg(payload, "url")
+}
+
 // approvalWebFetchURL decodes the page a fetch approval is about. The
-// arguments always parse: the approval serializes the tool's own input
-// (pkg/turn approvalInputJSON over *WebFetchInput), whose only field is the
-// URL. There is no second source to fall back to, so a decode that fails
-// leaves the page empty and no branch dresses that up.
+// arguments always parse: the approval serializes the gate's payload, which
+// carries the URL alongside the routing and private-address facts. A decode
+// that fails leaves the page empty and no branch dresses that up.
 func approvalWebFetchURL(req turn.ToolApprovalRequest) string {
 	var input struct {
 		URL string `json:"url"`

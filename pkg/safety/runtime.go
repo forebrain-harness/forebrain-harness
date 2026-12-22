@@ -612,6 +612,30 @@ func BuildToolApprovalSuggestion(toolName string, toolInput any) ToolApprovalSug
 			out.PrefixRuleContent = webFetchDomainPrefix + host
 		}
 		return out
+	case strings.EqualFold(canonical, "BrowserAct"):
+		// The page-changing browser tool asks per site, like web_fetch: the
+		// rule a "don't ask again" stores is the host's domain rule, and the
+		// exact content is the URL the call is about. A call with no URL (a
+		// tab that is not on an http page yet) suggests nothing to remember.
+		u := strings.TrimSpace(toolInputURL(toolInput))
+		out := ToolApprovalSuggestion{
+			PermissionToolName: "BrowserAct",
+			PermissionInput:    u,
+			ExactRuleContent:   u,
+		}
+		// A call whose page has no host (about:blank, a tab whose URL could
+		// not be read) suggests nothing to remember: the suggestion still names
+		// the tool, so the card keeps its accept/cancel choices.
+		if host := webFetchHost(u); host != "" {
+			out.PrefixRuleContent = webFetchDomainPrefix + host
+		}
+		return out
+	case strings.EqualFold(canonical, "BrowserEvaluate"):
+		// Running page JavaScript asks every time: no rule content is
+		// suggested and rememberAvailable is false for it, so the only choices
+		// are accept and cancel.
+		expr := strings.TrimSpace(toolInputStringField(toolInput, "expression"))
+		return ToolApprovalSuggestion{PermissionToolName: "BrowserEvaluate", PermissionInput: expr}
 	case strings.EqualFold(canonical, "WebSearch"):
 		query := strings.TrimSpace(toolInputStringField(toolInput, "query"))
 		if query == "" {

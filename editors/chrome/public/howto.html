@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Forebrain Browser</title>
+    <style>
+      /* The extension's own page, in the product's visual language: the navy
+         seal mark, hairline rules, one surface, system type. Light and dark
+         follow the browser; howto.js picks one language by navigator.language. */
+      :root {
+        color-scheme: light dark;
+        --page: #ffffff;
+        --alt: #f7f8fa;
+        --ink: #101828;
+        --ink-2: #475467;
+        --muted: #667085;
+        --rule: #e4e7ec;
+        --rule-strong: #d0d5dd;
+        --brand: #1f4a9e;
+        --seal-fill: #1f4a9e;
+        --seal-ink: #ffffff;
+        --brand-soft: #ebf0f9;
+        --brand-border: #c3d2ec;
+        --ok: #067647;
+        --wait: #667085;
+        --ui-font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI',
+          'Microsoft YaHei', 'Noto Sans SC', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        --mono-font: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #13151a;
+          --alt: #181b21;
+          --ink: #e8ebf0;
+          --ink-2: #b4bcc7;
+          --muted: #8b95a3;
+          --rule: #282e37;
+          --rule-strong: #3a424d;
+          --brand: #7ea1e0;
+          --seal-fill: #1f4a9e;
+          --seal-ink: #ffffff;
+          --brand-soft: #1b2434;
+          --brand-border: #2c3a52;
+          --ok: #4bd59b;
+          --wait: #8b95a3;
+        }
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        background: var(--page);
+        color: var(--ink);
+        font-family: var(--ui-font);
+        font-size: 15px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+      .sheet {
+        max-width: 660px;
+        margin: 0 auto;
+        padding: 56px 28px 72px;
+      }
+      :focus-visible {
+        outline: 2px solid var(--brand);
+        outline-offset: 3px;
+        border-radius: 4px;
+      }
+
+      /* ---- masthead ---- */
+      .masthead {
+        display: grid;
+        grid-template-columns: 44px 1fr;
+        column-gap: 16px;
+        align-items: start;
+      }
+      .seal {
+        width: 44px;
+        height: 44px;
+        border-radius: 11px;
+        background: var(--seal-fill);
+        color: var(--seal-ink);
+        display: grid;
+        place-items: center;
+        font-size: 23px;
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: -0.01em;
+        user-select: none;
+      }
+      .masthead h1 {
+        margin: 1px 0 4px;
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+        grid-column: 2;
+      }
+      .lede {
+        grid-column: 2;
+        margin: 0;
+        color: var(--ink-2);
+        font-size: 15px;
+        max-width: 60ch;
+      }
+      .chip {
+        grid-column: 2;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        margin: 14px 0 0;
+        padding: 3px 10px 3px 8px;
+        border: 1px solid var(--rule);
+        border-radius: 999px;
+        font-size: 12.5px;
+        color: var(--muted);
+        justify-self: start;
+        white-space: nowrap;
+      }
+      .chip .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--wait);
+        flex: none;
+      }
+      .chip[data-state='on'] {
+        color: var(--ink-2);
+        border-color: var(--rule-strong);
+      }
+      .chip[data-state='on'] .dot {
+        background: var(--ok);
+      }
+      .chip[data-state='on'] .when-off,
+      .chip[data-state='waiting'] .when-on {
+        display: none;
+      }
+
+      /* ---- the three steps: a real sequence, so a numbered rail ---- */
+      .steps {
+        list-style: none;
+        margin: 40px 0 0;
+        padding: 0;
+      }
+      .steps li {
+        position: relative;
+        display: grid;
+        grid-template-columns: 28px 1fr;
+        column-gap: 18px;
+        padding: 0 0 30px;
+      }
+      .steps li:last-child {
+        padding-bottom: 0;
+      }
+      /* the rail runs from the first numeral to the last one */
+      .steps li:not(:last-child)::before {
+        content: '';
+        position: absolute;
+        left: 13.5px;
+        top: 30px;
+        bottom: 0;
+        width: 1px;
+        background: var(--rule);
+      }
+      .num {
+        position: relative;
+        z-index: 1;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--brand-soft);
+        border: 1px solid var(--brand-border);
+        color: var(--brand);
+        display: grid;
+        place-items: center;
+        font-size: 13px;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+        line-height: 1;
+        user-select: none;
+      }
+      .steps h2 {
+        margin: 3px 0 6px;
+        font-size: 15.5px;
+        font-weight: 650;
+        letter-spacing: -0.005em;
+        line-height: 1.35;
+      }
+      .steps p {
+        margin: 0;
+        color: var(--ink-2);
+        font-size: 14.5px;
+        max-width: 62ch;
+      }
+      code {
+        font-family: var(--mono-font);
+        font-size: 12.5px;
+        background: var(--brand-soft);
+        color: var(--brand);
+        border: 1px solid var(--brand-border);
+        border-radius: 5px;
+        padding: 1px 6px;
+        white-space: nowrap;
+      }
+      .steps p code {
+        white-space: normal;
+      }
+
+      /* ---- the two quiet facts at the end ---- */
+      .notes {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 28px;
+        margin-top: 44px;
+        padding-top: 22px;
+        border-top: 1px solid var(--rule);
+      }
+      .notes h3 {
+        margin: 0 0 5px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .notes p {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+
+      /* ---- one language at a time ---- */
+      [data-lang='zh'] {
+        display: none;
+      }
+      html[data-locale='zh'] [data-lang='zh'] {
+        display: inline;
+      }
+      html[data-locale='zh'] [data-lang='en'] {
+        display: none;
+      }
+      html[data-locale='zh'] p[data-lang='zh'] {
+        display: block;
+      }
+      /* the status spans are blocks inside the chip only for the locale rule */
+      .chip .when-on,
+      .chip .when-off {
+        display: inline;
+      }
+      .chip[data-state='on'] .when-off,
+      .chip[data-state='waiting'] .when-on {
+        display: none;
+      }
+
+      @media (max-width: 560px) {
+        .sheet {
+          padding: 36px 20px 56px;
+        }
+        .notes {
+          grid-template-columns: 1fr;
+          gap: 20px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="masthead">
+        <span class="seal" aria-hidden="true">F</span>
+        <h1><span data-lang="en">Forebrain Browser</span><span data-lang="zh">Forebrain 浏览器扩展</span></h1>
+        <p class="lede">
+          <span data-lang="en"
+            >It works in your own Chrome, with your own logins: it can read a page, click, type and fill in forms.
+            Everything it opens stays in a tab group of its own, so the page you are on never moves.</span
+          >
+          <span data-lang="zh">它用的就是你平时那个 Chrome，登录状态也是你自己的：读页面、点按钮、打字、填表都能干。它开的标签页都在自己的组里，不会把你正在看的页面挤走。</span>
+        </p>
+        <p class="chip" id="chip" data-state="waiting" role="status">
+          <span class="dot" aria-hidden="true"></span>
+          <span data-lang="en"
+            ><span class="when-on">Connected to forebrain</span
+            ><span class="when-off">Waiting for a forebrain process</span></span
+          >
+          <span data-lang="zh"
+            ><span class="when-on">已连上 forebrain</span
+            ><span class="when-off">还没等到 forebrain 进程</span></span
+          >
+        </p>
+      </header>
+
+      <ol class="steps">
+        <li>
+          <span class="num">1</span>
+          <div>
+            <h2>
+              <span data-lang="en">Install it once</span>
+              <span data-lang="zh">装一次就行</span>
+            </h2>
+            <p>
+              <span data-lang="en"
+                >In a terminal run <code>forebrain browser install</code>. It puts the extension into your forebrain
+                home and registers the host Chrome launches. Then open <code>chrome://extensions</code>, switch on
+                Developer mode, click Load unpacked and pick that folder. The ID should read
+                <code>offdaengnilonmdlhojbjjcbnkgigaji</code>.</span
+              >
+              <span data-lang="zh"
+                >在终端里跑 <code>forebrain browser install</code>，它把扩展放进 forebrain home，顺手把 Chrome
+                要拉起的 host 注册好。然后打开 <code>chrome://extensions</code>，打开开发者模式，点“加载已解压的扩展程序”，
+                选中那个文件夹。装对了 ID 是 <code>offdaengnilonmdlhojbjjcbnkgigaji</code>。</span
+              >
+            </p>
+          </div>
+        </li>
+        <li>
+          <span class="num">2</span>
+          <div>
+            <h2>
+              <span data-lang="en">Just say what you want</span>
+              <span data-lang="zh">直接说要干什么</span>
+            </h2>
+            <p>
+              <span data-lang="en"
+                >Something like “open example.com in the browser and tell me what is on the page”. It works in a tab
+                group of its own in the background; the page you are reading stays put. The line at the top of this
+                page turns green once it is connected.</span
+              >
+              <span data-lang="zh">比如“用浏览器打开 example.com，看看页面上有什么”。它在后台自己的标签页组里干活，你正在看的页面不动。连上以后这页最上面那行会变绿。</span>
+            </p>
+          </div>
+        </li>
+        <li>
+          <span class="num">3</span>
+          <div>
+            <h2>
+              <span data-lang="en">Signing in is still yours</span>
+              <span data-lang="zh">登录、验证码还是你自己来</span>
+            </h2>
+            <p>
+              <span data-lang="en"
+                >When a page wants a login or a captcha, it stops, brings that tab to the front and the toolbar badge
+                says 登录. Do it in Chrome, tell it you are done, and it looks at the page again and carries on.</span
+              >
+              <span data-lang="zh"
+                >碰上登录页或者验证码，它会停下来，把那个标签页切到最前面，工具栏图标上显示“登录”。你在 Chrome
+                里弄完，跟它说一声，它再看一眼页面接着做。</span
+              >
+            </p>
+          </div>
+        </li>
+      </ol>
+
+      <footer class="notes">
+        <div>
+          <h3><span data-lang="en">Nothing leaves this machine</span><span data-lang="zh">数据不出这台电脑</span></h3>
+          <p>
+            <span data-lang="en"
+              >The extension only talks to forebrain over a local socket in your forebrain home. It will not touch
+              <code>chrome://</code> pages, DevTools or local files.</span
+            >
+            <span data-lang="zh"
+              >扩展只通过 forebrain home 里的本地 socket 跟 forebrain 说话，不联网，也不碰 <code>chrome://</code>
+              这类浏览器页面、开发者工具和本地文件。</span
+            >
+          </p>
+        </div>
+        <div>
+          <h3><span data-lang="en">The switches are in the popup</span><span data-lang="zh">开关在弹窗里</span></h3>
+          <p>
+            <span data-lang="en"
+              >The toolbar icon turns the extension off, blocks sites and gives this Chrome profile a name. The same
+              settings are on forebrain's settings page, under 浏览器.</span
+            >
+            <span data-lang="zh"
+              >点工具栏上的图标，可以关掉扩展、屏蔽某些网站、给这个 Chrome 配置起个名字。同样的设置在 forebrain
+              设置页的“浏览器”分组里也能改。</span
+            >
+          </p>
+        </div>
+      </footer>
+    </main>
+    <script src="howto.js"></script>
+  </body>
+</html>

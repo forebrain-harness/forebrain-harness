@@ -222,6 +222,9 @@ type ChatSession struct {
 	// stops it with the reaper, before the environment it reads from goes
 	// away.
 	stopPeers func()
+	// stopBrowser ends this process's browser bridge (plan 547): Close stops
+	// it with the peer registration.
+	stopBrowser func()
 	// peerEnv is the environment that registration belongs to: a conversation
 	// coming on screen changes what other processes count in this tree, so it
 	// is what SetViewingSession asks to write the record now (plan 466).
@@ -1538,6 +1541,12 @@ func (s *ChatSession) Close() error {
 	if s.stopPeers != nil {
 		s.stopPeers()
 		s.stopPeers = nil
+	}
+	// The browser bridge names this process in its record; it closes before
+	// the environment does.
+	if s.stopBrowser != nil {
+		s.stopBrowser()
+		s.stopBrowser = nil
 	}
 	var errs []error
 	if s.Env != nil {

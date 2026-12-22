@@ -183,6 +183,10 @@ func TestAltArrowDirection(t *testing.T) {
 	}{
 		{"xterm-alt-up", []byte{0x1b, '[', '1', ';', '3', 'A'}, -1},
 		{"xterm-alt-down", []byte{0x1b, '[', '1', ';', '3', 'B'}, 1},
+		{"meta-alt-up", []byte{0x1b, 0x1b, '[', 'A'}, -1},
+		{"meta-alt-down", []byte{0x1b, 0x1b, '[', 'B'}, 1},
+		{"meta-alt-up-application", []byte{0x1b, 0x1b, 'O', 'A'}, -1},
+		{"meta-alt-down-application", []byte{0x1b, 0x1b, 'O', 'B'}, 1},
 		{"kitty-alt-up", []byte("\x1b[57352;3u"), -1},
 		{"kitty-alt-down", []byte("\x1b[57353;3u"), 1},
 		{"plain-up", []byte{0x1b, '[', 'A'}, 0},
@@ -207,6 +211,10 @@ func TestReadRawInputEventsAltArrowEmitsAnchorHotkeys(t *testing.T) {
 	}{
 		{"xterm-alt-up", []byte{0x1b, '[', '1', ';', '3', 'A'}, hotkeyAnchorPrev},
 		{"xterm-alt-down", []byte{0x1b, '[', '1', ';', '3', 'B'}, hotkeyAnchorNext},
+		{"meta-alt-up", []byte{0x1b, 0x1b, '[', 'A'}, hotkeyAnchorPrev},
+		{"meta-alt-down", []byte{0x1b, 0x1b, '[', 'B'}, hotkeyAnchorNext},
+		{"meta-alt-up-application", []byte{0x1b, 0x1b, 'O', 'A'}, hotkeyAnchorPrev},
+		{"meta-alt-down-application", []byte{0x1b, 0x1b, 'O', 'B'}, hotkeyAnchorNext},
 		{"kitty-alt-up", []byte("\x1b[57352;3u"), hotkeyAnchorPrev},
 		{"kitty-alt-down", []byte("\x1b[57353;3u"), hotkeyAnchorNext},
 	}

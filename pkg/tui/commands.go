@@ -264,6 +264,7 @@ func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Mess
 			ToolMeta:  meta,
 			Summary:   transcriptToolSummaryWithMeta(content, meta),
 			AgentID:   strings.TrimSpace(meta.AgentID),
+			RunID:     strings.TrimSpace(turn.RunID),
 			Duration:  timing.duration,
 			Timestamp: timestamp,
 		}
@@ -682,6 +683,7 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 			sequence:   int64(i) - int64(len(orphans)),
 			tool:       &orphan.call,
 			toolStepID: orphan.callID,
+			runID:      strings.TrimSpace(turns[orphan.row].RunID),
 		})
 	}
 	for _, group := range pending {
@@ -717,7 +719,7 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 				}
 			}
 			if item.tool != nil {
-				msg, toolName, ok := replayOrphanToolCallMessage(item.toolStepID, *item.tool)
+				msg, toolName, ok := replayOrphanToolCallMessage(item.toolStepID, *item.tool, item.runID)
 				if ok {
 					renderReplayFrames(renderer, reducer, msg, toolName, msg.ToolMeta, transcriptTurnTiming{})
 				}
@@ -739,7 +741,7 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 				at = time.Unix(turns[i].CreatedAt, 0).UTC()
 			}
 			for _, call := range calls {
-				result := reducer.Reduce(NewMessageMsg{Msg: replayHeldGateStepMessage(call, at)})
+				result := reducer.Reduce(NewMessageMsg{Msg: replayHeldGateStepMessage(call, at, turns[i].RunID)})
 				for _, frame := range result.Frames {
 					if frame.Kind != FrameThinking || frame.Final {
 						renderer.RenderFrame(frame)
@@ -1046,7 +1048,10 @@ type replayEventItem struct {
 	tool     *replayToolCall
 	// toolStepID is the call id the tool card is rendered under.
 	toolStepID string
-	frames     []Frame
+	// runID is the run whose row issued the call, so the card it rebuilds is
+	// keyed to that run like every other tool card of the transcript.
+	runID  string
+	frames []Frame
 }
 
 // replayResponseNoticeMessage is a stored response notice as the message the
@@ -1305,7 +1310,7 @@ func isSubagentDispatchTool(name string) bool {
 // implies: the call was stopped before it ran, so its status is the same
 // "canceled" Renderer.FinalizePendingTools stamps on a live pending card, and
 // its card is synthesized from those canceled facts.
-func replayOrphanToolCallMessage(callID string, call replayToolCall) (Message, string, bool) {
+func replayOrphanToolCallMessage(callID string, call replayToolCall, runID string) (Message, string, bool) {
 	toolName := strings.TrimSpace(call.name)
 	if strings.TrimSpace(callID) == "" || toolName == "" {
 		return Message{}, "", false
@@ -1321,6 +1326,7 @@ func replayOrphanToolCallMessage(callID string, call replayToolCall) (Message, s
 		ToolMeta:  meta,
 		Facts:     factsJSON,
 		Summary:   factsSummaryFromJSON(factsJSON),
+		RunID:     strings.TrimSpace(runID),
 		ToolPhase: tool.StepKindToolCompleted,
 	}
 	return msg, toolName, true
@@ -1358,13 +1364,14 @@ func heldGateCallsByRow(callIndex map[string]replayToolCall, callRow map[string]
 // replayHeldGateStepMessage is the running step live fed the reducer when the
 // gate's call started. The reducer draws nothing for it and seals the response
 // that issued the call (Reducer.reduceMessage), at the issuing row's time.
-func replayHeldGateStepMessage(call heldGateCall, at time.Time) Message {
+func replayHeldGateStepMessage(call heldGateCall, at time.Time, runID string) Message {
 	return Message{
 		Kind:      MsgKindTool,
 		StepID:    call.callID,
 		ToolName:  call.name,
 		ToolMeta:  tool.ToolMeta{ToolName: call.name, Status: "running"},
 		ToolPhase: event.RunEventToolStarted,
+		RunID:     strings.TrimSpace(runID),
 		Timestamp: at,
 	}
 }
@@ -2145,6 +2152,7 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 		Summary:   summary,
 		Facts:     json.RawMessage(factsJSON),
 		AgentID:   strings.TrimSpace(meta.AgentID),
+		RunID:     strings.TrimSpace(turn.RunID),
 		ToolPhase: tool.StepKindToolCompleted,
 		Duration:  time.Duration(turn.ExecDurationMs) * time.Millisecond,
 		FilePath:  filePath,
