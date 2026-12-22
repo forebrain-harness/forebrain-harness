@@ -14563,3 +14563,87 @@ func displayFactsOf(display *llm.ToolDisplayState) toolpkg.CardFacts {
 	facts, _ := toolpkg.ParseCardFacts([]byte(display.FactsJSON))
 	return facts
 }
+
+// A turn's ToolApprovalResume marker drives only that resume's snapshot replay
+// and continuation fence. Once replay runs — and for every tool the resumed
+// loop executes afterwards — a tool's context must read as ordinary work, or
+// nested runs mistake the parent turn's approval for their own resume and drop
+// their own input (which transcriptSession.build suppresses on a resume).
+func TestToolOrchestrationResumeDoesNotLeakResumeMarkerIntoTools(t *testing.T) {
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "gated", Destructive: true})
+	st.RegisterToolMeta(event.ToolMeta{Name: "probe", ReadOnly: true})
+
+	gated, err := llm.NewTool("gated", "approval-gated tool", func(ctx context.Context, _ *struct{}) (string, error) {
+		if toolpkg.ApprovedActionIDFromContext(ctx) == "" {
+			return "", &toolpkg.RequiresActionError{
+				ActionID: "act-1", ActionKind: "gated", ToolName: "gated", ToolInput: map[string]any{},
+			}
+		}
+		return "gated-ok", nil
+	})
+	if err != nil {
+		t.Fatalf("gated tool: %v", err)
+	}
+	var mu sync.Mutex
+	var probeResumeSeen []bool
+	probe, err := llm.NewTool("probe", "records resume marker", func(ctx context.Context, _ *struct{}) (string, error) {
+		mu.Lock()
+		probeResumeSeen = append(probeResumeSeen, toolpkg.ToolApprovalResumeFromContext(ctx) != nil)
+		mu.Unlock()
+		return "probe-ok", nil
+	})
+	if err != nil {
+		t.Fatalf("probe tool: %v", err)
+	}
+
+	// The gate parked a two-call batch with neither call answered, so resume
+	// replays the approved call-1 and runs the never-started call-2 behind it.
+	pending := llm.AssistantMessage(nil,
+		llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "gated", Arguments: `{}`}},
+		llm.ToolCall{ID: "call-2", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "probe", Arguments: `{}`}},
+	)
+	afterReplay := llm.AssistantMessage(nil, llm.ToolCall{
+		ID: "call-3", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "probe", Arguments: `{}`},
+	})
+	answer := llm.AssistantMessage([]llm.ContentPart{llm.Text("turn finished")})
+	inner := &scriptedRoundLLM{results: []*llm.Result{{Message: &afterReplay}, {Message: &answer}}}
+	wrapped := wrapToolOrchestrationLLM(inner, st)
+
+	begins, ends := 0, 0
+	resumeState := &toolpkg.ToolApprovalResumeState{
+		Session: []llm.Message{
+			llm.UserMessage(llm.Text("original task")),
+			pending,
+		},
+		BeginContinuation: func(context.Context) error { begins++; return nil },
+		EndContinuation:   func(context.Context) { ends++ },
+	}
+	ctx := toolpkg.WithApprovedActionID(context.Background(), "act-1")
+	ctx = toolpkg.WithToolApprovalResume(ctx, resumeState)
+	res, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("original task"))}, []*llm.Tool{gated, probe})
+	if err != nil {
+		t.Fatalf("resume Execute: %v", err)
+	}
+	if res == nil || res.Message == nil || llm.TextContent(res.Message.Parts...) != "turn finished" {
+		t.Fatalf("result = %+v, want the scripted answer", res)
+	}
+	mu.Lock()
+	seen := append([]bool(nil), probeResumeSeen...)
+	mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("probe ran %d times on resume, want twice (once in replay, once in the loop)", len(seen))
+	}
+	for i, got := range seen {
+		if got {
+			t.Fatalf("tool call %d saw the turn's ToolApprovalResume marker; resume state leaked into tool execution", i)
+		}
+	}
+	if begins != 1 || ends != 1 {
+		t.Fatalf("continuation fence begin/end = %d/%d, want 1/1", begins, ends)
+	}
+
+	if got := toolpkg.ToolApprovalResumeFromContext(toolpkg.WithToolApprovalResume(ctx, nil)); got != nil {
+		t.Fatalf("WithToolApprovalResume(ctx, nil) left marker %+v, want nil", got)
+	}
+}

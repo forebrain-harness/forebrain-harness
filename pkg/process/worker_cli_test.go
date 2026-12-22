@@ -856,3 +856,93 @@ func TestSubagentTurnModelPrefersTheRecord(t *testing.T) {
 		t.Fatalf("model = %q, want the conversation's model", got)
 	}
 }
+
+// A primary turn resumed from a tool approval (for example exit_plan_mode)
+// keeps running ordinary work after its replay finishes. A subagent_run it
+// dispatches in that remainder is a fresh child, not a resume of the child's
+// approval gate: its task must be persisted and sent in the child's first
+// model request.
+func TestSubagentDispatchedFromApprovalResumeReceivesTask(t *testing.T) {
+	const childTask = "CHILD_DISPATCH_TASK_MARKER_7c41 execute this exact instruction"
+	env, srv := envWithScriptedLLM(t, []scriptedReply{
+		{toolName: "subagent_run", toolArgs: `{"subagent_type":"general-purpose","title":"Child marker task","task":"` + childTask + `"}`},
+		{text: "child finished the marker task"},
+		{text: "parent integrated the child report"},
+	})
+	ctx := context.Background()
+	const conversationID = "conv-resume-spawns-child"
+	if err := env.deps().SessionStore.Ensure(ctx, conversationID, conversationID); err != nil {
+		t.Fatal(err)
+	}
+
+	// A resume whose parked call already has its result (the common remainder
+	// of an approval replay, e.g. after exit_plan_mode): snapshot is consumed
+	// without re-running tools, then the model continues with ordinary tools.
+	parkedAssistant := llm.AssistantMessage([]llm.ContentPart{llm.Text("checking")}, llm.ToolCall{
+		ID: "parked-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "read_file", Arguments: `{"file_path":"notes.txt"}`},
+	})
+	snapshot := []llm.Message{
+		llm.UserMessage(llm.Text("parent original request")),
+		parkedAssistant,
+		llm.ToolResultMessage("parked-1", llm.Text("ok")),
+	}
+	agBase := tool.WithToolApprovalResume(context.Background(), &tool.ToolApprovalResumeState{Session: snapshot})
+
+	res, _, err := run.Run(run.Options{
+		Runner:       env.Runner,
+		Hooks:        env.Hooks,
+		RunRT:        env.deps().RunRT,
+		AgBase:       agBase,
+		HC:           hook.HookContext{SessionID: conversationID, Channel: "chat", Trigger: "chat"},
+		Input:        "continue after approval",
+		PreviewMax:   4096,
+		CreateRunCtx: ctx,
+	})
+	if err != nil {
+		t.Fatalf("resumed parent run: %v", err)
+	}
+	if res == nil || res.TextContent() != "parent integrated the child report" {
+		t.Fatalf("parent result = %+v, want the scripted final answer", res)
+	}
+
+	bodies := srv.requestBodies()
+	if len(bodies) != 3 {
+		t.Fatalf("provider requests = %d, want 3 (parent subagent_run, child turn, parent answer)", len(bodies))
+	}
+	var sent struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(bodies[1]), &sent); err != nil {
+		t.Fatalf("decode child first request: %v", err)
+	}
+	foundTaskUserRow := false
+	for _, m := range sent.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(m.Content, &s); err == nil {
+			if strings.Contains(s, childTask) {
+				foundTaskUserRow = true
+			}
+			continue
+		}
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(m.Content, &parts); err == nil {
+			for _, p := range parts {
+				if strings.Contains(p.Text, childTask) {
+					foundTaskUserRow = true
+				}
+			}
+		}
+	}
+	if !foundTaskUserRow {
+		t.Fatalf("child's first request carried no task user message %q — subagent would report no task received", childTask)
+	}
+}

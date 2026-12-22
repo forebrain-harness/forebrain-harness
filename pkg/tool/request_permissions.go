@@ -603,12 +603,15 @@ type ToolApprovalResumeState struct {
 
 type toolApprovalResumeKey struct{}
 
+// WithToolApprovalResume attaches a resume state to ctx. A nil state clears
+// the marker (like WithApprovedActionID with ""), so a resume's replay and
+// fence users keep it on their own ctx while tools and later work do not.
 func WithToolApprovalResume(ctx context.Context, state *ToolApprovalResumeState) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if state == nil {
-		return ctx
+		return context.WithValue(ctx, toolApprovalResumeKey{}, (*ToolApprovalResumeState)(nil))
 	}
 	return context.WithValue(ctx, toolApprovalResumeKey{}, state)
 }

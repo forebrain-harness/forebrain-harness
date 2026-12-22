@@ -505,7 +505,10 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 				if beginErr := tool.BeginApprovalContinuation(ctx); beginErr != nil {
 					return nil, beginErr
 				}
-				toolCtx := withForkRuntimeSnapshot(ctx, session)
+				// The fence already opened on ctx above; the replayed calls are
+				// executions, not a resume — a subagent_run among them must carry
+				// its own task, not inherit this turn's replay marker.
+				toolCtx := withForkRuntimeSnapshot(tool.WithToolApprovalResume(ctx, nil), session)
 				replayResults, stoppedReplay := w.executeToolCalls(toolCtx, missing[1:], toolMap)
 				if stoppedReplay {
 					denialReplayStopped = true
@@ -574,6 +577,12 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		ctx = tool.WithApprovedActionID(ctx, "")
 		partialCapture.Set(session)
 	}
+	// Once the resume block is behind it, the rest of the turn is ordinary
+	// work — including runs this Execute never replayed because the snapshot
+	// was already consumed or empty. Strip the resume marker from the loop's
+	// context so tools the model emits now never inherit it; Begin/End fence
+	// calls above already ran on the original ctx.
+	ctx = tool.WithToolApprovalResume(ctx, nil)
 	// inFlightSteers carries the queued steers appended to the session for the
 	// next model call, held provisionally until that call begins producing output:
 	// sessionBeforeSteers is where they start, so a failed call can unwind them
@@ -1611,7 +1620,9 @@ func (w *toolOrchestrationLLM) replayPendingToolCalls(ctx context.Context, sessi
 	if beginErr := tool.BeginApprovalContinuation(ctx); beginErr != nil {
 		return beginErr
 	}
-	toolCtx := withForkRuntimeSnapshot(ctx, *session)
+	// Fence opened on ctx above; replayed tool executions must not carry the
+	// resume marker into nested runs of their own.
+	toolCtx := withForkRuntimeSnapshot(tool.WithToolApprovalResume(ctx, nil), *session)
 	approvedActionID := strings.TrimSpace(tool.ApprovedActionIDFromContext(toolCtx))
 	toolCtx = tool.WithApprovedActionID(toolCtx, "")
 	// The approval belongs to the first pending call alone: every call ahead
