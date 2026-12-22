@@ -1573,6 +1573,12 @@ func TestTestFilesCorrespondToProductionFiles(t *testing.T) {
 	}
 	var violations []string
 	for _, rel := range tests {
+		if !declaresTestEntryPoint(t, filepath.Join(root, rel)) {
+			// A file that declares no Test/Benchmark/Fuzz/Example/TestMain is a
+			// package-level test helper (a platform split of a helper, for
+			// example), not the unit-test file of a production file.
+			continue
+		}
 		want := strings.TrimSuffix(rel, "_test.go") + ".go"
 		if !production[want] {
 			violations = append(violations, rel+" has no "+filepath.Base(want)+" beside it")
@@ -1583,6 +1589,30 @@ func TestTestFilesCorrespondToProductionFiles(t *testing.T) {
 		t.Fatalf("every test file must be named after the production file it covers:\n%s",
 			strings.Join(violations, "\n"))
 	}
+}
+
+// declaresTestEntryPoint reports whether the file declares a function the
+// testing package treats as an entry point: TestX, BenchmarkX, FuzzX,
+// ExampleX or TestMain. A helper-only file answers false.
+func declaresTestEntryPoint(t *testing.T, path string) bool {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil {
+			continue
+		}
+		name := fn.Name.Name
+		for _, prefix := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // TestSurfacesGetToolStateFromTheEnvironment enforces the call-site half of R4:
