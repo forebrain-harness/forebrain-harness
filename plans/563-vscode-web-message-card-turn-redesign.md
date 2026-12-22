@@ -608,3 +608,56 @@ WIP, preserve it and report rather than reverting.
 - The tail pending-action surface remains deliberately visible. If a future
   request wants it attached to a historical turn, the action store needs a
   reliable turn/run association first; do not infer one from adjacent text.
+
+## Implementation Status
+
+- **Verdict**: APPROVE. All seven ordered tasks and the owner's additional
+  filename-suffix/type icon requirement are complete.
+- **Worktree / branch**: formerly `.worktrees/exec-563-message-card-turns`,
+  `exec-563-message-card-turns`; base `08d9a3af`; rebased final `a6691066`,
+  fast-forwarded into dev and removed. The branch and worktree are gone; dev is
+  not pushed.
+- **Commits (rebased)**: `e52aa6d0`, `64cfe78e`, `0ad613e3`, `68be2026`,
+  `802bfb89`, `a6691066`. Final diff: 35 files, +3807/−1195; no file overlap
+  with subsequent dev changes.
+- **Review reproduction**: the old real ThreadView failed the baseline with two
+  folds/two outside answers, escaped peer+diff, absolute path, wrapped actions,
+  white dark diff and missing inert. The revised real-observer test failed with
+  `expected false to be true`, Web observer release lacked runId, and 14 icon
+  assertions failed before their fixes. Each passed after the fix.
+- **Reviewer-run visual evidence**: final driver 26 scenarios, zero failures;
+  state directory `state/verify/cli-247eda8c-a087-49b9-b295-11bd6f957591/review-final/`.
+  It covers live/history, peer/process, approvals/refusals/errors, dark/light ×
+  320/360/460, prepend, keyboard inertness, four-file folding, Web 760px and ten
+  distinct deliverable glyphs. Cache evidence: 18000/18000 settled-turn reference
+  reuse over 60 deltas, only live rebuilds, same 301 fold DOM nodes, maximum
+  observed long task 71ms in the final idle run.
+- **Reviewer-run gates**: focused frontend 418 passed with no unhandled errors;
+  full frontend 218 files / 2080 tests; webview 13 files / 205 tests; both
+  typechecks and production builds; VS Code host 180 passed / 1 skipped plus
+  compile; real VS Code integration exit 0; Web E2E message-cards/subagent-cards/
+  artifacts 15 passed.
+- **Scope decisions**: `RunWorkedLine.vue` only adds the two class hooks used by
+  ActivityFold. `editors/vscode/src/integration/runTests.ts` schema 0→1 corrects
+  a pre-existing baseline mismatch (`pkg/state` was already v1). The new owner
+  icon ruling adds `frontend/src/lib/artifacts.ts` and its tests. Executor's
+  unauthorized plans/README change is reverted in the rebased `a6691066`;
+  reviewer owns the final index update.
+- **Execution-channel deviation**: after the executor's first delivery, three
+  `subagent_continue` calls returned cached reports and a same-model revision
+  dispatch twice received no task body. With the owner's explicit approval, the
+  reviewer implemented only the two peer-boundary fixes, icon mapping and test
+  cleanup in the same worktree, then independently reran the gates above.
+- **Test robustness**: `ConversationTurn.test.ts` now keeps its detached
+  Markdown owners mounted until Shiki's dynamic imports settle, then unmounts
+  them together; this removes the reproduced `loadLanguage` null rejection
+  without production changes or per-test timeouts.
+- **Post-rebase gates**: after rebasing onto dev `1bdc0567`, the real driver
+  again passed all 26 scenarios; full frontend 218 files / 2080 tests and
+  webview 13 files / 205 tests passed, and both typechecks/production builds
+  passed. The worktree was then fast-forward merged into dev `a6691066` and
+  removed together with its branch.
+- **Remaining limit**: real VS Code host integration passed, but no isolated VS
+  Code GUI screenshot was captured. Pixel evidence is the real Vue ThreadView in
+  Chrome plus real Web E2E; after merging/installing, the owner should do the
+  final VS Code sidebar visual pass.
