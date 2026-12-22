@@ -88,6 +88,42 @@ func TestRenderCatalogPutsTheProtocolBeforeTheList(t *testing.T) {
 	}
 }
 
+// TestCatalogUsageSaysALoadLastsTheConversation pins the one rule that keeps a
+// skill from being bought twice in one conversation. Spoken in turns alone
+// ("never act on a skill without loading it"), the protocol had a model that
+// matched the same skill again on a reviewer's second pass load it again —
+// the first copy was still in its context. The protocol must say the load
+// lasts the conversation, name both places a copy is already visible from,
+// and must no longer read as a per-turn obligation to load.
+func TestCatalogUsageSaysALoadLastsTheConversation(t *testing.T) {
+	out := RenderCatalog([]CatalogEntry{
+		{Name: "alpha", Description: "first", SkillFile: "/skills/alpha/SKILL.md"},
+	})
+	protocol := out[:strings.Index(out, "### Available skills")]
+	for _, want := range []string{
+		"- Once per conversation: A load lasts the whole conversation.",
+		"an earlier `skill` result",
+		"a message saying which skills are active in this conversation",
+		"do not load it again",
+		// The compaction case: a copy that fell out of the conversation is
+		// the one case a later turn must load again, and the rule has to
+		// leave that open rather than forbid every second load.
+		"never act on a skill whose instructions are not in this conversation",
+	} {
+		if !strings.Contains(protocol, want) {
+			t.Fatalf("protocol is missing %q:\n%s", want, protocol)
+		}
+	}
+	for _, stale := range []string{
+		"never act on a skill without loading it",
+		"Do not carry a skill into later turns",
+	} {
+		if strings.Contains(protocol, stale) {
+			t.Fatalf("protocol still carries the per-turn wording %q", stale)
+		}
+	}
+}
+
 // catalogBody returns just the skill list. The usage protocol is rendered
 // before the list, so the list runs from its heading to the end of the section.
 func catalogBody(t *testing.T, catalog string) string {

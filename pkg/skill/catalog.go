@@ -29,8 +29,18 @@ const catalogIntro = "A skill is a set of local instructions to follow that is s
 // the list, the obligation to consult a skill was reached only by a model that
 // had already read past the point where it decides what to do, which is how a
 // catalog full of matching skills ended up never being used at all.
-const catalogUsage = `- Trigger: Before starting the work, check the list below. If the user names a skill, or a skill's description matches the task, you must use that skill for this turn. Several matches mean use them all. Do not carry a skill into later turns unless it matches again there.
-- Loading: Call the ` + "`skill`" + ` tool with the skill's exact name from the list. It returns that skill's complete instructions plus the paths of the files bundled with it. Follow those instructions for this turn. A name and a description are not instructions — never act on a skill without loading it.
+//
+// A load is stated as lasting the whole conversation, not the turn. The rules
+// used to speak only in turns — "must use that skill for this turn", "never act
+// on a skill without loading it" — and a model that dutifully matched the same
+// skill again on a later turn of one conversation (a reviewer's second and
+// third pass over one plan) loaded it again each time: the earlier result was
+// still in its context, so every re-load paid the skill's bytes again for
+// nothing. A compaction keeps the blocks (pkg/assembly re-attaches them), so
+// the copy the conversation holds is the one to follow until it is gone.
+const catalogUsage = `- Trigger: Before starting the work, check the list below. If the user names a skill, or a skill's description matches the task, you must use that skill for this turn. Several matches mean use them all. A skill applies to a later turn only when that turn matches it again — do not keep applying it to turns that do not.
+- Loading: Call the ` + "`skill`" + ` tool with the skill's exact name from the list. It returns that skill's complete instructions plus the paths of the files bundled with it. Follow those instructions for this turn. A name and a description are not instructions — never act on a skill whose instructions are not in this conversation.
+- Once per conversation: A load lasts the whole conversation. When a turn matches a skill whose instructions are already here — an earlier ` + "`skill`" + ` result, or a block of a message saying which skills are active in this conversation — that skill is loaded: follow the copy you already have and do not load it again. Load only a skill this conversation has not loaded yet.
 - Bundled files: Resolve every relative path in a skill's instructions against that skill's own directory, which the load reports. Read a ` + "`references/`" + ` file yourself before acting on it, and do not delegate reading or interpreting skill instructions to a subagent — a subagent may still do task work the skill allows. Run or patch a ` + "`scripts/`" + ` file instead of retyping it, and reuse an ` + "`assets/`" + ` template instead of recreating it.
 - Restraint: Load the smallest set of skills that covers the request, and only the bundled files those skills route you to. Do not chase references deeper than the task needs.
 - Missing or unusable: If a named skill is not in the list, or the load fails, or the instructions cannot be applied cleanly, say so in one line and continue with the best fallback.
