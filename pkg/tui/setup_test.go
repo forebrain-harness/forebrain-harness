@@ -8093,24 +8093,28 @@ func TestTUIParseCapTokenCount(t *testing.T) {
 	}
 }
 
-// Default request budgets are separate from the vendor's maximum: Max output
-// defaults to min(catalog maximum, 32000) and only a declared maximum caps it.
+// Default prefill echoes the declared output itself (32000 only when unstated)
+// and Context default/Maximum is the declared context (1M when unstated);
+// clear value stays min(output, 32000) so entering it clears to the same runtime.
 func TestTUICapDefaultBudgetAndMaximum(t *testing.T) {
 	for _, tc := range []struct {
-		name                 string
-		kind                 capKind
-		catalog              tokenLimitCatalog
-		wantDefault, wantMax int64
+		name                            string
+		kind                            capKind
+		catalog                         tokenLimitCatalog
+		wantDefault, wantClear, wantMax int64
 	}{
-		{"context 128000", capContextWindow, tokenLimitCatalog{ContextWindow: 128000, MaxOutput: 131072}, 128000, 0},
-		{"context without catalog", capContextWindow, tokenLimitCatalog{}, 1000000, 0},
-		{"output catalog 131072", capMaxOutput, tokenLimitCatalog{MaxOutput: 131072}, 32000, 131072},
-		{"output catalog 8192", capMaxOutput, tokenLimitCatalog{ContextWindow: 128000, MaxOutput: 8192}, 8192, 8192},
-		{"output unknown catalog", capMaxOutput, tokenLimitCatalog{ContextWindow: 128000}, 32000, 0},
+		{"context 128000", capContextWindow, tokenLimitCatalog{ContextWindow: 128000, MaxOutput: 131072}, 128000, 128000, 128000},
+		{"context without catalog", capContextWindow, tokenLimitCatalog{}, 1000000, 1000000, 1000000},
+		{"output catalog 131072", capMaxOutput, tokenLimitCatalog{MaxOutput: 131072}, 131072, 32000, 131072},
+		{"output catalog 8192", capMaxOutput, tokenLimitCatalog{ContextWindow: 128000, MaxOutput: 8192}, 8192, 8192, 8192},
+		{"output unknown catalog", capMaxOutput, tokenLimitCatalog{ContextWindow: 128000}, 32000, 32000, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := capOfficialValue(tc.kind, tc.catalog); got != tc.wantDefault {
 				t.Fatalf("default = %d, want %d", got, tc.wantDefault)
+			}
+			if got := capClearValue(tc.kind, tc.catalog); got != tc.wantClear {
+				t.Fatalf("clear value = %d, want %d", got, tc.wantClear)
 			}
 			if got := capMaximumFor(tc.kind, tc.catalog); got != tc.wantMax {
 				t.Fatalf("maximum = %d, want %d", got, tc.wantMax)
@@ -8236,21 +8240,23 @@ func TestTUIKeyedFlowAsksContextWindowThenMaxOutput(t *testing.T) {
 		case strings.HasPrefix(label, "Context window\n"):
 			contextIdx = i
 			if !strings.Contains(label, "Set the context window for openai/gpt-5.") ||
-				!strings.Contains(label, "Default 128000. Enter whole tokens or K/M") {
+				!strings.Contains(label, "Default 128000. Maximum 128000. Enter whole tokens or K/M") {
 				t.Fatalf("context title = %q", label)
 			}
 			if got := selector.inputDefaults[i]; got != "128000" {
 				t.Fatalf("context prefill = %q, want 128000", got)
 			}
+			assertNoCatalogWord(t, label)
 		case strings.HasPrefix(label, "Max output\n"):
 			maxIdx = i
 			if !strings.Contains(label, "Set the per-response token budget for openai/gpt-5.") ||
-				!strings.Contains(label, "Default 32000. Catalog maximum 32768. Enter whole tokens or K/M") {
+				!strings.Contains(label, "Default 32768. Maximum 32768. Enter whole tokens or K/M") {
 				t.Fatalf("max output title = %q", label)
 			}
-			if got := selector.inputDefaults[i]; got != "32000" {
-				t.Fatalf("max output prefill = %q, want default 32000 (not catalog maximum 32768)", got)
+			if got := selector.inputDefaults[i]; got != "32768" {
+				t.Fatalf("max output prefill = %q, want raw declared output 32768", got)
 			}
+			assertNoCatalogWord(t, label)
 		}
 	}
 	if contextIdx < 0 || maxIdx != contextIdx+1 {
@@ -8296,15 +8302,165 @@ func TestTUICapTokenInputRejectsAboveCatalogMaximum(t *testing.T) {
 	if len(titles) != 2 {
 		t.Fatalf("Max output Input calls = %d (titles %v, select labels %v), want a re-ask after 256000", len(titles), titles, selector.selectLabels)
 	}
-	if !strings.Contains(titles[1], "exceeds the catalog maximum 131072") {
-		t.Fatalf("second Max output title = %q, want the catalog-maximum reason", titles[1])
+	if !strings.Contains(titles[1], "256000 exceeds the maximum 131072. Enter a smaller value, or 131072 for the default.") {
+		t.Fatalf("second Max output title = %q, want the exceeds-maximum reason", titles[1])
 	}
+	assertNoCatalogWord(t, titles...)
 	if defaults[1] != "256000" {
 		t.Fatalf("second Max output default = %q, want the rejected draft 256000", defaults[1])
 	}
 	if !setup.maxOutput.answered || setup.maxOutput.value != 131072 || setup.maxOutput.mode != capModeOverride {
 		t.Fatalf("answer = %+v, want the 131072 override", setup.maxOutput)
 	}
+}
+
+// GLM Max default is 131072: accepting it writes an explicit 131072 override to
+// Options, DB and the wire request, while entering 32000 clears to runtime 32000.
+func TestTUICapGLMDefaultWritesExplicitOutputAndWire(t *testing.T) {
+	rt := func(cfg PromptConfig) process.Context {
+		return process.Context{Home: cfg.Home, ConfigPath: cfg.ConfigPath, Config: appcfg.Root{}}
+	}
+
+	t.Run("GLM accept Max default 131072 writes Options DB and wire 131072", func(t *testing.T) {
+		installTokenLimitCatalog(t, `{"zhipuai/glm-5.4": {"id": "zhipuai/glm-5.4", "limit": {"context": 1000000, "output": 131072}}}`)
+		selector := &fakeSelector{}
+		cfg := setupTestConfig(t, selector)
+		setup := apiKeyEffortSetup(cfg, "zhipuai", "glm-5.4", "https://open.bigmodel.cn/api/coding/paas/v4")
+		setup.apiKey = "sk-local-test"
+		defer setup.closeState()
+		if ok, err := setup.promptContextWindow(); err != nil || !ok {
+			t.Fatalf("promptContextWindow ok=%t err=%v", ok, err)
+		}
+		if ok, err := setup.promptMaxOutput(); err != nil || !ok {
+			t.Fatalf("promptMaxOutput ok=%t err=%v", ok, err)
+		}
+		if selector.inputDefaults[0] != "1000000" || selector.inputDefaults[1] != "131072" {
+			t.Fatalf("prefills = %v, want Context 1000000 and Max 131072", selector.inputDefaults)
+		}
+		if !strings.Contains(selector.inputLabels[0], "Default 1000000. Maximum 1000000.") ||
+			!strings.Contains(selector.inputLabels[1], "Default 131072. Maximum 131072.") {
+			t.Fatalf("titles = %v, want Default == Maximum 1000000 and Default == Maximum 131072", selector.inputLabels)
+		}
+		assertNoCatalogWord(t, selector.inputLabels...)
+		if setup.maxOutput.mode != capModeOverride || setup.maxOutput.value != 131072 {
+			t.Fatalf("Max answer = %+v, want explicit override 131072", setup.maxOutput)
+		}
+		opts := setup.options()
+		if opts.CapMaxOutput == nil || *opts.CapMaxOutput != 131072 || opts.ClearCapMaxOutput {
+			t.Fatalf("Options CapMaxOutput = %v clear=%t, want explicit 131072 override", opts.CapMaxOutput, opts.ClearCapMaxOutput)
+		}
+		rep, err := process.Execute(rt(cfg), opts)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := readRow(t, cfg, rep.ModelID)
+		if row.CapMaxOutput == nil || *row.CapMaxOutput != 131072 {
+			t.Fatalf("DB cap_max_output = %v, want explicit 131072", row.CapMaxOutput)
+		}
+		assertRuntimeTokenLimits(t, row, 1000000, 131072)
+		assertWireMaxTokens(t, row, 131072)
+		facts := setup.reviewFacts()
+		if !containsFact(facts, "Max output", "131072") || !containsFact(facts, "Context window", "1000000") {
+			t.Fatalf("review facts = %+v, want 1000000 and 131072", facts)
+		}
+		for _, f := range facts {
+			if f.Label == "Context window" || f.Label == "Max output" {
+				assertNoCatalogWord(t, f.Label, f.Value)
+			}
+		}
+	})
+
+	t.Run("GLM typing 32000 clears override and runs and sends 32000", func(t *testing.T) {
+		installTokenLimitCatalog(t, `{"zhipuai/glm-5.4": {"id": "zhipuai/glm-5.4", "limit": {"context": 1000000, "output": 131072}}}`)
+		selector := &fakeSelector{inputs: []string{"32000"}}
+		cfg := setupTestConfig(t, selector)
+		seedEffortRow(t, cfg, process.LLMModelInput{
+			Provider: "zhipuai", Model: "glm-5.4", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4",
+			APIKey: strPtrTUI("sk-old"), CapMaxOutput: int64PtrTUI(50000),
+		})
+		setup := apiKeyEffortSetup(cfg, "zhipuai", "glm-5.4", "https://open.bigmodel.cn/api/coding/paas/v4")
+		setup.apiKey = "sk-local-test"
+		defer setup.closeState()
+		if ok, err := setup.promptMaxOutput(); err != nil || !ok {
+			t.Fatalf("promptMaxOutput ok=%t err=%v", ok, err)
+		}
+		if setup.maxOutput.mode != capModeClear || setup.maxOutput.value != 32000 {
+			t.Fatalf("answer = %+v, want clear at 32000", setup.maxOutput)
+		}
+		opts := setup.options()
+		if opts.CapMaxOutput != nil || !opts.ClearCapMaxOutput {
+			t.Fatalf("Options CapMaxOutput = %v clear=%t, want clear", opts.CapMaxOutput, opts.ClearCapMaxOutput)
+		}
+		rep, err := process.Execute(rt(cfg), opts)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := readRow(t, cfg, rep.ModelID)
+		if row.CapMaxOutput != nil {
+			t.Fatalf("DB cap_max_output = %v, want nil after clear", *row.CapMaxOutput)
+		}
+		if got := llm.OutputTokenCap(row.Provider, row.Model, 0); int64(got) != 32000 {
+			t.Fatalf("OutputTokenCap after clear = %d, want 32000", got)
+		}
+		assertWireMaxTokens(t, row, 32000)
+	})
+
+	t.Run("output <= 32000 prefills output and clear runs that output", func(t *testing.T) {
+		installTokenLimitCatalog(t, `{"openai/small-out": {"id": "openai/small-out", "limit": {"context": 128000, "output": 8192}}}`)
+		selector := &fakeSelector{}
+		cfg := setupTestConfig(t, selector)
+		setup := apiKeyEffortSetup(cfg, "openai", "small-out", "https://api.openai.com/v1")
+		setup.apiKey = "sk-local-test"
+		defer setup.closeState()
+		if ok, err := setup.promptMaxOutput(); err != nil || !ok {
+			t.Fatalf("promptMaxOutput ok=%t err=%v", ok, err)
+		}
+		if selector.inputDefaults[0] != "8192" || !strings.Contains(selector.inputLabels[0], "Default 8192. Maximum 8192.") {
+			t.Fatalf("prefill=%q title=%q, want 8192 and Default 8192. Maximum 8192.", selector.inputDefaults[0], selector.inputLabels[0])
+		}
+		assertNoCatalogWord(t, selector.inputLabels[0])
+		if setup.maxOutput.mode != capModeClear || setup.maxOutput.value != 8192 {
+			t.Fatalf("answer = %+v, want clear at default==clear value 8192", setup.maxOutput)
+		}
+		rep, err := process.Execute(rt(cfg), setup.options())
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := readRow(t, cfg, rep.ModelID)
+		if row.CapMaxOutput != nil {
+			t.Fatalf("DB cap_max_output = %v, want cleared", row.CapMaxOutput)
+		}
+		if got := llm.OutputTokenCap(row.Provider, row.Model, 0); int64(got) != 8192 {
+			t.Fatalf("OutputTokenCap after clear = %d, want 8192 (== output)", got)
+		}
+		assertWireMaxTokens(t, row, 8192)
+	})
+
+	t.Run("unknown model defaults to 32000 with no Maximum and runs 32000", func(t *testing.T) {
+		installTokenLimitCatalog(t, `{}`)
+		selector := &fakeSelector{}
+		cfg := setupTestConfig(t, selector)
+		setup := apiKeyEffortSetup(cfg, "openai", "unknown-output-model", "https://api.openai.com/v1")
+		setup.apiKey = "sk-local-test"
+		defer setup.closeState()
+		if ok, err := setup.promptMaxOutput(); err != nil || !ok {
+			t.Fatalf("promptMaxOutput ok=%t err=%v", ok, err)
+		}
+		if selector.inputDefaults[0] != "32000" || !strings.Contains(selector.inputLabels[0], "Default 32000.") ||
+			strings.Contains(selector.inputLabels[0], "Maximum") {
+			t.Fatalf("prefill=%q title=%q, want Default 32000 and no Maximum", selector.inputDefaults[0], selector.inputLabels[0])
+		}
+		assertNoCatalogWord(t, selector.inputLabels[0])
+		rep, err := process.Execute(rt(cfg), setup.options())
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := readRow(t, cfg, rep.ModelID)
+		if got := llm.OutputTokenCap(row.Provider, row.Model, 0); int64(got) != 32000 {
+			t.Fatalf("OutputTokenCap for unknown = %d, want 32000", got)
+		}
+		assertWireMaxTokens(t, row, 32000)
+	})
 }
 
 // A setup whose token-limit pages were never answered states nothing about
@@ -8446,34 +8602,7 @@ func TestTUICustomFlowUsesCatalogProviderForTokenCaps(t *testing.T) {
 		assertRuntimeTokenLimits(t, row, 60000, 8192)
 
 		// And the Chat Completions wire request itself carries max_tokens 8192.
-		configRow, err := row.ConfigRow()
-		if err != nil {
-			t.Fatalf("config row: %v", err)
-		}
-		projected := appcfg.ProviderFromModelRow(configRow)
-		bodyCh := make(chan []byte, 1)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			b, _ := io.ReadAll(r.Body)
-			bodyCh <- b
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("data: [DONE]\n\n"))
-		}))
-		defer srv.Close()
-		llmClient, err := run.NewLLMFromYAML(&run.LLMProviderYAML{
-			Provider: projected.Provider, Model: projected.Model, APIKey: "sk-vendor",
-			BaseURL: srv.URL, APIPath: appcfg.APIPathChatCompletions, MaxOutputTokens: projected.MaxOutputTokens,
-		})
-		if err != nil {
-			t.Fatalf("NewLLMFromYAML: %v", err)
-		}
-		_, _ = llmClient.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
-		body := <-bodyCh
-		var reqBody struct {
-			MaxTokens int `json:"max_tokens"`
-		}
-		if err := json.Unmarshal(body, &reqBody); err != nil || reqBody.MaxTokens != 8192 {
-			t.Fatalf("wire max_tokens = %d (err %v, body %s), want 8192", reqBody.MaxTokens, err, body)
-		}
+		assertWireMaxTokens(t, row, 8192)
 	})
 }
 
@@ -8527,6 +8656,8 @@ func TestTUIContextWindowAndMaxOutputClearOldOverride(t *testing.T) {
 			t.Fatalf("row window = %v output = %v, want both cleared", row.CapContextWindow, row.CapMaxOutput)
 		}
 		assertRuntimeTokenLimits(t, row, 128000, 0)
+		assertWireMaxTokens(t, row, 32000)
+		assertNoCatalogWord(t, selector.inputLabels[1], selector.inputLabels[2])
 	})
 
 	t.Run("exact values write their exact counts without snapping", func(t *testing.T) {
@@ -8590,6 +8721,10 @@ func TestTUICapsKeepStoredOverLimitPrefill(t *testing.T) {
 		if got := selector.inputDefaults[0]; got != "131072" {
 			t.Fatalf("max output prefill = %q, want capped effective 131072, not stored 256000", got)
 		}
+		if !strings.Contains(selector.inputLabels[0], "Default 131072. Maximum 131072.") {
+			t.Fatalf("max output title = %q, want Default 131072. Maximum 131072.", selector.inputLabels[0])
+		}
+		assertNoCatalogWord(t, selector.inputLabels[0])
 		if setup.maxOutput.mode != capModeKeepStored || setup.maxOutput.value != 131072 {
 			t.Fatalf("answer = %+v, want keepStored at 131072", setup.maxOutput)
 		}
@@ -8612,6 +8747,7 @@ func TestTUICapsKeepStoredOverLimitPrefill(t *testing.T) {
 			t.Fatalf("DB cap_max_output = %v, want stored 256000 unchanged", row.CapMaxOutput)
 		}
 		assertRuntimeTokenLimits(t, row, 1000000, 131072)
+		assertWireMaxTokens(t, row, 131072)
 		if facts := setup.reviewFacts(); !containsFact(facts, "Max output", "131072") {
 			t.Fatalf("review facts = %+v, want exact Max output 131072", facts)
 		}
@@ -8641,12 +8777,43 @@ func TestTUICapsKeepStoredOverLimitPrefill(t *testing.T) {
 	})
 }
 
-// Context window has no catalog ceiling or keepStored: a stored value is
-// prefilled verbatim and typed values above the catalog context are allowed.
-func TestTUICapContextUnboundedAndExactPrefill(t *testing.T) {
-	installTokenLimitCatalog(t, `{"openai/ctx-model": {"id": "openai/ctx-model", "limit": {"context": 131072, "output": 32768}}}`)
+// Context Maximum equals its default (catalog context or 1M): input above
+// Maximum is rejected on the page. An over-limit stored Context opens on the
+// capped Maximum and accepting it writes an explicit Maximum override.
+func TestTUICapContextMaximumAndOverLimitStored(t *testing.T) {
+	rt := func(cfg PromptConfig) process.Context {
+		return process.Context{Home: cfg.Home, ConfigPath: cfg.ConfigPath, Config: appcfg.Root{}}
+	}
 
-	t.Run("stored 150000 prefills verbatim and writes back as override", func(t *testing.T) {
+	t.Run("Context rejects values above Maximum without any Catalog word", func(t *testing.T) {
+		installTokenLimitCatalog(t, `{"openai/ctx-model": {"id": "openai/ctx-model", "limit": {"context": 131072, "output": 32768}}}`)
+		selector := &fakeSelector{inputs: []string{"2000000", "2M", "65536"}}
+		cfg := setupTestConfig(t, selector)
+		setup := apiKeyEffortSetup(cfg, "openai", "ctx-model", "https://api.openai.com/v1")
+		defer setup.closeState()
+		if ok, err := setup.promptContextWindow(); err != nil || !ok {
+			t.Fatalf("promptContextWindow ok=%t err=%v", ok, err)
+		}
+		if len(selector.inputLabels) != 3 || selector.inputDefaults[0] != "131072" ||
+			selector.inputDefaults[1] != "2000000" || selector.inputDefaults[2] != "2M" {
+			t.Fatalf("Input calls labels=%v defaults=%v, want two rejected over-limit drafts then accept", selector.inputLabels, selector.inputDefaults)
+		}
+		if !strings.Contains(selector.inputLabels[0], "Default 131072. Maximum 131072.") {
+			t.Fatalf("initial Context title = %q, want Default 131072. Maximum 131072.", selector.inputLabels[0])
+		}
+		for _, title := range selector.inputLabels[1:] {
+			if !strings.Contains(title, "exceeds the maximum 131072. Enter a smaller value, or 131072 for the default.") {
+				t.Fatalf("Context over-limit title = %q, want exceeds the maximum 131072 reason", title)
+			}
+		}
+		assertNoCatalogWord(t, selector.inputLabels...)
+		if setup.contextWindow.mode != capModeOverride || setup.contextWindow.value != 65536 {
+			t.Fatalf("answer = %+v, want accepted 65536 override", setup.contextWindow)
+		}
+	})
+
+	t.Run("stored Context above Maximum accepts explicit Maximum override", func(t *testing.T) {
+		installTokenLimitCatalog(t, `{"openai/ctx-model": {"id": "openai/ctx-model", "limit": {"context": 131072, "output": 32768}}}`)
 		selector := &fakeSelector{}
 		cfg := setupTestConfig(t, selector)
 		seedEffortRow(t, cfg, process.LLMModelInput{
@@ -8654,38 +8821,35 @@ func TestTUICapContextUnboundedAndExactPrefill(t *testing.T) {
 			APIKey: strPtrTUI("sk-old"), CapContextWindow: int64PtrTUI(150000),
 		})
 		setup := apiKeyEffortSetup(cfg, "openai", "ctx-model", "https://api.openai.com/v1")
+		setup.apiKey = "sk-local-test"
 		defer setup.closeState()
 		if ok, err := setup.promptContextWindow(); err != nil || !ok {
 			t.Fatalf("promptContextWindow ok=%t err=%v", ok, err)
 		}
-		if got := selector.inputDefaults[0]; got != "150000" {
-			t.Fatalf("context prefill = %q, want exact stored 150000 (not capped to 131072)", got)
+		if got := selector.inputDefaults[0]; got != "131072" {
+			t.Fatalf("context prefill = %q, want capped Maximum 131072 for stored 150000", got)
 		}
-		if setup.contextWindow.mode != capModeOverride || setup.contextWindow.value != 150000 {
-			t.Fatalf("answer = %+v, want override 150000", setup.contextWindow)
+		assertNoCatalogWord(t, selector.inputLabels[0])
+		if setup.contextWindow.mode != capModeOverride || setup.contextWindow.value != 131072 {
+			t.Fatalf("answer = %+v, want explicit override 131072 (not keepStored or clear)", setup.contextWindow)
+		}
+		opts := setup.options()
+		if opts.CapContextWindow == nil || *opts.CapContextWindow != 131072 || opts.ClearCapContextWindow {
+			t.Fatalf("Options CapContextWindow = %v clear=%t, want explicit 131072 override", opts.CapContextWindow, opts.ClearCapContextWindow)
+		}
+		rep, err := process.Execute(rt(cfg), opts)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := readRow(t, cfg, rep.ModelID)
+		if row.CapContextWindow == nil || *row.CapContextWindow != 131072 {
+			t.Fatalf("DB cap_context_window = %v, want explicit 131072", row.CapContextWindow)
+		}
+		assertRuntimeTokenLimits(t, row, 131072, 0)
+		if facts := setup.reviewFacts(); !containsFact(facts, "Context window", "131072") {
+			t.Fatalf("review facts = %+v, want Context window 131072", facts)
 		}
 	})
-
-	for _, tc := range []struct {
-		name, input string
-		want        int64
-	}{
-		{"above catalog context accepted", "2000000", 2000000},
-		{"K suffix exact multiple", "128K", 128000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selector := &fakeSelector{inputs: []string{tc.input}}
-			cfg := setupTestConfig(t, selector)
-			setup := apiKeyEffortSetup(cfg, "openai", "ctx-model", "https://api.openai.com/v1")
-			defer setup.closeState()
-			if ok, err := setup.promptContextWindow(); err != nil || !ok {
-				t.Fatalf("promptContextWindow ok=%t err=%v", ok, err)
-			}
-			if setup.contextWindow.value != tc.want || setup.contextWindow.mode != capModeOverride {
-				t.Fatalf("answer = %+v, want override %d", setup.contextWindow, tc.want)
-			}
-		})
-	}
 }
 
 // Without a catalog entry, Context defaults to 1000000 and Max output to
@@ -8705,15 +8869,16 @@ func TestTUIContextWindowDefaultsWithoutCatalog(t *testing.T) {
 	if got := selector.inputDefaults[0]; got != "1000000" {
 		t.Fatalf("context prefill = %q, want 1000000", got)
 	}
-	if !strings.Contains(selector.inputLabels[0], "Default 1000000.") || strings.Contains(selector.inputLabels[0], "Catalog maximum") {
-		t.Fatalf("context title = %q", selector.inputLabels[0])
+	if !strings.Contains(selector.inputLabels[0], "Default 1000000. Maximum 1000000.") {
+		t.Fatalf("context title = %q, want Default 1000000. Maximum 1000000.", selector.inputLabels[0])
 	}
 	if got := selector.inputDefaults[1]; got != "32000" {
 		t.Fatalf("max output prefill = %q, want 32000 (not 1M)", got)
 	}
-	if !strings.Contains(selector.inputLabels[1], "Default 32000.") || strings.Contains(selector.inputLabels[1], "Catalog maximum") {
-		t.Fatalf("max output title = %q, want Default 32000 and no catalog maximum", selector.inputLabels[1])
+	if !strings.Contains(selector.inputLabels[1], "Default 32000.") || strings.Contains(selector.inputLabels[1], "Maximum") {
+		t.Fatalf("max output title = %q, want Default 32000 and no Maximum", selector.inputLabels[1])
 	}
+	assertNoCatalogWord(t, selector.inputLabels...)
 	opts := setup.options()
 	if opts.CapContextWindow != nil || opts.CapMaxOutput != nil {
 		t.Fatalf("options = %+v, want no override written for the defaults", opts)
@@ -8726,25 +8891,26 @@ func TestTUIContextWindowDefaultsWithoutCatalog(t *testing.T) {
 	}
 }
 
-// Max output page text states the real default (32000 unless a smaller
-// catalog maximum binds) and states Catalog maximum only when declared.
+// Max output page text echoes Default == Maximum == declared output when
+// declared, and Default 32000 with no Maximum clause when undeclared; neither
+// ever contains the word Catalog (any case).
 func TestTUICapMaxOutputPageDefaultAndMaximumText(t *testing.T) {
 	for _, tc := range []struct {
 		name, catalog string
-		wantDefault   string
+		wantPrefill   string
+		wantHead      string
 		wantMaximum   bool
-		wantMaxText   string
 	}{
-		{"catalog 131072 defaults to 32000", `{"openai/p": {"id":"openai/p","limit":{"context":1000000,"output":131072}}}`, "32000", true, "Catalog maximum 131072."},
-		{"catalog 8192 defaults to 8192", `{"openai/p": {"id":"openai/p","limit":{"context":128000,"output":8192}}}`, "8192", true, "Catalog maximum 8192."},
-		{"unknown model defaults to 32000 without maximum", `{}`, "32000", false, ""},
+		{"output 131072 defaults to 131072", `{"openai/p": {"id":"openai/p","limit":{"context":1000000,"output":131072}}}`, "131072", "Default 131072. Maximum 131072.", true},
+		{"output 8192 defaults to 8192", `{"openai/p": {"id":"openai/p","limit":{"context":128000,"output":8192}}}`, "8192", "Default 8192. Maximum 8192.", true},
+		{"unknown model defaults to 32000 without Maximum", `{}`, "32000", "Default 32000.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installTokenLimitCatalog(t, tc.catalog)
 			cfg := setupTestConfig(t, &fakeSelector{})
 			model := "p"
 			if tc.catalog == `{}` {
-				model = "no-catalog-model"
+				model = "mystery-model"
 			}
 			setup := apiKeyEffortSetup(cfg, "openai", model, "https://api.openai.com/v1")
 			defer setup.closeState()
@@ -8752,18 +8918,17 @@ func TestTUICapMaxOutputPageDefaultAndMaximumText(t *testing.T) {
 				t.Fatalf("promptMaxOutput ok=%t err=%v", ok, err)
 			}
 			selector := cfg.Selector.(*fakeSelector)
-			if got := selector.inputDefaults[0]; got != tc.wantDefault {
-				t.Fatalf("prefill = %q, want %s", got, tc.wantDefault)
+			title := selector.inputLabels[0]
+			if got := selector.inputDefaults[0]; got != tc.wantPrefill {
+				t.Fatalf("prefill = %q, want %s", got, tc.wantPrefill)
 			}
-			if !strings.Contains(selector.inputLabels[0], "Default "+tc.wantDefault+".") {
-				t.Fatalf("title = %q, want Default %s.", selector.inputLabels[0], tc.wantDefault)
+			if !strings.Contains(title, tc.wantHead) {
+				t.Fatalf("title = %q, want %s", title, tc.wantHead)
 			}
-			if tc.wantMaximum && !strings.Contains(selector.inputLabels[0], tc.wantMaxText) {
-				t.Fatalf("title = %q, want %s", selector.inputLabels[0], tc.wantMaxText)
+			if !tc.wantMaximum && strings.Contains(title, "Maximum") {
+				t.Fatalf("title = %q, want no Maximum clause", title)
 			}
-			if !tc.wantMaximum && strings.Contains(selector.inputLabels[0], "Catalog maximum") {
-				t.Fatalf("title = %q, want no Catalog maximum clause", selector.inputLabels[0])
-			}
+			assertNoCatalogWord(t, title)
 		})
 	}
 }
@@ -8881,7 +9046,7 @@ func TestTUICapsIdentityResetsOnModelOrEndpointChange(t *testing.T) {
 		if _, ok := setup.answeredCap(capContextWindow, setup.effortTargetFor()); ok {
 			t.Fatal("model-b inherited model-a's context-window answer")
 		}
-		selector.inputs = []string{"100000"}
+		selector.inputs = []string{"32000"}
 		selector.inputIdx = 0
 		selector.inputLabels, selector.inputDefaults = nil, nil
 		if ok, err := setup.promptContextWindow(); err != nil || !ok {
@@ -8890,8 +9055,8 @@ func TestTUICapsIdentityResetsOnModelOrEndpointChange(t *testing.T) {
 		if got := selector.inputDefaults[0]; got != "64000" {
 			t.Fatalf("prefill on model-b = %q, want model-b's default 64000", got)
 		}
-		if setup.contextWindow.mode != capModeOverride || setup.contextWindow.value != 100000 {
-			t.Fatalf("answer = %+v, want model-b's 100000 override", setup.contextWindow)
+		if setup.contextWindow.mode != capModeOverride || setup.contextWindow.value != 32000 {
+			t.Fatalf("answer = %+v, want model-b's 32000 override", setup.contextWindow)
 		}
 	})
 
@@ -8913,11 +9078,11 @@ func TestTUICapsIdentityResetsOnModelOrEndpointChange(t *testing.T) {
 		if ok, err := setup.promptMaxOutput(); err != nil || !ok {
 			t.Fatalf("second promptMaxOutput ok=%t err=%v", ok, err)
 		}
-		if got := selector.inputDefaults[0]; got != "32000" {
-			t.Fatalf("prefill on the new endpoint = %q, want the default 32000", got)
+		if got := selector.inputDefaults[0]; got != "32768" {
+			t.Fatalf("prefill on the new endpoint = %q, want declared output default 32768", got)
 		}
-		if setup.maxOutput.mode != capModeClear || setup.maxOutput.value != 32000 {
-			t.Fatalf("answer = %+v, want the default 32000 clear", setup.maxOutput)
+		if setup.maxOutput.mode != capModeOverride || setup.maxOutput.value != 32768 {
+			t.Fatalf("answer = %+v, want override 32768 (clear value is 32000)", setup.maxOutput)
 		}
 	})
 
@@ -8991,7 +9156,7 @@ func TestTUISubscriptionFlowSkipsTokenCaps(t *testing.T) {
 // unanswered page), never rounded K/M labels.
 func TestTUICapReviewShowsExactIntegers(t *testing.T) {
 	installTokenLimitCatalog(t, `{"openai/review-model": {"id": "openai/review-model", "limit": {"context": 128000, "output": 131072}}}`)
-	selector := &fakeSelector{inputs: []string{"150000", "131071"}}
+	selector := &fakeSelector{inputs: []string{"96001", "131071"}}
 	cfg := setupTestConfig(t, selector)
 	setup := apiKeyEffortSetup(cfg, "openai", "review-model", "https://api.openai.com/v1")
 	defer setup.closeState()
@@ -9002,8 +9167,54 @@ func TestTUICapReviewShowsExactIntegers(t *testing.T) {
 		t.Fatalf("promptMaxOutput ok=%t err=%v", ok, err)
 	}
 	facts := setup.reviewFacts()
-	if !containsFact(facts, "Context window", "150000") || !containsFact(facts, "Max output", "131071") {
-		t.Fatalf("review facts = %+v, want exact 150000 and 131071 (no rounding)", facts)
+	if !containsFact(facts, "Context window", "96001") || !containsFact(facts, "Max output", "131071") {
+		t.Fatalf("review facts = %+v, want exact 96001 and 131071 (no rounding)", facts)
+	}
+}
+
+// assertNoCatalogWord pins the owner rule that no user-visible cap-page text
+// contains "Catalog" in any case.
+func assertNoCatalogWord(t *testing.T, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		if strings.Contains(strings.ToLower(text), "catalog") {
+			t.Fatalf("user-visible text contains catalog: %q", text)
+		}
+	}
+}
+
+// assertWireMaxTokens projects the stored row the way the runtime does and
+// runs one Chat Completions request against a local httptest server, asserting
+// the max_tokens on the wire equals want.
+func assertWireMaxTokens(t *testing.T, row state.LLMModel, want int64) {
+	t.Helper()
+	configRow, err := row.ConfigRow()
+	if err != nil {
+		t.Fatalf("config row: %v", err)
+	}
+	projected := appcfg.ProviderFromModelRow(configRow)
+	bodyCh := make(chan []byte, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodyCh <- b
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	llmClient, err := run.NewLLMFromYAML(&run.LLMProviderYAML{
+		Provider: projected.Provider, Model: projected.Model, APIKey: "sk-vendor",
+		BaseURL: srv.URL, APIPath: appcfg.APIPathChatCompletions, MaxOutputTokens: projected.MaxOutputTokens,
+	})
+	if err != nil {
+		t.Fatalf("NewLLMFromYAML: %v", err)
+	}
+	_, _ = llmClient.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	body := <-bodyCh
+	var reqBody struct {
+		MaxTokens int64 `json:"max_tokens"`
+	}
+	if err := json.Unmarshal(body, &reqBody); err != nil || reqBody.MaxTokens != want {
+		t.Fatalf("wire max_tokens = %d (err %v, body %s), want %d", reqBody.MaxTokens, err, body, want)
 	}
 }
 

@@ -3422,15 +3422,29 @@ type tokenLimitCatalog struct {
 	MaxOutput     int64
 }
 
-// capOfficialValue is the default budget a row asks for when it writes no
-// override: the declared context window (1M when the catalog states none), and
-// the 32000 default output budget capped by a smaller declared maximum.
+// capOfficialValue is the default prefilled on a token-limit page: the declared
+// context window (1M when unstated), and the declared limit.output itself when
+// stated (32000 when unstated).
 func capOfficialValue(kind capKind, catalog tokenLimitCatalog) int64 {
 	if kind == capContextWindow {
 		if catalog.ContextWindow > 0 {
 			return catalog.ContextWindow
 		}
 		return capDefaultMax
+	}
+	if catalog.MaxOutput > 0 {
+		return catalog.MaxOutput
+	}
+	return int64(llm.DefaultOutputTokenCap)
+}
+
+// capClearValue is the value that clears a stored override back to "no row
+// override". For Max output that is min(limit.output, 32000) (or 32000 when
+// unstated), which is what the runtime's own default budget resolves to; for
+// Context it is the page default.
+func capClearValue(kind capKind, catalog tokenLimitCatalog) int64 {
+	if kind == capContextWindow {
+		return capOfficialValue(kind, catalog)
 	}
 	defaultOutput := int64(llm.DefaultOutputTokenCap)
 	if catalog.MaxOutput > 0 && catalog.MaxOutput < defaultOutput {
@@ -3439,11 +3453,13 @@ func capOfficialValue(kind capKind, catalog tokenLimitCatalog) int64 {
 	return defaultOutput
 }
 
-// capMaximumFor is the catalog's hard maximum for a token-limit page; 0 means
-// no ceiling. Max output is bounded by limit.output; context accepts any
-// positive value this phase.
+// capMaximumFor is the Maximum shown and enforced by a token-limit page; 0
+// means the page declares no Maximum (Max output with no limit.output).
 func capMaximumFor(kind capKind, catalog tokenLimitCatalog) int64 {
-	if kind == capMaxOutput && catalog.MaxOutput > 0 {
+	if kind == capContextWindow {
+		return capOfficialValue(kind, catalog)
+	}
+	if catalog.MaxOutput > 0 {
 		return catalog.MaxOutput
 	}
 	return 0
@@ -3458,7 +3474,7 @@ type capAboveMaximumError struct {
 }
 
 func (e *capAboveMaximumError) Error() string {
-	return fmt.Sprintf("%d exceeds the catalog maximum %d", e.value, e.maximum)
+	return fmt.Sprintf("%d exceeds the maximum %d", e.value, e.maximum)
 }
 
 // parseCapTokenCount parses one non-empty token count: a positive whole
@@ -3570,11 +3586,12 @@ func capStoredValue(row state.LLMModel, kind capKind) *int64 {
 func capPageTitle(kind capKind, model string, defaultValue, maximum int64) string {
 	defaultText := strconv.FormatInt(defaultValue, 10)
 	if kind == capContextWindow {
-		return "Context window\nSet the context window for " + model + ".\nDefault " + defaultText + ". Enter whole tokens or K/M (K=1000, M=1000000)."
+		maxText := strconv.FormatInt(maximum, 10)
+		return "Context window\nSet the context window for " + model + ".\nDefault " + defaultText + ". Maximum " + maxText + ". Enter whole tokens or K/M (K=1000, M=1000000)."
 	}
 	title := "Max output\nSet the per-response token budget for " + model + ".\nDefault " + defaultText + "."
 	if maximum > 0 {
-		title += " Catalog maximum " + strconv.FormatInt(maximum, 10) + "."
+		title += " Maximum " + strconv.FormatInt(maximum, 10) + "."
 	}
 	return title + " Enter whole tokens or K/M (K=1000, M=1000000)."
 }
@@ -3602,10 +3619,11 @@ func (s *llmSetup) promptMaxOutput() (bool, error) {
 // touching the stored row; invalid input re-asks on this page with the reason
 // and the rejected draft, never writing an answer.
 //
-// A valid answer reaches the row four ways: repeating the previous answer keeps
-// its mode, entering the default clears a stored override, accepting the
-// capped prefill of an over-limit stored Max output on its first answer keeps
-// the stored row untouched, and any other value is an exact override.
+// A valid answer reaches the row: repeating the previous answer keeps its
+// mode; entering the clear value clears the stored override (Context: value ==
+// default; Max output: value == min(limit.output, 32000), 32000 when unstated);
+// accepting an over-limit stored Max output's capped prefill on its first
+// answer keeps the stored row untouched; any other value is an exact override.
 func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 	target := s.effortTargetFor()
 	row, found, err := s.storedRow()
@@ -3615,6 +3633,7 @@ func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 	catalog := s.catalogTokenCaps(target)
 	identity := capIdentity(target)
 	defaultValue := capOfficialValue(kind, catalog)
+	clearValue := capClearValue(kind, catalog)
 	defaultText := strconv.FormatInt(defaultValue, 10)
 	maximum := capMaximumFor(kind, catalog)
 
@@ -3625,7 +3644,7 @@ func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 		if stored := capStoredValue(row, kind); stored != nil && *stored > 0 {
 			storedFound = true
 			storedPrefill = *stored
-			if kind == capMaxOutput && maximum > 0 && storedPrefill > maximum {
+			if maximum > 0 && storedPrefill > maximum {
 				storedPrefill = maximum
 				storedOverLimit = true
 			}
@@ -3657,7 +3676,7 @@ func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 			msg := parseErr.Error()
 			var over *capAboveMaximumError
 			if errors.As(parseErr, &over) {
-				msg = fmt.Sprintf("%d exceeds the catalog maximum %d. Enter a smaller value, or %s for the default.", over.value, over.maximum, defaultText)
+				msg = fmt.Sprintf("%d exceeds the maximum %d. Enter a smaller value, or %s for the default.", over.value, over.maximum, defaultText)
 			}
 			title = baseTitle + "\n" + msg
 			draft = raw
@@ -3668,7 +3687,12 @@ func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 		switch {
 		case answered && previous.value == value:
 			answer = previous
-		case value == defaultValue:
+		case kind == capContextWindow && storedOverLimit && value == storedPrefill:
+			// A stored Context above Maximum prefills the capped Maximum;
+			// accepting it writes an explicit Maximum override, not keepStored.
+			answer.mode = capModeOverride
+		case (kind == capContextWindow && value == defaultValue) ||
+			(kind == capMaxOutput && value == clearValue):
 			answer.mode = capModeClear
 		case kind == capMaxOutput && !answered && storedOverLimit && value == storedPrefill:
 			answer.mode = capModeKeepStored
