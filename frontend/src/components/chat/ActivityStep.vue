@@ -1,18 +1,19 @@
 <template>
-  <!-- One step on the activity line: the node at x=8px says what this card is
-       (the prototype's .al-node), and the card hangs 28px in from the line
-       (16px node + 12px gap). The library's ChainOfThoughtStep draws the line
-       itself; only the step's own metrics are set here. -->
+  <!-- One step on the compact activity line (owner 2026-12-22): the node at
+       x=7px says what this card is, and the card hangs 22px in from the line
+       (14px node + 8px gap), lining up with the fold handle's label. The
+       library's ChainOfThoughtStep draws the line itself; only the step's own
+       metrics are set here. -->
   <ChainOfThoughtStep class="activity-step" :class="`activity-step--${stepKind}`">
     <template #icon>
       <!-- say: the brand mark — the assistant is speaking (.al-say > .al-me).
            sub-say: the robot — a subagent is speaking (.al-say > .al-sub).
-           think: the brain, in the quiet grey (.al-run > .think > .al-think).
-           todo: the checklist, in the brand tint (.al-run > .plan-card > .al-todo).
-           subagent: the robot, on the brand tint (.al-run > .sa-card).
+           think: the brain, in the quiet grey.
+           todo: the checklist, in the brand tint.
+           subagent: the robot, in the brand tint.
            A call's state is its node (statusOf the card); an approval's
            settled line carries no node at all (node: null). -->
-      <BrandMark v-if="node === 'say'" class="activity-node activity-node--say" :size="16" aria-hidden="true" />
+      <BrandMark v-if="node === 'say'" class="activity-node activity-node--say" :size="14" aria-hidden="true" />
       <span v-else-if="node === 'sub-say' || node === 'subagent'" class="activity-node activity-node--sub" role="img" :aria-label="nodeLabel">
         <Bot aria-hidden="true" />
       </span>
@@ -84,12 +85,13 @@ const nodeLabel = computed(() => {
 </script>
 
 <style scoped>
-/* The card hangs 28px in from the line: the 16px node column plus 12px. The
-   step is a grid item with a flex column inside — both default to
-   min-width:auto, which lets a long head widen the whole line instead of
-   cutting; the column may shrink to the room it actually has. */
+/* The card hangs 22px in from the line: the 14px node column plus 8px,
+   the same inset the fold handle's label starts at. The step is a grid item
+   with a flex column inside — both default to min-width:auto, which lets a
+   long head widen the whole line instead of cutting; the column may shrink to
+   the room it actually has. */
 .activity-step {
-  gap: 12px;
+  gap: 8px;
   animation: none;
   min-width: 0;
 }
@@ -98,51 +100,54 @@ const nodeLabel = computed(() => {
   min-width: 0;
 }
 
-/* The node column is the prototype's fixed 16px: a status node is 16px like
-   the marks, and a node-less step keeps the column so every card hangs 28px
-   in from the line. */
+/* The node column is the compact line's fixed 14px: a status node is 14px
+   like the marks, and a node-less step keeps the column so every card hangs
+   22px in from the line. */
 .activity-step :deep([data-slot='chain-of-thought-icon']) {
-  width: 16px;
+  width: 14px;
   flex: none;
 }
 
+/* A node is a bare 14px glyph on a patch of the surface it sits on (the patch
+   hides the line behind it). It sits 2px into the icon column so its centre
+   lines up with the first line of the row (owner 2026-12-22). */
 .activity-node {
   position: relative;
   z-index: 1;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
   box-sizing: border-box;
   border-radius: 50%;
   display: grid;
   place-items: center;
+  background: var(--activity-surface, var(--forebrain-bg));
 }
 
 .activity-node :deep(svg.lucide) {
-  width: 10px;
-  height: 10px;
-  stroke-width: 2.2;
+  width: 11px;
+  height: 11px;
+  stroke-width: 2;
 }
 
-/* A subagent speaks under the robot on the brand tint (.al-say > .al-sub);
-   the same robot marks a subagent call (.al-run > .sa-card). */
+/* A call's status node (ToolStatusBadge, variant "node") sits in the same
+   column and takes the same 2px offset as the marks above it. */
+.activity-step :deep(.tool-status--node) {
+  margin-top: 2px;
+}
+
+/* A subagent's mark: the robot in the brand colour, no disc. */
 .activity-node--sub {
-  background: var(--forebrain-brand-soft);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-brand-border);
   color: var(--forebrain-brand-1);
 }
 
-/* A thought is a quiet row (.al-run > .think > .al-think: the prototype's
-   --soft grey, a shade under the surface the cards sit on). */
+/* A thought is the quiet grey mark. */
 .activity-node--think {
-  background: var(--forebrain-input-hover-bg);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-divider);
-  color: var(--forebrain-text-2);
+  color: var(--forebrain-muted-text);
 }
 
-/* The todo list is the brand's own mark (.al-run > .plan-card > .al-todo). */
+/* The todo list is the brand's own mark. */
 .activity-node--todo {
-  background: var(--forebrain-brand-soft);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-brand-border);
   color: var(--forebrain-brand-1);
 }
 

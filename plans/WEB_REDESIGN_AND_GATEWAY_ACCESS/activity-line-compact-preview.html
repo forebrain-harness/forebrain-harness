@@ -1,0 +1,799 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>活动线紧凑化：把过程贴到一条线上，把回答请出线外</title>
+<style>
+/* 外框固定浅色（owner 2026-10-17）。应用内的暗色只出现在 #app[data-theme="dark"]，
+   局部承载，供对照截图里的暗色会话。颜色全部取自 frontend/src/assets/main.css
+   的现行 token，不新增色相。 */
+:root{
+  --bg:#FFFFFF; --bg-alt:#F7F8FA; --hover:#F2F4F7; --soft:#F2F4F7;
+  --line:#E4E7EC; --line-2:#D0D5DD;
+  --ink:#101828; --ink-2:#475467; --muted:#667085;
+  --brand:#1F4A9E; --brand-soft:#EBF0F9; --brand-line:#C3D2EC;
+  --ok:#067647; --ok-soft:#ECFDF3; --ok-line:#ABEFC6;
+  --warn:#B54708; --warn-soft:#FFFAEB; --warn-line:#FEDF89;
+  --bad:#B42318; --bad-soft:#FEF3F2; --bad-line:#FECDCA;
+  --on-brand:#FFFFFF;
+  --ui:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
+}
+[data-theme="dark"]{
+  --bg:#13151A; --bg-alt:#181B21; --hover:#1D222A; --soft:#1D222A;
+  --line:#282E37; --line-2:#3A424D;
+  --ink:#E8EBF0; --ink-2:#B4BCC7; --muted:#8B95A3;
+  --brand:#7EA2EA; --brand-soft:#1B2A46; --brand-line:#2C4573;
+  --ok:#4BD59B; --ok-soft:#10241B; --ok-line:#1B4A35;
+  --warn:#F0B44E; --warn-soft:#241C0F; --warn-line:#4A3A18;
+  --bad:#FF8C82; --bad-soft:#2A1715; --bad-line:#5A2A26;
+  --on-brand:#13151A;
+}
+
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0;background:#F3F4F6;color:#101828;font:14px/1.6 var(--ui);-webkit-font-smoothing:antialiased}
+
+/* ---------- 外框 ---------- */
+.frame{max-width:1180px;margin:0 auto;padding:32px 24px 56px}
+.frame h1{font-size:22px;line-height:1.3;margin:0;font-weight:650;letter-spacing:-.01em}
+.frame .sub{margin:6px 0 0;color:#667085;font-size:13px;max-width:80ch}
+.notes{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin:18px 0 14px}
+.note{background:#fff;border:1px solid #E4E7EC;border-radius:12px;padding:14px 18px}
+.note h2{font-size:14px;margin:0 0 6px;font-weight:600}
+.note ul{margin:0;padding-left:18px;color:#475467;font-size:13px;line-height:1.75}
+.note li+li{margin-top:3px}
+.note code,.spec td code{font-family:var(--mono);font-size:.88em;background:#F2F4F7;border-radius:4px;padding:1px 4px}
+.spec{background:#fff;border:1px solid #E4E7EC;border-radius:12px;padding:12px 18px;margin:0 0 18px;overflow-x:auto}
+.spec table{border-collapse:collapse;width:100%;font-size:12.5px;color:#475467}
+.spec th{text-align:left;font-weight:600;color:#101828;padding:6px 12px 6px 0;white-space:nowrap;border-bottom:1px solid #E4E7EC}
+.spec td{padding:5px 12px 5px 0;border-bottom:1px solid #F2F4F7;vertical-align:top}
+.spec tr:last-child td{border-bottom:0}
+.spec td:first-child{color:#101828;white-space:nowrap}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-bottom:14px}
+.seg{display:inline-flex;background:#fff;border:1px solid #E4E7EC;border-radius:10px;padding:3px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:transparent;color:#475467;font:500 13px/1 var(--ui);padding:8px 12px;border-radius:7px;cursor:pointer;transition:background .15s,color .15s}
+.seg button:hover{color:#101828;background:#F7F8FA}
+.seg button[aria-pressed="true"]{background:var(--brand-soft);color:var(--brand)}
+.seg button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.seg-label{color:#667085;font-size:12.5px}
+.caption{margin:14px 2px 0;color:#667085;font-size:13px;max-width:84ch;line-height:1.7}
+.stage{display:flex;justify-content:center}
+
+/* ---------- 应用外框 ---------- */
+.app{display:flex;flex-direction:column;width:100%;height:780px;background:var(--bg);color:var(--ink);
+  border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.app .top{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--line)}
+.app .top .name{font-weight:600;font-size:14px;color:var(--ink)}
+.app .top .chip{margin-left:auto;display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 10px;
+  border:1px solid var(--line);border-radius:8px;color:var(--ink-2);font-size:12.5px}
+.app .top .chip b{font-weight:600;color:var(--ink)}
+.app .top .chip .mono{font-family:var(--mono);font-size:11.5px}
+.app .top .chip .vsep{width:1px;height:13px;background:var(--line-2)}
+.thread{flex:1;overflow:auto;padding:22px 0 12px}
+.col{max-width:760px;margin:0 auto;padding:0 28px}
+.composer{flex:none;border-top:1px solid var(--line);padding:12px 28px 16px}
+.composer .box{max-width:760px;margin:0 auto;border:1px solid var(--line);border-radius:12px;padding:10px 12px;
+  color:var(--muted);font-size:13.5px;display:flex;align-items:center;gap:10px}
+.composer .box .send{margin-left:auto;width:28px;height:28px;border-radius:8px;background:var(--brand);display:grid;place-items:center}
+.composer .box .send svg{width:15px;height:15px;color:var(--on-brand)}
+
+/* ---------- 用户消息 ---------- */
+.u{display:flex;justify-content:flex-end;margin:0 0 20px}
+.u .b{max-width:78%;background:var(--bg-alt);border-radius:12px;padding:9px 13px;font-size:14px;line-height:1.7;color:var(--ink)}
+
+/* ---------- 折叠头（沿用现行 RunWorkedLine + 印章，不动） ---------- */
+.turn{margin:0}
+.fold-h{display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:0 6px 0 0;
+  border:0;border-radius:8px;background:transparent;cursor:pointer;text-align:left;
+  font:400 11.5px/1 var(--ui);color:var(--muted);transition:background .15s}
+.fold-h:hover{background:var(--hover)}
+.fold-h:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.fold-h .seal{width:16px;height:16px;flex:none;display:block;position:relative}
+.fold-h .seal svg{display:block;width:16px;height:16px}
+.fold-h .worked-label{white-space:nowrap;font-family:var(--mono);color:var(--ink-2)}
+.fold-h .clock{white-space:nowrap;font-family:var(--mono)}
+.fold-h .chev{width:14px;height:14px;flex:none;color:var(--muted);transition:transform .18s cubic-bezier(.2,.7,.2,1)}
+.fold[data-open="1"] .fold-h .chev{transform:rotate(90deg)}
+.fold-h .rule{flex:1;height:1px;min-width:12px;background:var(--line-2)}
+.fold[data-state="running"] .fold-h .worked-label{color:var(--brand)}
+.fold[data-state="running"] .seal::after{content:"";position:absolute;inset:-3px;border-radius:9px;
+  border:1.5px solid var(--brand-line);animation:breathe 1.6s ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:.35}50%{opacity:1}}
+
+.fold-b{display:grid;grid-template-rows:0fr;transition:grid-template-rows .18s cubic-bezier(.2,.7,.2,1)}
+.fold[data-open="1"] .fold-b{grid-template-rows:1fr}
+.fold-b>.clip{overflow:hidden;min-height:0}
+
+/* ============================================================
+   改版后的活动线
+   ============================================================ */
+.rail{position:relative;display:grid;gap:0;padding:4px 0 0}
+/* 细一号的竖线：1px，线上是每步的裸字形节点。 */
+.rail::before{content:"";position:absolute;left:6.5px;top:14px;bottom:11px;width:1px;background:var(--line)}
+.step{position:relative;display:grid;grid-template-columns:14px minmax(0,1fr);gap:8px;align-items:start}
+.node{width:14px;height:14px;margin-top:4px;border-radius:50%;display:grid;place-items:center;
+  background:var(--bg);color:var(--muted);position:relative;z-index:1}
+.node svg{width:11px;height:11px;stroke-width:2}
+.node--brand{color:var(--brand)}
+.node--bad{color:var(--bad)}
+.node--ok{color:var(--muted)}
+.node--spin svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.node .seal-svg{width:14px;height:14px;display:block}
+.step .body{min-width:0}
+
+/* 一行一个动作：22px 行高，上下各 2px，行与行之间没有空行。 */
+.row-h{display:flex;align-items:center;gap:8px;width:100%;min-height:22px;padding:2px 0;
+  border:0;border-radius:6px;background:transparent;cursor:pointer;text-align:left;font:400 12px/1.45 var(--ui)}
+.row-h .ttl{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;overflow:hidden}
+.row-h .verb{flex:none;font:12px/1.45 var(--ui);color:var(--muted)}
+.row-h .tgt{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:11.5px/1.45 var(--mono);color:var(--ink-2)}
+.row-h .sfx{flex:none;font:11.5px/1.45 var(--ui);color:var(--muted)}
+.row-h .solo{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:12px/1.45 var(--ui);color:var(--ink-2)}
+.row-h .eye{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:5px;color:var(--muted);opacity:.85}
+.row-h .eye svg{width:13px;height:13px}
+.row-h .dur{flex:none;margin-left:auto;font:11px var(--ui);color:var(--muted);font-variant-numeric:tabular-nums}
+.row-h .chev{flex:none;width:12px;height:12px;color:var(--muted);opacity:.7;transition:transform .15s ease,opacity .15s}
+.row-h:hover .chev{opacity:1}
+.row-h:hover .verb,.row-h:hover .solo{color:var(--ink-2)}
+.row-h:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.row-h[aria-expanded="true"] .chev{transform:rotate(180deg)}
+.row-h--chev-r .chev{transition:transform .15s ease}
+.row-h--chev-r:hover .chev{transform:none}
+.row-h--chev-r[aria-expanded="true"] .chev{transform:rotate(90deg)}
+
+/* 思考行：一行灰字 + 12px 折标，没有圆底。 */
+.row-think .lbl{font:11.5px/1.45 var(--ui);color:var(--muted)}
+.row-h.row-think .chev{opacity:.65}
+
+/* 过程里的旁白（assistant 在线上说的话）：印章节点挂在线上，正文比回答小一档、轻一档。 */
+.say{margin:0;font:12.5px/1.62 var(--ui);color:var(--ink-2);padding:2px 0}
+.say code{font-family:var(--mono);font-size:.9em;background:var(--soft);border-radius:4px;padding:1px 4px;color:var(--ink-2)}
+
+/* 展开后的结果 / 思考面板：贴着头，圆角收小一档。 */
+.row-b{margin:2px 0 4px}
+.panel{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.panel pre{margin:0;font:11.5px/1.65 var(--mono);color:var(--ink-2);white-space:pre-wrap;word-break:break-word}
+.panel .add{color:var(--ok)}
+.panel .del{color:var(--bad)}
+.panel .err{color:var(--bad)}
+.panel-think{font:11.5px/1.65 var(--ui);color:var(--muted)}
+
+/* 过程到回答之间：发丝线 + 明确留白。 */
+.answer-break{height:1px;background:var(--line);margin:14px 0 12px}
+/* 折叠收起时，折叠头自己的发丝线已经收束了这一轮，不再多画一条。 */
+.fold:not([data-open="1"])+.answer-break{display:none}
+.fold:not([data-open="1"])+.answer-break+.answer{margin-top:12px}
+
+/* 回答：左边界、满栏宽、15px 正文色，一轮里唯一满权重的那段字。 */
+.answer{font-size:15px;line-height:1.78;color:var(--ink)}
+.answer p{margin:0 0 10px}
+.answer p:last-child{margin-bottom:0}
+.answer ul{margin:0;padding-left:20px}
+.answer li{margin:0 0 5px}
+.answer li:last-child{margin-bottom:0}
+.answer b{font-weight:600}
+.answer code{font-family:var(--mono);font-size:.86em;background:var(--soft);border-radius:4px;padding:1.5px 5px;color:var(--ink-2)}
+
+/* ---------- 步骤区底色块（改版可选，默认淡底） ---------- */
+/* 底色是区分「过程」与「答案」最直接的办法：过程整块坐在一层底色上，
+   回答落回页面底色。两档都来自现行 token：--forebrain-bg-alt 是最轻的一档，
+   --forebrain-input-hover-bg 深一度。 */
+.app[data-view="after"][data-block="soft"]{--block-bg:var(--bg-alt)}
+.app[data-view="after"][data-block="deep"]{--block-bg:var(--hover)}
+.app[data-view="after"]:not([data-block="none"]) .fold{
+  background:var(--block-bg);
+  border-radius:10px;
+  margin:0 -12px;
+  padding:2px 12px 6px;
+}
+.app[data-view="after"]:not([data-block="none"]) .fold-h{padding-right:2px}
+.app[data-view="after"]:not([data-block="none"]) .fold-h:hover{background:var(--bg)}
+/* 节点用它身后的底色遮住竖线，跟着块走。 */
+.app[data-view="after"]:not([data-block="none"]) .node{background:var(--block-bg)}
+/* 展开的结果面板反相回页面底色，在块上读成一层面板。 */
+.app[data-view="after"]:not([data-block="none"]) .panel{background:var(--bg)}
+.app[data-view="after"]:not([data-block="none"]) .say code{background:var(--bg)}
+/* 有底色块时，块边就是界线：不再画发丝线，块与回答之间留 12px。 */
+.app[data-view="after"]:not([data-block="none"]) .answer-break{display:none}
+.app[data-view="after"]:not([data-block="none"]) .answer{margin-top:12px}
+
+/* ============================================================
+   现状对照：把同一份内容按现行度量重画
+   ============================================================ */
+.app[data-view="before"] .rail{gap:10px;padding:8px 0 4px}
+.app[data-view="before"] .rail::before{left:7.25px;top:14px;bottom:14px;width:1.5px}
+.app[data-view="before"] .step{grid-template-columns:16px minmax(0,1fr);gap:12px}
+.app[data-view="before"] .node{width:16px;height:16px;margin-top:2px}
+.app[data-view="before"] .node svg{width:10px;height:10px;stroke-width:2.2}
+.app[data-view="before"] .node--ok{background:var(--ok-soft);box-shadow:inset 0 0 0 1.5px var(--ok-line);color:var(--ok)}
+.app[data-view="before"] .node--think{background:var(--soft);box-shadow:inset 0 0 0 1.5px var(--line);color:var(--ink-2)}
+.app[data-view="before"] .node--brand{background:var(--brand-soft);box-shadow:inset 0 0 0 1.5px var(--brand-line);color:var(--brand)}
+.app[data-view="before"] .node--bad{background:var(--bad-soft);box-shadow:inset 0 0 0 1.5px var(--bad-line);color:var(--bad)}
+.app[data-view="before"] .row-h{min-height:32px;padding:6px 0;gap:10px}
+.app[data-view="before"] .row-h .verb{font-size:13px}
+.app[data-view="before"] .row-h .tgt{font-size:12px;color:var(--ink)}
+.app[data-view="before"] .row-h .sfx{font-size:12px}
+.app[data-view="before"] .row-h .solo{font-size:13px;color:var(--ink)}
+.app[data-view="before"] .row-h .eye{width:24px;height:24px;opacity:1}
+.app[data-view="before"] .row-h .eye svg{width:15px;height:15px}
+.app[data-view="before"] .row-h .dur{font-size:12px}
+.app[data-view="before"] .row-h .chev{width:14px;height:14px;opacity:1}
+.app[data-view="before"] .row-h.row-think{padding:5px 0;min-height:0}
+.app[data-view="before"] .row-think .lbl{font-size:12px;color:var(--muted)}
+.app[data-view="before"] .say{font-size:13px;line-height:1.7}
+.app[data-view="before"] .answer-break{display:none}
+.app[data-view="before"] .answer{margin-top:10px}
+
+/* ---------- 场景切换 ---------- */
+.scene{display:none}
+.app[data-scene="done"] .scene--done{display:block}
+.app[data-scene="running"] .scene--running{display:block}
+.app[data-scene="failed"] .scene--failed{display:block}
+
+@media (prefers-reduced-motion: reduce){
+  *{animation:none !important;transition:none !important}
+}
+/* 触屏上把行撑回可点的 32px；桌面保持 22px。 */
+@media (pointer: coarse){
+  .row-h{min-height:32px}
+}
+@media (max-width:760px){
+  .notes{grid-template-columns:1fr}
+  .app{height:680px}
+  .app .top{padding:0 14px}
+  .app .top .name{white-space:nowrap}
+  .app .top .chip{display:none}
+  .col{padding:0 16px}
+  .composer{padding:12px 16px 16px}
+}
+</style>
+</head>
+<body>
+<main class="frame">
+  <h1>活动线紧凑化：把过程贴到一条线上，把回答请出线外</h1>
+  <p class="sub">活动线（web 会话页、子代理抽屉、技能工坊共用）重画版式：步骤之间不再有空行，节点只留字形并退成安静的一档，过程与最后一条汇报结果的助手消息之间用发丝线和留白明确分开。</p>
+
+  <div class="notes">
+    <div class="note">
+      <h2>改什么</h2>
+      <ul>
+        <li><b>删掉步骤之间的空行</b>：网格 10px 间距归零，行内上下只留 2px，一步 22px 行高。</li>
+        <li><b>节点与缩进收小</b>：节点 16→14px、列距 12→8px，内容列落在 22px，与折叠头文字起笔对齐；竖线 1.5→1px。</li>
+        <li><b>节点只留字形</b>：完成的对勾退成灰，去掉圆底描边环；只有进行中（品牌色转圈）和失败（红叉）上色。</li>
+        <li><b>文字退一档</b>：动作词 13→12px 灰、对象 12→11.5px 次正文色（不再用纯正文色）、时长与后缀 12→11px 灰；思考行 12→11.5px；过程里的助手消息（旁白）12.5px 次正文色，挂在 14px 印章节点上。</li>
+        <li><b>回答独立成段</b>：过程与回答之间有两条可选的界线，工具栏「步骤区」现场切换。淡底色块（默认推荐）：整块过程坐在 <code>--forebrain-bg-alt</code> 上，圆角 10px、两侧各外扩 12px，回答落回页面底色；无底色：过程与回答之间一条发丝线（折叠收起时隐藏）。回答本身始终左边界、15px 正文色、无节点。</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h2>为什么这样画</h2>
+      <ul>
+        <li>一轮只有两样东西值得读：做了哪些事、最后说了什么。过程是索引，压成 22px 的一列；回答是正文，唯一满权重。</li>
+        <li>对勾变灰不是丢语义：完成=灰勾、失败=红叉、进行中=品牌色转圈；一屏过程不再是一排绿色徽章。</li>
+        <li>内容列 22px = 印章 16px + 6px，折叠头、过程、回答共用一条左起线，比今天的 28px 更收。</li>
+        <li>过程里的助手消息和最后一条汇报消息是两种东西：前者是线上的旁白，挂 14px 印章节点、12.5px 次正文色，和工具行同列、可折进块里；后者是线外的回答，无节点、无框、15px 正文色。字号、颜色、节点、底色四重区分，不必靠空行。</li>
+        <li>底色块比发丝线更省力地分开过程和回答：底色一收，块就是「做过的事」，块外就是「说的话」；有块时发丝线退役，回答永远无框、无底、满栏宽。块内展开的面板反相回页面底色，读成块上的一层面板，而不是灰上叠灰。</li>
+        <li>不动的东西：折叠头、四段式卡头、眼睛抽屉、审批卡在折叠外、节点语义（印章=助手说话、大脑=思考、对勾/叉号/转圈=调用状态）。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="spec" aria-label="度量对照">
+    <table>
+      <thead><tr><th>度量</th><th>现状</th><th>改版</th></tr></thead>
+      <tbody>
+        <tr><td>步骤间距</td><td>10px 网格 + 行内 5–6px</td><td>0（行内 2px）</td></tr>
+        <tr><td>单步行高</td><td>29–36px（含 24px 眼睛按钮）</td><td>22px（眼睛收到 20px 命中区）</td></tr>
+        <tr><td>节点</td><td>16px，底色 + 1.5px 描边环</td><td>14px，裸字形</td></tr>
+        <tr><td>内容缩进</td><td>28px（16 + 12）</td><td>22px（14 + 8），对齐折叠头文字</td></tr>
+        <tr><td>竖线</td><td>1.5px</td><td>1px</td></tr>
+        <tr><td>动作词 / 对象</td><td>13px 灰 / 12px 正文色</td><td>12px 灰 / 11.5px 次正文色</td></tr>
+        <tr><td>过程里的助手消息</td><td>13px 次正文色，16px 印章节点</td><td>12.5px 次正文色，14px 印章节点</td></tr>
+        <tr><td>过程区底色</td><td>无</td><td>淡底色块（可切无/深一档）</td></tr>
+        <tr><td>回答与过程的界线</td><td>10px 空隙，回答 15px</td><td>底色块（或发丝线）+ 12px 留白，回答 15px</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="toolbar">
+    <span class="seg-label">场景</span>
+    <div class="seg" role="group" aria-label="场景">
+      <button type="button" data-set="scene" data-value="done" aria-pressed="true">完成（截图这一轮）</button>
+      <button type="button" data-set="scene" data-value="running" aria-pressed="false">运行中</button>
+      <button type="button" data-set="scene" data-value="failed" aria-pressed="false">含失败</button>
+    </div>
+    <span class="seg-label">对照</span>
+    <div class="seg" role="group" aria-label="对照">
+      <button type="button" data-set="view" data-value="after" aria-pressed="true">改版</button>
+      <button type="button" data-set="view" data-value="before" aria-pressed="false">现状</button>
+    </div>
+    <span class="seg-label">步骤区</span>
+    <div class="seg" role="group" aria-label="步骤区底色">
+      <button type="button" data-set="block" data-value="soft" aria-pressed="true">淡底色</button>
+      <button type="button" data-set="block" data-value="none" aria-pressed="false">无底色</button>
+      <button type="button" data-set="block" data-value="deep" aria-pressed="false">深一档</button>
+    </div>
+    <span class="seg-label">外观</span>
+    <div class="seg" role="group" aria-label="外观">
+      <button type="button" data-set="theme" data-value="dark" aria-pressed="true">暗色</button>
+      <button type="button" data-set="theme" data-value="light" aria-pressed="false">浅色</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="app" id="app" data-scene="done" data-view="after" data-block="soft" data-theme="dark">
+      <div class="top">
+        <span class="name">forebrain-harness</span>
+        <span class="chip"><b>dev</b><span class="vsep"></span><span class="mono">12 个文件 +171 −38</span></span>
+      </div>
+
+      <div class="thread">
+        <div class="col">
+          <div class="u"><div class="b">把这一轮的三处改动整理成一笔提交，提交到 dev。</div></div>
+
+          <!-- ================= 场景一：完成（截图这一轮） ================= -->
+          <section class="scene scene--done">
+            <section class="turn">
+              <div class="fold" data-state="done" data-open="1">
+                <button type="button" class="fold-h" aria-expanded="true" aria-controls="done-fold">
+                  <span class="seal" aria-hidden="true">
+                    <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="var(--brand)"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#fff"/><rect x="18.5" y="20.5" width="4" height="4" rx=".6" fill="#fff"/></svg>
+                  </span>
+                  <span class="worked-label">已工作 5m 04s</span>
+                  <span class="clock">09:12</span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  <span class="rule" aria-hidden="true"></span>
+                </button>
+                <div class="fold-b" id="done-fold">
+                  <div class="clip">
+                    <div class="rail">
+                      <!-- 读取记忆 -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-read">
+                               <span class="ttl">
+                                 <span class="verb">已读取记忆</span>
+                                 <span class="tgt">MEMORY.md</span>
+                                 <span class="sfx">第 1200-1319 行</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-read" hidden>
+                            <div class="panel">
+                              <pre>… 活动线定稿：一个回合一条竖线，助手的话/思考/工具调用都是线上节点 …</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 思考 1s -->
+                      <div class="step">
+                        <span class="node node--think" role="img" aria-label="思考过程">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h row-h--chev-r row-think" aria-expanded="false" aria-controls="d-think-1">
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                            <span class="lbl">思考了 1s</span>
+                          </button>
+                          <div class="row-b" id="d-think-1" hidden>
+                            <div class="panel panel-think">用户要一笔提交覆盖三处改动。先确认工作树里哪些文件属于这三处，排除另一个会话留下的 plans 改动。</div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 列出代理 -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-agents">
+                               <span class="ttl">
+                                 <span class="solo">已列出代理</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-agents" hidden>
+                            <div class="panel"><pre>main   idle   forebrain-harness
+peer   idle   docs-site</pre></div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 运行 git status（截断，带眼睛） -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-run-1">
+                               <span class="ttl">
+                                 <span class="verb">已运行</span>
+                                 <span class="tgt">cd /Users/doudou/workspace/unionj-cloud/forebrain-harness &amp;&amp; git…</span>
+                               </span>
+                            <span class="eye" title="显示全部" aria-hidden="true">
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
+                              </span>
+                            <span class="dur">0.1s</span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-run-1" hidden>
+                            <div class="panel">
+                              <pre> M frontend/src/components/chat/ActivityLine.vue
+ M frontend/src/components/chat/ActivityStep.vue
+ M frontend/src/components/chat/SubagentConversation.vue
+ M frontend/src/composables/useChatStream.ts
+ M README.md</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 思考 1s -->
+                      <div class="step">
+                        <span class="node node--think" role="img" aria-label="思考过程">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h row-h--chev-r row-think" aria-expanded="false" aria-controls="d-think-2">
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                            <span class="lbl">思考了 1s</span>
+                          </button>
+                          <div class="row-b" id="d-think-2" hidden>
+                            <div class="panel panel-think">diff 先看一遍，确认没有混进 plans 和临时文件。</div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 运行 git diff -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-run-2">
+                               <span class="ttl">
+                                 <span class="verb">已运行</span>
+                                 <span class="tgt">cd /Users/doudou/workspace/unionj-cloud/forebrain-harness &amp;&amp; git diff</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-run-2" hidden>
+                            <div class="panel">
+                              <pre>diff --git a/frontend/src/components/chat/ActivityLine.vue b/frontend/src/components/chat/ActivityLine.vue
+<span class="add">+  gap: 0;</span>
+<span class="del">-  gap: 10px;</span></pre>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 思考 4s -->
+                      <div class="step">
+                        <span class="node node--think" role="img" aria-label="思考过程">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h row-h--chev-r row-think" aria-expanded="false" aria-controls="d-think-3">
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                            <span class="lbl">思考了 4s</span>
+                          </button>
+                          <div class="row-b" id="d-think-3" hidden>
+                            <div class="panel panel-think">三处改动和提交说明对得上。先写提交信息到临时文件，再走 lint 反馈门。</div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 过程中的助手消息：挂在线上的旁白，印章节点 -->
+                      <div class="step">
+                        <span class="node" role="img" aria-label="助手">
+                          <svg class="seal-svg" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--brand)"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#fff"/><rect x="18.5" y="20.5" width="4" height="4" rx=".6" fill="#fff"/></svg>
+                        </span>
+                        <div class="body">
+                          <p class="say">三处改动和提交说明对得上，diff 里也没有混进 plans 或临时文件。我先写好提交信息，再走 <code>lint_feedback</code>。</p>
+                        </div>
+                      </div>
+                      <!-- 写入提交信息 -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-write">
+                               <span class="ttl">
+                                 <span class="verb">已写入</span>
+                                 <span class="tgt">tmp/fb-commit-msg.txt</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-write" hidden>
+                            <div class="panel">
+                              <pre>chore: bulk commit the dev working tree (activity line, browser extension install)</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 运行 git commit（截断，带眼睛） -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-run-3">
+                               <span class="ttl">
+                                 <span class="verb">已运行</span>
+                                 <span class="tgt">cd /Users/doudou/workspace/unionj-cloud/forebrain-harness &amp;&amp; git…</span>
+                               </span>
+                            <span class="eye" title="显示全部" aria-hidden="true">
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
+                              </span>
+                            <span class="dur">1.5s</span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-run-3" hidden>
+                            <div class="panel">
+                              <pre>[dev c4805c53] chore: bulk commit the dev working tree (activity line, browser extension install)
+ 12 files changed, 171 insertions(+), 38 deletions(-)</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 调用 lint_feedback -->
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="d-lint">
+                               <span class="ttl">
+                                 <span class="verb">已调用</span>
+                                 <span class="tgt">lint_feedback</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="d-lint" hidden>
+                            <div class="panel"><pre>没有待处理的 lint 反馈。</pre></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="answer-break" aria-hidden="true"></div>
+              <div class="answer">
+                <p>已提交到 dev：<code>c4805c53</code>（12 个文件，+171/-38），工作树干净，未 push（dev 领先 origin/dev 7 笔）。</p>
+                <p>一笔提交覆盖三处改动：</p>
+                <ul>
+                  <li>web 活动线：节点改为 16px、用主题变量着色，线位 x=8px；正数不足 1 秒的思考时长显示为 1s（含测试）。</li>
+                  <li>npm 构建脚本：构建后经宿主平台刚构建的二进制把 Chrome 扩展装进本机 home（<code>FOREBRAIN_SKIP_BROWSER_EXT=1</code> 可跳过）。</li>
+                  <li>README：补充浏览器扩展、VS Code 交付物打开器与面板扩展的交付方式。</li>
+                </ul>
+              </div>
+            </section>
+          </section>
+
+          <!-- ================= 场景二：运行中 ================= -->
+          <section class="scene scene--running">
+            <section class="turn">
+              <div class="fold" data-state="running" data-open="1">
+                <button type="button" class="fold-h" aria-expanded="true" aria-controls="run-fold">
+                  <span class="seal" aria-hidden="true">
+                    <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="var(--brand)"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#fff"/><rect x="18.5" y="20.5" width="4" height="4" rx=".6" fill="#fff"/></svg>
+                  </span>
+                  <span class="worked-label">已工作 41s</span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  <span class="rule" aria-hidden="true"></span>
+                </button>
+                <div class="fold-b" id="run-fold">
+                  <div class="clip">
+                    <div class="rail">
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="r-read">
+                               <span class="ttl">
+                                 <span class="verb">已读取</span>
+                                 <span class="tgt">frontend/src/views/ChatView.vue</span>
+                                 <span class="sfx">第 230-330 行</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="r-read" hidden>
+                            <div class="panel"><pre>… &lt;ActivityStep v-if="block.kind === 'thinking'" node="think"&gt; …</pre></div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="step">
+                        <span class="node node--think" role="img" aria-label="思考过程">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h row-h--chev-r row-think" aria-expanded="false" aria-controls="r-think">
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                            <span class="lbl">思考了 2s</span>
+                          </button>
+                          <div class="row-b" id="r-think" hidden>
+                            <div class="panel panel-think">先跑一版构建看间距，再决定行内 padding 是 1px 还是 2px。</div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="step">
+                        <span class="node node--brand node--spin" role="img" aria-label="运行中" title="运行中">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="true" aria-controls="r-run">
+                               <span class="ttl">
+                                 <span class="verb">正在运行</span>
+                                 <span class="tgt">pnpm build</span>
+                               </span>
+                            <span class="dur">12.4s</span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="r-run">
+                            <div class="panel"><pre>vite v6.3.5 building for production…
+✓ 1842 modules transformed
+rendering chunks…</pre></div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="step">
+                        <span class="node" role="img" aria-label="助手">
+                          <svg class="seal-svg" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--brand)"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#fff"/><rect x="18.5" y="20.5" width="4" height="4" rx=".6" fill="#fff"/></svg>
+                        </span>
+                        <div class="body">
+                          <p class="say">构建过了就看产物里的行距，再跑移动端断点。</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </section>
+
+          <!-- ================= 场景三：含失败 ================= -->
+          <section class="scene scene--failed">
+            <section class="turn">
+              <div class="fold" data-state="done" data-open="1">
+                <button type="button" class="fold-h" aria-expanded="true" aria-controls="fail-fold">
+                  <span class="seal" aria-hidden="true">
+                    <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="var(--brand)"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#fff"/><rect x="18.5" y="20.5" width="4" height="4" rx=".6" fill="#fff"/></svg>
+                  </span>
+                  <span class="worked-label">已工作 1m 22s</span>
+                  <span class="clock">14:36</span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  <span class="rule" aria-hidden="true"></span>
+                </button>
+                <div class="fold-b" id="fail-fold">
+                  <div class="clip">
+                    <div class="rail">
+                      <div class="step">
+                        <span class="node node--ok" role="img" aria-label="已完成" title="已完成">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="false" aria-controls="f-read">
+                               <span class="ttl">
+                                 <span class="verb">已读取</span>
+                                 <span class="tgt">frontend/src/views/ChatView.vue</span>
+                                 <span class="sfx">第 3450-3490 行</span>
+                               </span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="f-read" hidden>
+                            <div class="panel"><pre>.msg-blocks { display: grid; gap: 10px; }</pre></div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="step">
+                        <span class="node node--bad" role="img" aria-label="运行失败" title="运行失败">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h" aria-expanded="true" aria-controls="f-run">
+                               <span class="ttl">
+                                 <span class="verb">运行失败</span>
+                                 <span class="tgt">cd frontend &amp;&amp; pnpm exec vitest run ChatView.test.ts</span>
+                               </span>
+                            <span class="dur">2.8s</span>
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="row-b" id="f-run">
+                            <div class="panel">
+                              <pre><span class="err">FAIL frontend/src/views/ChatView.test.ts &gt; 活动线 &gt; 步骤之间不留空行</span>
+AssertionError: expected '10px' to be '0px'
+Test Files  1 failed (1)
+Tests       1 failed | 42 passed (43)</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- 过程中的助手消息 -->
+                      <div class="step">
+                        <span class="node" role="img" aria-label="助手">
+                          <svg class="seal-svg" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--brand)"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#fff"/><rect x="18.5" y="20.5" width="4" height="4" rx=".6" fill="#fff"/></svg>
+                        </span>
+                        <div class="body">
+                          <p class="say">失败在断言读到了旧的 <code>10px</code>，不是实现在报错。先看测试是从哪取的常量。</p>
+                        </div>
+                      </div>
+                      <div class="step">
+                        <span class="node node--think" role="img" aria-label="思考过程">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>
+                        </span>
+                        <div class="body">
+                          <button type="button" class="row-h row-h--chev-r row-think" aria-expanded="false" aria-controls="f-think">
+                            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                            <span class="lbl">思考了 3s</span>
+                          </button>
+                          <div class="row-b" id="f-think" hidden>
+                            <div class="panel panel-think">测试仍读 lib 里的间距常量，先把线上间距挪进 ActivityLine 的 grid 定义。</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="answer-break" aria-hidden="true"></div>
+              <div class="answer">
+                <p>回归没通过：<code>ChatView.test.ts</code> 里「步骤之间不留空行」还读到旧的 <code>10px</code>，测试读的是旧间距常量的位置，线本身已经改到 <code>ActivityLine</code> 的 grid 上。我先把间距挪回网格定义、再跑一遍全量。</p>
+              </div>
+            </section>
+          </section>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="box"><span>输入消息…</span><span class="send" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></span></div>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">场景按钮切换同一套样式下的三种状态；「现状」把同一份内容按今天的度量重画，便于直接对照；「步骤区」切换过程整块的底色（淡底色 / 无底色 / 深一档），选「无底色」时回答前是发丝线，有底色时块边就是界线。行、思考、工具卡都可点开看展开后的面板；折叠头可收起/展开。眼睛按钮在原型里只做展示（生产里点开右侧抽屉的文档页），发送按钮同样是占位。</p>
+</main>
+
+<script>
+(function () {
+  const app = document.getElementById('app')
+
+  document.querySelectorAll('[data-set]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.set
+      const value = btn.dataset.value
+      if (key === 'scene') app.dataset.scene = value
+      if (key === 'view') app.dataset.view = value
+      if (key === 'block') app.dataset.block = value
+      if (key === 'theme') app.dataset.theme = value
+      const seg = btn.closest('.seg')
+      seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)))
+    })
+  })
+
+  document.querySelectorAll('.row-h[aria-controls]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const on = btn.getAttribute('aria-expanded') === 'true'
+      btn.setAttribute('aria-expanded', String(!on))
+      const panel = document.getElementById(btn.getAttribute('aria-controls'))
+      if (panel) panel.hidden = on
+    })
+  })
+
+  document.querySelectorAll('.fold-h[aria-controls]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const fold = btn.closest('.fold')
+      const open = fold.dataset.open === '1'
+      fold.dataset.open = open ? '0' : '1'
+      btn.setAttribute('aria-expanded', String(!open))
+    })
+  })
+})()
+</script>
+</body>
+</html>

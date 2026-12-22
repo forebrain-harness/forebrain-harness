@@ -179,6 +179,59 @@ test('a long call keeps a one-line header; the whole command opens from the eye'
   await enPage.close()
 })
 
+test('the compact activity-line block: steps touch, the answer sits outside it', async ({ page }) => {
+  test.info().setTimeout(120_000)
+  await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
+  await signIn(page)
+
+  const session = await seedProjectSession(page, 'message-cards-compact')
+  const now = Math.floor(Date.now() / 1000)
+  const shellFacts = (target: string) => ({
+    v: 1, tool: 'shell', status: 'completed', action: 'Ran', target, duration_ms: 1500,
+    result: { shell: { stdout: 'ok\n', stderr: '', exit_code: 0, stdout_omitted_bytes: 0, stderr_omitted_bytes: 0, omitted_bytes: 0, retrieve_id: 0, spool_omitted_bytes: 0, files: [], notes: [] } },
+  })
+  sqlite(`
+    INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
+      VALUES ('run-e2e-cards-compact', '${session}', 'check the tree', 'done', ${now - 60}, ${now - 60});
+    INSERT INTO fb_messages(session_id, run_id, role, content, created_at)
+      VALUES('${session}', 'run-e2e-cards-compact', 'user', 'check the tree', ${now - 60});
+    ${assistantRow(session, 'run-e2e-cards-compact', [
+      { id: 'call-one', name: 'shell', args: { command: 'ls' } },
+      { id: 'call-two', name: 'shell', args: { command: 'pwd' } },
+    ], now - 50)}
+    ${toolRow(session, 'run-e2e-cards-compact', 'call-one', 'shell', shellFacts('ls'), now - 45, { command: 'ls' })}
+    ${toolRow(session, 'run-e2e-cards-compact', 'call-two', 'shell', shellFacts('pwd'), now - 44, { command: 'pwd' })}
+    ${saidRow(session, 'run-e2e-cards-compact', 'the tree is clean', now - 40)}
+  `)
+
+  await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  await openTurnFold(page)
+
+  const main = page.locator('.chat-shell main')
+  const fold = main.locator('[data-testid="activity-fold"]').first()
+  const answer = main.locator('.turn-answer').first()
+
+  // The turn's work sits on one surface (--forebrain-bg-alt in the light
+  // theme), bleeding 12px past the column on both sides; the answer returns to
+  // the page surface, 12px under the block (owner 2026-12-22).
+  await expect(fold).toHaveCSS('background-color', 'rgb(247, 248, 250)')
+  await expect(answer).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const foldBox = (await fold.boundingBox())!
+  const ansBox = (await answer.boundingBox())!
+  expect(Math.abs(ansBox.x - foldBox.x - 12)).toBeLessThanOrEqual(1)
+  expect(Math.abs((foldBox.x + foldBox.width) - (ansBox.x + ansBox.width + 12))).toBeLessThanOrEqual(1)
+  expect(Math.abs(ansBox.y - (foldBox.y + foldBox.height) - 12)).toBeLessThanOrEqual(1)
+
+  // No blank rows between steps: a gapless rail, 14px nodes, 22px rows.
+  const railGap = await main.locator('.activity-line').first().evaluate((el) => getComputedStyle(el).rowGap)
+  expect(railGap).toBe('0px')
+  await expect(main.locator('.tool-status--node').first()).toHaveCSS('width', '14px')
+  const headBox = (await headers(page).first().boundingBox())!
+  expect(headBox.height).toBeLessThanOrEqual(24)
+
+  await shot(page, 'message-cards-compact-block')
+})
+
 test('the todo card says 更新待办 in a Chinese interface', async ({ page }) => {
   test.info().setTimeout(120_000)
   await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))

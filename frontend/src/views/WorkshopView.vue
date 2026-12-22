@@ -758,14 +758,14 @@ onUnmounted(() => {
 <style scoped>
 /* The workshop's message column reads like the conversation's (owner
    2026-10-25): the activity line carries the turn, no box around it, the
-   assistant's own words a size up from the cards. */
+   assistant's own words the turn's quiet narration (owner 2026-12-22). */
 .workshop-blocks {
   display: grid;
 }
 
 .workshop-blocks :deep(.al-say) {
-  font-size: 14px;
-  line-height: 1.75;
-  color: var(--forebrain-text);
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--forebrain-text-2);
 }
 </style>

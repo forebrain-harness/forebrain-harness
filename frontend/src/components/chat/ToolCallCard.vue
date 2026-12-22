@@ -31,7 +31,7 @@
           data-testid="tool-show-all"
           @click.stop="openDoc"
         >
-          <Eye class="size-[15px]" aria-hidden="true" />
+          <Eye class="size-[13px]" aria-hidden="true" />
         </Button>
       </template>
     </ToolHeader>
@@ -980,11 +980,67 @@ function onImageClick(event: MouseEvent) {
 }
 
 .tool-card--on-line :deep(.tool-head) {
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 6px 0;
+  min-height: 22px;
+  padding: 2px 0;
   background: transparent;
   border-bottom: 0;
+}
+
+/* The compact line's row text (owner 2026-12-22): the action word 12px grey,
+   the object 11.5px in the second text colour (no longer full ink), the
+   suffix and the duration a notch smaller still — the whole row is an index
+   beside the answer, not prose. */
+.tool-card--on-line :deep(.tool-head .ttl) {
+  gap: 8px;
+}
+
+.tool-card--on-line :deep(.tool-head .verb) {
+  color: var(--forebrain-muted-text);
+  font-size: 12px;
+}
+
+.tool-card--on-line :deep(.tool-head .pv),
+.tool-card--on-line :deep(.tool-head .pv.cmdt) {
+  font-size: 11.5px;
+  color: var(--forebrain-text-2);
+}
+
+.tool-card--on-line :deep(.tool-head .sfx) {
+  font-size: 11.5px;
+  color: var(--forebrain-muted-text);
+}
+
+.tool-card--on-line :deep(.tool-head .solo) {
+  font-size: 12px;
+  color: var(--forebrain-text-2);
+}
+
+.tool-card--on-line :deep(.tool-head .dur) {
+  font-size: 11px;
+}
+
+.tool-card--on-line :deep(.tool-head .tool-head-chev) {
+  width: 12px;
+  height: 12px;
+  opacity: 0.7;
+}
+
+.tool-card--on-line :deep(.tool-head:hover .tool-head-chev) {
+  opacity: 1;
+}
+
+.tool-card--on-line :deep(.tool-head:hover .verb),
+.tool-card--on-line :deep(.tool-head:hover .solo) {
+  color: var(--forebrain-text-2);
+}
+
+/* On a touch screen the compact row grows back to a tappable 32px. */
+@media (pointer: coarse) {
+  .tool-card--on-line :deep(.tool-head) {
+    min-height: 32px;
+  }
 }
 
 /* The kept-plan answer is one plain sentence, the same facts line the
@@ -995,24 +1051,19 @@ function onImageClick(event: MouseEvent) {
   color: var(--forebrain-text-2);
 }
 
-/* The action word goes quieter still on the line (:434). */
-.tool-card--on-line :deep(.tool-head .verb) {
-  color: #98a2b3;
-}
-
-/* The result panel: one bordered, 10px-corner panel under the bare head
-   (prototype .al-run > .tool > .tool-h + *, :435-438). A gate footer follows
-   as a second panel of the same frame, so the top panel keeps no bottom edge
-   of its own. */
+/* The result panel: one bordered, 8px-corner panel under the bare head
+   (prototype .al-run > .tool > .tool-h + *, :435-438), on the page surface so
+   it reads as a panel on the fold's block. A gate footer follows as a second
+   panel of the same frame, so the top panel keeps no bottom edge of its own. */
 .tool-card--on-line :deep(.tool-card-body) {
   margin-top: 2px;
   border: 1px solid var(--forebrain-divider);
-  border-radius: 10px 10px 0 0;
+  border-radius: 8px 8px 0 0;
   background: var(--forebrain-page-bg);
 }
 
 .tool-card--on-line :deep(.tool-card-body:last-child) {
-  border-radius: 10px;
+  border-radius: 8px;
 }
 
 /* The gate's own panel: the frame's sides and bottom; its top edge is the
@@ -1021,7 +1072,7 @@ function onImageClick(event: MouseEvent) {
   border-left: 1px solid var(--forebrain-divider);
   border-right: 1px solid var(--forebrain-divider);
   border-bottom: 1px solid var(--forebrain-divider);
-  border-radius: 0 0 10px 10px;
+  border-radius: 0 0 8px 8px;
 }
 
 /* The waiting frame is the one place a thread asks for a hand, so it is the
@@ -1065,13 +1116,13 @@ function onImageClick(event: MouseEvent) {
   color: var(--forebrain-muted-text);
 }
 
-/* The eye (prototype .app .tt-all, :454): a quiet 24px square, the brand's
-   tint only while it is pointed at. */
+/* The eye (prototype .app .tt-all, :454): a quiet 20px square on the compact
+   row, the brand's tint only while it is pointed at. */
 .tool-eye {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   flex: none;
-  border-radius: 6px;
+  border-radius: 5px;
   color: var(--forebrain-muted-text);
   transition: background 0.15s, color 0.15s;
 }

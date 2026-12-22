@@ -517,18 +517,19 @@ const busyNoticeText = computed(() =>
 </script>
 
 <style scoped>
-/* The turn's pieces (owner 2026-11-28): the fold, then the answer, then the
-   lifecycle's cards, on the web's own rhythm. */
+/* The turn's pieces (owner 2026-11-28): the fold's block, then the answer,
+   then the lifecycle's cards, on the web's own rhythm — 12px apart since the
+   compact block (owner 2026-12-22). */
 .msg-blocks {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 /* Inside the fold the agent's words are the turn's narration, a notch quieter
    than the answer it ends on. */
 .msg-blocks :deep(.activity-fold .al-say) {
   font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.62;
   color: var(--forebrain-text-2);
 }
 

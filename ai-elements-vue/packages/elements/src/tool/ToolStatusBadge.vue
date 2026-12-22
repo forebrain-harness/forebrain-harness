@@ -112,58 +112,50 @@ const props = withDefaults(defineProps<{
   }
 }
 
-/* The activity line's node (prototype .al-run > .tool > .tool-h >
-   :is(.ok,.bad,.run,.ask,.quiet), :426-433): a 16px circle the line runs
-   through, tinted by the outcome, its glyph a stroke heavier than the head's.
-   It sits above the line, which reaches behind the circle. */
+/* The activity line's node (owner 2026-12-22, compact activity line): a 14px
+   glyph on the line with no disc and no ring — a done tick is the quiet grey,
+   only a running call (brand spinner) and a failed one (red cross) are
+   coloured. Its surface patch hides the line behind it, so the patch follows
+   the surface it sits on (the fold's tint sets --activity-surface). */
 .tool-status--node {
   z-index: 1;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   box-sizing: border-box;
   border-radius: 50%;
+  background: var(--activity-surface, var(--forebrain-bg));
 }
 
 .tool-status--node .tool-status-icon {
-  width: 10px;
-  height: 10px;
-  stroke-width: 2.2;
+  width: 11px;
+  height: 11px;
+  stroke-width: 2;
 }
 
 .tool-status--node .tool-status-spinner {
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
 }
 
 .tool-status--node.tool-status--done {
-  background: var(--forebrain-success-soft);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-success-border);
-  color: var(--forebrain-success);
+  color: var(--forebrain-muted-text);
 }
 
 .tool-status--node.tool-status--error {
-  background: var(--forebrain-danger-soft);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-danger-border);
   color: var(--forebrain-danger);
 }
 
-/* A refusal is not a failure on the line either: the quiet grey, not red —
-   the prototype's --soft fill with its --line-2 ring (:432-433). */
+/* A refusal is not a failure on the line either: the quiet grey, not red. */
 .tool-status--node.tool-status--denied {
-  background: var(--forebrain-input-hover-bg);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-divider-strong);
   color: var(--forebrain-muted-text);
 }
 
 .tool-status--node.tool-status--canceled {
-  background: var(--forebrain-input-hover-bg);
   color: var(--forebrain-muted-text);
 }
 
 .tool-status--node.tool-status--running,
 .tool-status--node.tool-status--awaiting {
-  background: var(--forebrain-brand-soft);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-brand-border);
   color: var(--forebrain-brand-1);
 }
 </style>

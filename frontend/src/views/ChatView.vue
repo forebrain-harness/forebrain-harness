@@ -3454,11 +3454,11 @@ onUnmounted(() => {
   margin-inline: auto;
 }
 
-/* The prototype's .a: the parts of one answer sit 10px apart, and a card's own
-   margins never add to that. */
+/* The turn's pieces: the fold's block, then the answer, 12px apart (owner
+   2026-12-22); a card's own margins never add to that. */
 .msg-blocks {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 /* The prototype's .al-say: the assistant's own words hang on the brand mark,
@@ -3471,8 +3471,8 @@ onUnmounted(() => {
 }
 
 .msg-blocks :deep(.activity-fold .al-say) {
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 12.5px;
+  line-height: 1.62;
   color: var(--forebrain-text-2);
 }
 

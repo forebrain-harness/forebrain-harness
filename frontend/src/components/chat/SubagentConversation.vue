@@ -425,12 +425,12 @@ function toggleTask(block: TimelineBlock, index: number) {
 </script>
 
 <style scoped>
-/* The prototype's .al-say: the subagent's own words, a size up from the cards
-   (14px / 1.75), plain text on the line. */
+/* The prototype's .al-say: the subagent's own words, the turn's narration on
+   the compact activity line — a notch quieter than the answer it ends on. */
 .al-say {
-  font-size: 14px;
-  line-height: 1.75;
-  color: var(--forebrain-text);
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--forebrain-text-2);
 }
 
 /* A letter's step (the prototype's .step>.pm + .step .letter, :87 and
@@ -472,9 +472,10 @@ function toggleTask(block: TimelineBlock, index: number) {
 /* A process exit note's step: the same library step under the activity-step
    class, with the quiet terminal mark as its node (the note is the engine's
    report, not a step of the subagent's own work), and the card's own margins
-   given back to the line. */
+   given back to the line. Its metrics are the compact activity step's own:
+   14px node column, 8px gap. */
 .process-exit-step {
-  gap: 12px;
+  gap: 8px;
   animation: none;
   min-width: 0;
 }
@@ -486,21 +487,21 @@ function toggleTask(block: TimelineBlock, index: number) {
 .process-exit-node {
   position: relative;
   z-index: 1;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
   box-sizing: border-box;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--forebrain-input-hover-bg);
-  box-shadow: inset 0 0 0 1.5px var(--forebrain-divider);
-  color: var(--forebrain-text-2);
+  background: var(--activity-surface, var(--forebrain-bg));
+  color: var(--forebrain-muted-text);
 }
 
 .process-exit-node :deep(svg) {
-  width: 10px;
-  height: 10px;
-  stroke-width: 2.2;
+  width: 11px;
+  height: 11px;
+  stroke-width: 2;
 }
 
 .process-exit-step :deep(.process-exit) {

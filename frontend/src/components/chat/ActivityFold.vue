@@ -113,15 +113,27 @@ const ariaName = computed(() => workedLineText(headerLine.value))
 </script>
 
 <style scoped>
+/* The confirmed compact block (owner 2026-12-22): the turn's work — handle and
+   activity line together — sits on one quiet surface that bleeds 12px past the
+   column on both sides, and the answer returns to the page surface below it.
+   --activity-surface is what the line's nodes paint with to hide the rail
+   behind them; the fold's enclosed panels (tool results, reasoning) reverse
+   back to the page surface so they read as panels on the block, not on the
+   page. */
 .activity-fold {
+  --activity-surface: var(--forebrain-bg-alt);
   min-width: 0;
+  background: var(--forebrain-bg-alt);
+  border-radius: 10px;
+  margin: 0 -12px;
+  padding: 2px 12px 6px;
 }
 
 /* The handle: the worked line's own metrics, on a row the reader can click. */
 .fold-h {
   width: 100%;
   min-height: 30px;
-  padding-right: 6px;
+  padding-right: 2px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -130,8 +142,9 @@ const ariaName = computed(() => workedLineText(headerLine.value))
   transition: background 0.15s ease;
 }
 
+/* On the block, pointing at the handle inverts to the page surface. */
 .fold-h:hover {
-  background: var(--forebrain-input-hover-bg);
+  background: var(--forebrain-bg);
 }
 
 .fold-h:focus-visible {
