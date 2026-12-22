@@ -17,16 +17,17 @@
 #   - subject starts with a lowercase letter or digit and does not end
 #             with a period
 #   - the whole line is at most 100 characters
-#   - commit messages also require exactly one `Model: <provider>/<ModelName>`
-#             footer and one `Effort: <effort>` footer immediately below it,
-#             copied exactly from the UI footer, including provider,
-#             capitalization, and reasoning effort
-#             (e.g. `Model: qoqo/DeepSeek-Flash` then `Effort: max`)
+#   - commit messages also require exactly one
+#             `Generated and delivered by: <provider>/<ModelName>@<effort>`
+#             footer, copied exactly from the UI footer: its Model value, then
+#             `@`, then its Effort value, including provider, capitalization,
+#             and reasoning effort
+#             (e.g. `Generated and delivered by: qoqo/DeepSeek-Flash@max`)
 #
 # Without --strict, titles that git itself generates are allowed through:
 # "fixup! ", "squash! ", "amend! ", "Merge " and `Revert "` (they disappear
-# on squash or are written by git), and the Model footer is required. CI passes
-# --strict when checking pull request titles, which are title-only input.
+# on squash or are written by git), and the executor footer is required. CI
+# passes --strict when checking pull request titles, which are title-only input.
 
 set -u
 
@@ -85,30 +86,14 @@ grep -Eq "$pattern" <<<"$title" || fail
 (( ${#title} <= max_length )) || fail
 
 if [[ "$strict" -eq 0 ]]; then
-  model_count=$(grep -c '^Model:' <<<"$message" || true)
-  if [[ "$model_count" -ne 1 ]]; then
-    echo "commit message must include exactly one Model: footer copied from the UI footer (provider/ModelName, e.g. Model: qoqo/DeepSeek-Flash)" >&2
+  footer_count=$(grep -c '^Generated and delivered by:' <<<"$message" || true)
+  if [[ "$footer_count" -ne 1 ]]; then
+    echo "commit message must include exactly one 'Generated and delivered by: <provider>/<ModelName>@<effort>' footer copied from the UI footer (e.g. Generated and delivered by: qoqo/DeepSeek-Flash@max)" >&2
     exit 1
   fi
-  model=$(sed -n 's/^Model:[[:space:]]*//p' <<<"$message")
-  if [[ ! "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)+$ ]]; then
-    echo "Model: must match the UI footer exactly, including provider and capitalization (e.g. Model: qoqo/DeepSeek-Flash); got: ${model:-<empty>}" >&2
-    exit 1
-  fi
-  effort_count=$(grep -c '^Effort:' <<<"$message" || true)
-  if [[ "$effort_count" -ne 1 ]]; then
-    echo "commit message must include exactly one Effort: footer immediately below Model: (e.g. Effort: max)" >&2
-    exit 1
-  fi
-  model_line=$(grep -n '^Model:' <<<"$message" | cut -d: -f1)
-  effort_line=$(grep -n '^Effort:' <<<"$message" | cut -d: -f1)
-  if (( effort_line != model_line + 1 )); then
-    echo "Effort: must be the line immediately below Model:" >&2
-    exit 1
-  fi
-  effort=$(sed -n 's/^Effort:[[:space:]]*//p' <<<"$message")
-  if [[ ! "$effort" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    echo "Effort: must be a single reasoning-effort value copied from the UI footer (e.g. Effort: max); got: ${effort:-<empty>}" >&2
+  executor=$(sed -n 's/^Generated and delivered by:[[:space:]]*//p' <<<"$message")
+  if [[ ! "$executor" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)+@[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "the executor footer must be <provider>/<ModelName>@<effort> copied from the UI footer exactly, including provider, capitalization, and reasoning effort (e.g. Generated and delivered by: qoqo/DeepSeek-Flash@max); got: ${executor:-<empty>}" >&2
     exit 1
   fi
 fi
