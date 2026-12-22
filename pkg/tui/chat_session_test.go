@@ -1031,6 +1031,7 @@ type fakeSelector struct {
 	inputs               []string
 	inputIdx             int
 	inputLabels          []string
+	inputDefaults        []string
 	confirms             []bool
 	confirmIdx           int
 	confirmLabels        []string
@@ -1098,6 +1099,7 @@ func (s *fakeSelector) Select(label string, options []string, defaultOption stri
 
 func (s *fakeSelector) Input(label string, defaultValue string) (string, bool, error) {
 	s.inputLabels = append(s.inputLabels, label)
+	s.inputDefaults = append(s.inputDefaults, defaultValue)
 	if s.inputIdx >= len(s.inputs) {
 		return defaultValue, true, nil
 	}
@@ -1569,6 +1571,13 @@ func (s *backtrackSelector) Secret(label string, defaultValue string) (string, b
 		return "", false, nil
 	}
 	return s.fakeSelector.Secret(label, defaultValue)
+}
+
+func (s *backtrackSelector) Input(label string, defaultValue string) (string, bool, error) {
+	if s.page(label) {
+		return "", false, nil
+	}
+	return s.fakeSelector.Input(label, defaultValue)
 }
 
 func (s *backtrackSelector) Review(label string, facts []turn.StatusFact, actions []string, _ int) (int, bool, error) {

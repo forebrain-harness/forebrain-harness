@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -629,9 +630,9 @@ type llmSetup struct {
 	inputsAnswered bool
 	inputsIdentity string
 	// contextWindow and maxOutput are the two token-limit pages' answers (plan
-	// 551): each carries the visible stop chosen, the value the review and the
-	// save read, how it reaches the row (clear, override or keepStored) and the
-	// model, endpoint and catalog provider it belongs to.
+	// 551): each carries the exact token count the review and the save read,
+	// how it reaches the row (clear, override or keepStored) and the model,
+	// endpoint and catalog provider it belongs to.
 	contextWindow capPageAnswer
 	maxOutput     capPageAnswer
 	// db is the state database the rows are written to, opened on first use.
@@ -3396,26 +3397,14 @@ func (s *llmSetup) promptDefaultEffort() (bool, error) {
 	return true, nil
 }
 
-// The two token-limit pages (plan 551) mirror the model form's context-window
-// and max-output sliders: the same fixed stops, the same K/M labels, the same
-// official resting value and the same "an override is written only when it
-// differs from the catalog" rule. A terminal has no horizontal range control
-// to line up against, so each limit is a page of fixed stops — one labelled
-// entry per stop, no raw number, no "default" entry — that opens on this
-// flow's answer, else on the row's stored override snapped to its nearest
-// stop, else on the official value.
+// The two token-limit pages ask for exact token counts in an Input (K/M
+// suffixes accepted), opening on this flow's answer, else on the row's stored
+// override (capped to an over-limit Max output's effective ceiling), else on
+// the default budget below. limit.output is the hard ceiling on Max output.
 
-// capDefaultMax is the ceiling both rows use when the catalog states no
-// context for the model (ModelCapsFields.vue's DEFAULT_MAX).
+// capDefaultMax is the context window's default when the catalog states none
+// (ModelCapsFields.vue's DEFAULT_MAX).
 const capDefaultMax int64 = 1_000_000
-
-// capLadder is the fixed stops between a row's floor and its ceiling, four
-// times apart, so every label has room. capNice is the round values a floor
-// may land on.
-var (
-	capLadder = []int64{1000, 4000, 16000, 64000, 256000, 1000000, 4000000, 16000000}
-	capNice   = []int64{1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000, 2000000, 4000000, 8000000, 16000000}
-)
 
 // capKind names one of the two token-limit rows.
 type capKind string
@@ -3433,25 +3422,9 @@ type tokenLimitCatalog struct {
 	MaxOutput     int64
 }
 
-// capEffectiveOutput is the output limit the row answers with: the catalog's
-// own when it states one, else 1M and never past the context window.
-func capEffectiveOutput(catalog tokenLimitCatalog) int64 {
-	if catalog.MaxOutput > 0 {
-		return catalog.MaxOutput
-	}
-	context := capDefaultMax
-	if catalog.ContextWindow > 0 {
-		context = catalog.ContextWindow
-	}
-	if context > capDefaultMax {
-		return capDefaultMax
-	}
-	return context
-}
-
-// capOfficialValue is the value a row holds when it writes no override: the
-// declared context window (1M when the catalog states none) and the effective
-// output budget.
+// capOfficialValue is the default budget a row asks for when it writes no
+// override: the declared context window (1M when the catalog states none), and
+// the 32000 default output budget capped by a smaller declared maximum.
 func capOfficialValue(kind capKind, catalog tokenLimitCatalog) int64 {
 	if kind == capContextWindow {
 		if catalog.ContextWindow > 0 {
@@ -3459,152 +3432,71 @@ func capOfficialValue(kind capKind, catalog tokenLimitCatalog) int64 {
 		}
 		return capDefaultMax
 	}
-	return capEffectiveOutput(catalog)
+	defaultOutput := int64(llm.DefaultOutputTokenCap)
+	if catalog.MaxOutput > 0 && catalog.MaxOutput < defaultOutput {
+		return catalog.MaxOutput
+	}
+	return defaultOutput
 }
 
-// capTokenLabel is a token count in K or M: 1M and 128K, never a raw number —
-// ModelCapsFields.vue's tokenLabel, rounding positives the same way.
-func capTokenLabel(value int64) string {
-	if value >= 1_000_000 {
-		millions := math.Round(float64(value)/1_000_000*10) / 10
-		if millions == math.Trunc(millions) {
-			return fmt.Sprintf("%dM", int64(millions))
-		}
-		return fmt.Sprintf("%.1fM", millions)
+// capMaximumFor is the catalog's hard maximum for a token-limit page; 0 means
+// no ceiling. Max output is bounded by limit.output; context accepts any
+// positive value this phase.
+func capMaximumFor(kind capKind, catalog tokenLimitCatalog) int64 {
+	if kind == capMaxOutput && catalog.MaxOutput > 0 {
+		return catalog.MaxOutput
 	}
-	return fmt.Sprintf("%dK", int64(math.Round(float64(value)/1000)))
+	return 0
 }
 
-// capNiceFloor is the largest round value not above the one asked for.
-func capNiceFloor(value int64) int64 {
-	best := capNice[0]
-	for _, step := range capNice {
-		if step <= value {
-			best = step
-		}
-	}
-	return best
+const capTokenSyntaxMessage = "Enter a positive whole number, optionally followed by K or M."
+
+// capAboveMaximumError carries the offending value and ceiling so the page can
+// phrase the fix around the page's own default.
+type capAboveMaximumError struct {
+	value, maximum int64
 }
 
-// capBaseStopsFor is the slider's own stopsFor: the floor is a fraction of
-// the ceiling (an eighth for the window, a thirty-second for the output), the
-// ceiling is the window for a context row and the larger of the window and the
-// effective output for an output row, and a row's official value strictly
-// between floor and ceiling joins the stops.
-func capBaseStopsFor(kind capKind, catalog tokenLimitCatalog) []int64 {
-	ceiling := capDefaultMax
-	if catalog.ContextWindow > 0 {
-		ceiling = catalog.ContextWindow
-	}
-	divisor := int64(8)
-	if kind == capMaxOutput {
-		if effective := capEffectiveOutput(catalog); effective > ceiling {
-			ceiling = effective
-		}
-		divisor = 32
-	}
-	official := capOfficialValue(kind, catalog)
-	floor := capNiceFloor(ceiling / divisor)
-	if floor >= ceiling {
-		return []int64{ceiling}
-	}
-	stops := []int64{floor}
-	for _, step := range capLadder {
-		if step > floor && step < ceiling {
-			stops = append(stops, step)
-		}
-	}
-	stops = append(stops, ceiling)
-	if official > floor && official < ceiling && !slices.Contains(stops, official) {
-		stops = append(stops, official)
-		slices.Sort(stops)
-	}
-	return stops
+func (e *capAboveMaximumError) Error() string {
+	return fmt.Sprintf("%d exceeds the catalog maximum %d", e.value, e.maximum)
 }
 
-// capStopsFor is the slider's stops with the one adaptation a select needs: an
-// official value below the floor (a catalog whose output is smaller than the
-// floor the row computes) is added as a stop of its own, so the page always
-// has a stop to rest on and accepting the default never raises the row's
-// budget to the floor.
-func capStopsFor(kind capKind, catalog tokenLimitCatalog) []int64 {
-	stops := capBaseStopsFor(kind, catalog)
-	official := capOfficialValue(kind, catalog)
-	if !slices.Contains(stops, official) {
-		stops = append(stops, official)
-		slices.Sort(stops)
+// parseCapTokenCount parses one non-empty token count: a positive whole
+// integer, optionally followed by K or M (case-insensitive, whitespace before
+// the suffix allowed). maximum <= 0 applies no catalog ceiling. Multiplication
+// and platform-int overflow are refused before the ceiling is consulted.
+func parseCapTokenCount(raw string, maximum int64) (int64, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return 0, errors.New(capTokenSyntaxMessage)
 	}
-	return stops
-}
-
-// capStop is one visible stop: its label and the exact token count it saves.
-type capStop struct {
-	Label string
-	Value int64
-}
-
-// capVisibleStops is the list the page offers, ascending and with one entry
-// per label. A label shared by several stops (16K for 16000 and 16384) shows
-// once: the official value keeps it when the group holds it (the slider's
-// drawsLabel rule) and otherwise the group's highest stop does, so no stop is
-// lost — a slider can still be dragged to an unlabelled stop, a select cannot.
-func capVisibleStops(kind capKind, catalog tokenLimitCatalog) []capStop {
-	stops := capStopsFor(kind, catalog)
-	official := capOfficialValue(kind, catalog)
-	visible := make([]capStop, 0, len(stops))
-	for i := 0; i < len(stops); {
-		label := capTokenLabel(stops[i])
-		j := i + 1
-		for j < len(stops) && capTokenLabel(stops[j]) == label {
-			j++
-		}
-		keep := stops[j-1]
-		for _, stop := range stops[i:j] {
-			if stop == official {
-				keep = official
-				break
-			}
-		}
-		visible = append(visible, capStop{Label: label, Value: keep})
-		i = j
+	mult := int64(1)
+	switch text[len(text)-1] {
+	case 'k', 'K':
+		mult = 1000
+		text = strings.TrimSpace(text[:len(text)-1])
+	case 'm', 'M':
+		mult = 1000000
+		text = strings.TrimSpace(text[:len(text)-1])
 	}
-	return visible
-}
-
-// capRestIndex is the official value's place in the visible stops: where a row
-// that writes no override rests. The visible list always carries it.
-func capRestIndex(kind capKind, catalog tokenLimitCatalog, visible []capStop) int {
-	return capStopIndex(visible, capOfficialValue(kind, catalog))
-}
-
-// capStopIndex is the stop a value snaps to: its exact stop, else the nearest
-// one, a tie going to the smaller stop (ModelCapsFields.vue's stopIndex).
-func capStopIndex(visible []capStop, value int64) int {
-	if idx := slices.IndexFunc(visible, func(stop capStop) bool { return stop.Value == value }); idx >= 0 {
-		return idx
+	base, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || base <= 0 || base > math.MaxInt64/mult {
+		return 0, errors.New(capTokenSyntaxMessage)
 	}
-	best := 0
-	distance := capDistance(visible[0].Value, value)
-	for i := 1; i < len(visible); i++ {
-		next := capDistance(visible[i].Value, value)
-		if next < distance {
-			best, distance = i, next
-		}
+	value := base * mult
+	if int64(int(value)) != value {
+		return 0, errors.New(capTokenSyntaxMessage)
 	}
-	return best
+	if maximum > 0 && value > maximum {
+		return 0, &capAboveMaximumError{value: value, maximum: maximum}
+	}
+	return value, nil
 }
 
-func capDistance(a, b int64) int64 {
-	if a > b {
-		return a - b
-	}
-	return b - a
-}
-
-// capAnswerMode is how one token-limit answer reaches the save: resting on
-// the official value clears a stored override, another stop is written as an
-// explicit override, and a stored override that is not one of the stops is
-// kept untouched.
+// capAnswerMode is how one token-limit answer reaches the save: entering the
+// default clears a stored override, another value is written as an explicit
+// override, and an over-limit stored output override that opened on its capped
+// effective value is kept untouched when that value is accepted.
 type capAnswerMode string
 
 const (
@@ -3613,11 +3505,10 @@ const (
 	capModeKeepStored capAnswerMode = "keepStored"
 )
 
-// capPageAnswer is one token-limit page's answer: the visible stop the cursor
-// was on, the value the review and the save read, the mode above, and the
-// identity the answer belongs to.
+// capPageAnswer is one token-limit page's answer: the exact token count the
+// review and the save read, the mode above, and the identity the answer
+// belongs to.
 type capPageAnswer struct {
-	stop     int64
 	value    int64
 	mode     capAnswerMode
 	answered bool
@@ -3676,18 +3567,16 @@ func capStoredValue(row state.LLMModel, kind capKind) *int64 {
 	return row.CapMaxOutput
 }
 
-func capPageTitle(kind capKind, model string) string {
+func capPageTitle(kind capKind, model string, defaultValue, maximum int64) string {
+	defaultText := strconv.FormatInt(defaultValue, 10)
 	if kind == capContextWindow {
-		return "Context window\nChoose the context window for " + model + "."
+		return "Context window\nSet the context window for " + model + ".\nDefault " + defaultText + ". Enter whole tokens or K/M (K=1000, M=1000000)."
 	}
-	return "Max output\nChoose the max output for " + model + "."
-}
-
-func capKindLabel(kind capKind) string {
-	if kind == capContextWindow {
-		return "context window"
+	title := "Max output\nSet the per-response token budget for " + model + ".\nDefault " + defaultText + "."
+	if maximum > 0 {
+		title += " Catalog maximum " + strconv.FormatInt(maximum, 10) + "."
 	}
-	return "max output"
+	return title + " Enter whole tokens or K/M (K=1000, M=1000000)."
 }
 
 func capSelectedEvent(kind capKind) string {
@@ -3707,19 +3596,16 @@ func (s *llmSetup) promptMaxOutput() (bool, error) {
 	return s.promptCapLimit(capMaxOutput)
 }
 
-// promptCapLimit is one token-limit page. It is answered for one model,
+// promptCapLimit is one exact-token input page. It is answered for one model,
 // endpoint and catalog provider, so stepping back to it shows this flow's
 // answer and a different model starts over. Esc leaves without answering or
-// touching the stored row.
+// touching the stored row; invalid input re-asks on this page with the reason
+// and the rejected draft, never writing an answer.
 //
-// The chosen stop reaches the row three ways: resting on the official value
-// clears a stored override (the official value is what writing no override
-// means), another stop is an explicit override, and a stored override that is
-// not one of the stops is kept when the person accepts the stop it snapped to
-// without the labels agreeing — accepting a default must never silently
-// rewrite the row's own value. A stored override that snapped to the official
-// stop takes the larger of the two (owner 2026-12-20): a larger stored value
-// is kept, an official value at least as large clears it.
+// A valid answer reaches the row four ways: repeating the previous answer keeps
+// its mode, entering the default clears a stored override, accepting the
+// capped prefill of an over-limit stored Max output on its first answer keeps
+// the stored row untouched, and any other value is an exact override.
 func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 	target := s.effortTargetFor()
 	row, found, err := s.storedRow()
@@ -3727,73 +3613,79 @@ func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
 		return false, err
 	}
 	catalog := s.catalogTokenCaps(target)
-	visible := capVisibleStops(kind, catalog)
 	identity := capIdentity(target)
-	official := capOfficialValue(kind, catalog)
+	defaultValue := capOfficialValue(kind, catalog)
+	defaultText := strconv.FormatInt(defaultValue, 10)
+	maximum := capMaximumFor(kind, catalog)
 
-	var storedValue, storedSnap int64
+	var storedPrefill int64
+	storedOverLimit := false
 	storedFound := false
 	if found {
-		if stored := capStoredValue(row, kind); stored != nil {
-			storedValue = *stored
-			storedSnap = visible[capStopIndex(visible, storedValue)].Value
+		if stored := capStoredValue(row, kind); stored != nil && *stored > 0 {
 			storedFound = true
+			storedPrefill = *stored
+			if kind == capMaxOutput && maximum > 0 && storedPrefill > maximum {
+				storedPrefill = maximum
+				storedOverLimit = true
+			}
 		}
 	}
 
 	previous, answered := s.answeredCap(kind, target)
-	defaultIdx := capRestIndex(kind, catalog, visible)
+	draft := defaultText
 	switch {
 	case answered:
-		defaultIdx = capStopIndex(visible, previous.stop)
+		draft = strconv.FormatInt(previous.value, 10)
 	case storedFound:
-		defaultIdx = capStopIndex(visible, storedSnap)
+		draft = strconv.FormatInt(storedPrefill, 10)
 	}
 
-	labels := make([]string, len(visible))
-	values := make(map[string]int64, len(visible))
-	for i, stop := range visible {
-		labels[i] = stop.Label
-		values[stop.Label] = stop.Value
-	}
-	selected, ok, err := s.cfg.Selector.Select(capPageTitle(kind, s.modelDisplayLabel()), labels, visible[defaultIdx].Label)
-	if err != nil || !ok {
-		return false, err
-	}
-	chosen, known := values[selected]
-	if !known {
-		return false, fmt.Errorf("unknown %s %q", capKindLabel(kind), selected)
-	}
-
-	answer := capPageAnswer{stop: chosen, answered: true, identity: identity}
-	switch {
-	case answered && previous.stop == chosen:
-		answer = previous
-		answer.stop = chosen
-	case chosen == official:
-		if storedFound && storedSnap == official && storedValue > official {
-			answer.mode, answer.value = capModeKeepStored, storedValue
-		} else {
-			answer.mode, answer.value = capModeClear, official
+	baseTitle := capPageTitle(kind, s.modelDisplayLabel(), defaultValue, maximum)
+	title := baseTitle
+	for {
+		raw, ok, err := s.cfg.Selector.Input(title, draft)
+		if err != nil || !ok {
+			return false, err
 		}
-	case storedFound && storedValue != official && chosen == storedSnap && chosen != official &&
-		capTokenLabel(storedValue) != capTokenLabel(chosen):
-		answer.mode, answer.value = capModeKeepStored, storedValue
-	default:
-		answer.mode, answer.value = capModeOverride, chosen
+		text := raw
+		if strings.TrimSpace(text) == "" {
+			text = draft
+		}
+		value, parseErr := parseCapTokenCount(text, maximum)
+		if parseErr != nil {
+			msg := parseErr.Error()
+			var over *capAboveMaximumError
+			if errors.As(parseErr, &over) {
+				msg = fmt.Sprintf("%d exceeds the catalog maximum %d. Enter a smaller value, or %s for the default.", over.value, over.maximum, defaultText)
+			}
+			title = baseTitle + "\n" + msg
+			draft = raw
+			continue
+		}
+
+		answer := capPageAnswer{value: value, mode: capModeOverride, answered: true, identity: identity}
+		switch {
+		case answered && previous.value == value:
+			answer = previous
+		case value == defaultValue:
+			answer.mode = capModeClear
+		case kind == capMaxOutput && !answered && storedOverLimit && value == storedPrefill:
+			answer.mode = capModeKeepStored
+		}
+		*s.capPage(kind) = answer
+		logPromptChoice(s.cfg, capSelectedEvent(kind), s.choice, map[string]any{
+			"model": target.Model, "endpoint": target.APIPath, "value": answer.value, "mode": string(answer.mode),
+		})
+		return true, nil
 	}
-	*s.capPage(kind) = answer
-	logPromptChoice(s.cfg, capSelectedEvent(kind), s.choice, map[string]any{
-		"model": target.Model, "endpoint": target.APIPath, "value": answer.value, "mode": string(answer.mode),
-	})
-	return true, nil
 }
 
 // applyCapAnswers writes this flow's token-limit answers onto opts for the
-// model it now names: resting on the official value clears a stored override,
-// another stop writes its exact count as an override, and a kept stored
-// override — like a page never answered — leaves both fields unset so the row
-// keeps what it holds.
+// model it now names: entering the default clears a stored override, another
+// value writes its exact count as an override, and a kept stored override —
+// like a page never answered — leaves both fields unset so the row keeps what
+// it holds.
 func (s *llmSetup) applyCapAnswers(opts process.Options, target effortTarget) process.Options {
 	for _, kind := range []capKind{capContextWindow, capMaxOutput} {
 		answer, ok := s.answeredCap(kind, target)
@@ -3819,8 +3711,8 @@ func (s *llmSetup) applyCapAnswers(opts process.Options, target effortTarget) pr
 	return opts
 }
 
-// capFacts are the two token-limit lines the review lists: the value this
-// flow's answers save, else the official value for a page never answered.
+// capFacts are the two token-limit lines the review lists: the exact value this
+// flow's answers save, else the default value for a page never answered.
 func (s *llmSetup) capFacts() []turn.StatusFact {
 	target := s.effortTargetFor()
 	catalog := s.catalogTokenCaps(target)
@@ -3834,7 +3726,7 @@ func (s *llmSetup) capFacts() []turn.StatusFact {
 		if kind == capMaxOutput {
 			label = "Max output"
 		}
-		facts = append(facts, turn.StatusFact{Label: label, Value: capTokenLabel(value)})
+		facts = append(facts, turn.StatusFact{Label: label, Value: strconv.FormatInt(value, 10)})
 	}
 	return facts
 }
