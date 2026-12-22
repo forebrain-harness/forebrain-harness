@@ -711,7 +711,7 @@ import { FOREBRAIN_GOAL_EVALUATOR_AGENT_TYPE } from '@/lib/forebrainGatewayRunti
 import { agentRosterConversationTarget, useAgentRoster } from '@/composables/useAgentRoster'
 import type { ArtifactView } from '@/lib/artifacts'
 import { docTabFor } from '@/composables/useDocTabs'
-import { useChatStream, emptyPendingInputPreview, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
+import { useChatStream, continuesLiveActivityTurn, emptyPendingInputPreview, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
 import { providePeerDirectory } from '@/composables/providePeerDirectory'
@@ -2562,7 +2562,7 @@ async function releasePeerMessage(held: PeerHeldRow) {
   // a new implicit turn of its own (plan 563); the engine's canonical delivery
   // makes the same decision from the event's run.
   const activeRun = String(contextSignals.value.activeRunId ?? '').trim()
-  const continues = isStreaming.value && activeRun !== ''
+  const continues = activeRun !== '' && continuesLiveActivityTurn(messages.value, activeRun, isStreaming.value)
   messages.value = [...messages.value, {
     id,
     role: 'user',

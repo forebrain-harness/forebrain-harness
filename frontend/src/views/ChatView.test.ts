@@ -47,6 +47,8 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
     runtimeStatus: unknown
     isStreaming: unknown
     contextSignals: unknown
+    heldPeers: unknown
+    answerPeerHeld: unknown
     cancel: unknown
     sendPendingSteersAfterInterrupt: unknown
   }
@@ -65,6 +67,8 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
   f.switchMode = vi.fn(async () => {})
   f.isStreaming = ref(false)
   f.contextSignals = ref({ compactVersion: 0, budgetVersion: 0, activeRunId: undefined })
+  f.heldPeers = ref([])
+  f.answerPeerHeld = vi.fn(async () => true)
   f.cancel = vi.fn()
   f.sendPendingSteersAfterInterrupt = vi.fn()
   f.takeSubagentReturnedDraft = vi.fn(() => null)
@@ -138,11 +142,11 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
       // The peer facts the page draws (plan 200 §3): the messages waiting for
       // the person and the drawer's view of the machine. A case drives them by
       // writing these refs, the way it writes messages.
-      heldPeers: ref([]),
+      heldPeers: f.heldPeers,
       peerDirectory: ref({ files: [], sameTree: [], other: [], otherTotal: 0 }),
       peerDirectoryPage: ref(1),
       refreshPeerDirectory: vi.fn(async () => {}),
-      answerPeerHeld: vi.fn(async () => true),
+      answerPeerHeld: f.answerPeerHeld,
       formatRuntimeStatusLabel: actual.formatRuntimeStatusLabel,
     }),
   }
@@ -249,6 +253,49 @@ describe('ChatView side question panel', () => {
 
     await wrapper.get('[data-testid="btw-close"]').trigger('click')
     expect(wrapper.find('[data-testid="btw-panel"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('ChatView held peer release (plan 563)', () => {
+  const bannerStub = {
+    props: ['held'],
+    template: '<button data-testid="release-stub" @click="$emit(\'release\', held)">release</button>',
+  }
+  const held = { msgId: 'held-1', fromName: 'reviewer', preview: 'letter', peerBody: 'letter', cause: '', heldAtMs: 1, mark: 'rv', tone: 1 }
+
+  afterEach(() => {
+    ;(fake as { messages: { value: unknown[] } }).messages.value = []
+    ;(fake as { heldPeers: { value: unknown[] } }).heldPeers.value = []
+    ;(fake as { isStreaming: { value: boolean } }).isStreaming.value = false
+    ;(fake as { contextSignals: { value: Record<string, unknown> } }).contextSignals.value = { activeRunId: undefined }
+  })
+
+  it('continues an observer-active run even though this tab is not sending', async () => {
+    ;(fake as { isStreaming: { value: boolean } }).isStreaming.value = false
+    ;(fake as { contextSignals: { value: Record<string, unknown> } }).contextSignals.value = { activeRunId: 'run-observer' }
+    ;(fake as { messages: { value: ChatMessage[] } }).messages.value = [
+      { id: 'u-active', role: 'user', content: 'current prompt', runId: 'run-observer' },
+      { id: 'a-active', role: 'assistant', content: '', runId: 'run-observer', blocks: [] },
+    ]
+    ;(fake as { heldPeers: { value: unknown[] } }).heldPeers.value = [held]
+    const wrapper = await mountView({ PeerHeldBanner: bannerStub })
+    await wrapper.get('[data-testid="release-stub"]').trigger('click')
+    await nextTick()
+    const messages = (fake as { messages: { value: ChatMessage[] } }).messages.value
+    const letter = messages[messages.length - 1]
+    expect(letter?.runId).toBe('run-observer')
+    expect(letter?.beginsConversationTurn).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens an implicit turn for a genuinely idle release', async () => {
+    ;(fake as { heldPeers: { value: unknown[] } }).heldPeers.value = [held]
+    const wrapper = await mountView({ PeerHeldBanner: bannerStub })
+    await wrapper.get('[data-testid="release-stub"]').trigger('click')
+    await nextTick()
+    const messages = (fake as { messages: { value: ChatMessage[] } }).messages.value
+    expect(messages[messages.length - 1]?.beginsConversationTurn).toBe(true)
     wrapper.unmount()
   })
 })

@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest'
+import {
+  BookOpenText,
+  BookText,
+  File,
+  FileArchive,
+  FileAudio,
+  FileCode2,
+  FileImage,
+  FileJson2,
+  FileSpreadsheet,
+  FileText,
+  FileType2,
+  FileVideo,
+  Presentation,
+} from 'lucide-vue-next'
 
 import {
+  artifactKindIcon,
   artifactOrigin,
   artifactView,
   artifactsOfPresentFiles,
@@ -19,6 +35,34 @@ const PRESENTED = {
   ],
   note: 'The user now sees a download and preview card for each file.',
 }
+
+describe('artifact file icons (owner 2026-12-22)', () => {
+  it.each([
+    ['App.TS', 'text', FileCode2],
+    ['App.vue', 'text', FileCode2],
+    ['main.go', 'text', FileCode2],
+    ['config.JSON', 'text', FileJson2],
+    ['README.md', 'markdown', BookOpenText],
+    ['notes.txt', 'text', FileText],
+    ['report.docx', 'document', FileType2],
+    ['book.pdf', 'pdf', BookText],
+    ['sheet.XLSX', 'spreadsheet', FileSpreadsheet],
+    ['table.csv', 'spreadsheet', FileSpreadsheet],
+    ['deck.pptx', 'presentation', Presentation],
+    ['photo.png', 'image', FileImage],
+    ['movie.mp4', 'video', FileVideo],
+    ['sound.mp3', 'audio', FileAudio],
+    ['bundle.ZIP', 'archive', FileArchive],
+    ['unknown.weird', 'other', File],
+    ['no-extension', 'other', File],
+  ])('%s (%s) gets its own semantic glyph', (name, kind, icon) => {
+    expect(artifactKindIcon(kind, name)).toBe(icon)
+  })
+
+  it('uses a known suffix before a conflicting engine kind', () => {
+    expect(artifactKindIcon('image', 'src/App.vue')).toBe(FileCode2)
+  })
+})
 
 describe('artifactView', () => {
   it('builds the three URLs a structured row does not carry', () => {

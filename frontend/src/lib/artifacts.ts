@@ -12,10 +12,19 @@
 import type { Component } from 'vue'
 import type { I18nKey } from '@/locales'
 import {
+  BookOpenText,
+  BookText,
   Code,
   File,
   FileArchive,
+  FileAudio,
+  FileCode2,
+  FileImage,
+  FileJson2,
+  FileSpreadsheet,
   FileText,
+  FileType2,
+  FileVideo,
   Film,
   Image,
   Music,
@@ -138,13 +147,42 @@ export function artifactKind(kind: unknown): ArtifactKind {
   return key in KIND_TABLE ? (key as ArtifactKind) : 'other'
 }
 
+/** A known filename suffix refines the engine's broad kind (owner 2026-12-22).
+ * Code, Office documents, PDFs and media must not all collapse to FileText. */
+const EXTENSION_ICONS = new Map<string, Component>()
+for (const [icon, extensions] of [
+  [FileCode2, 'ts tsx mts cts js jsx mjs cjs vue svelte go rs py java c h cc cpp hpp cs sh bash zsh fish sql yaml yml toml xml css scss less rb php swift kt kts dart lua r scala clj ex exs'],
+  [FileJson2, 'json jsonl geojson'],
+  [BookOpenText, 'md markdown mdx'],
+  [FileText, 'txt log text'],
+  [FileType2, 'doc docx odt rtf'],
+  [BookText, 'pdf'],
+  [FileSpreadsheet, 'xls xlsx csv tsv ods numbers'],
+  [Presentation, 'ppt pptx odp key'],
+  [FileImage, 'png jpg jpeg gif webp svg bmp tif tiff avif heic ico'],
+  [FileVideo, 'mp4 mov mkv avi webm m4v mpg mpeg'],
+  [FileAudio, 'mp3 wav ogg oga m4a aac flac opus'],
+  [FileArchive, 'zip tar gz tgz bz2 xz 7z rar'],
+  [Code, 'html htm xhtml'],
+] as const) {
+  for (const extension of extensions.split(' ')) EXTENSION_ICONS.set(extension, icon)
+}
+
 /** The locale key naming a kind (文档 / 表格 / …). */
 export function artifactKindLabelKey(kind: unknown): I18nKey {
   return KIND_TABLE[artifactKind(kind)].labelKey as I18nKey
 }
 
-/** The glyph a row, a drawer tab and the delivery head draw for a kind. */
-export function artifactKindIcon(kind: unknown): Component {
+/** The glyph a row, a drawer tab and the delivery head draw. A known suffix
+ *  wins over a conflicting broad kind; an unknown or missing suffix keeps the
+ *  kind's glyph. Dotfiles such as .env have no suffix for this purpose. */
+export function artifactKindIcon(kind: unknown, name?: unknown): Component {
+  const file = String(name ?? '').trim().split(/[\\/]/).pop() ?? ''
+  const cut = file.lastIndexOf('.')
+  if (cut > 0 && cut < file.length - 1) {
+    const icon = EXTENSION_ICONS.get(file.slice(cut + 1).toLowerCase())
+    if (icon) return icon
+  }
   return KIND_TABLE[artifactKind(kind)].icon
 }
 

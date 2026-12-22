@@ -309,9 +309,29 @@ export function createConversationTurnProjector(): ConversationTurnProjector {
       // An activity row opens a new implicit turn only when its structural
       // boundary says so; leading activity forms a turn of its own.
       if (!open || message.beginsConversationTurn === true) {
+        // turn_started can create an empty assistant host before an idle peer's
+        // input_delivered says the run opens a new implicit turn. Move that
+        // host with the boundary: leaving it in the old bucket would give both
+        // buckets the same rightmost run key and create a ghost turn.
+        const carried: ChatMessage[] = []
+        if (open && message.beginsConversationTurn === true) {
+          const runId = String(message.runId ?? '').trim()
+          while (open.messages.length) {
+            const candidate = open.messages[open.messages.length - 1]
+            if (candidate.role !== 'assistant'
+              || String(candidate.runId ?? '').trim() !== runId
+              || activitiesOf(candidate).length) break
+            carried.unshift(open.messages.pop()!)
+          }
+          if (!open.messages.length) {
+            const at = buckets.lastIndexOf(open)
+            if (at >= 0) buckets.splice(at, 1)
+            if (open.prompt) lastPrompt = open.prompt
+          }
+        }
         const prompt = lastPrompt
         lastPrompt = undefined
-        open = { kind: 'turn', messages: [message], ...(prompt ? { prompt } : {}), index: buckets.length }
+        open = { kind: 'turn', messages: [...carried, message], ...(prompt ? { prompt } : {}), index: buckets.length }
         buckets.push(open)
         return
       }

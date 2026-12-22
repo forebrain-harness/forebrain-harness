@@ -1454,6 +1454,26 @@ export function continuesOpenTurn(origin: string, rowRunId: string, openRunId: s
 }
 
 /**
+ * continuesLiveActivityTurn is the live counterpart of continuesOpenTurn.
+ * activeRunId alone cannot decide it: turn_started names an idle peer's new run
+ * before input_delivered arrives. A send-owned run, a real prompt in that run,
+ * visible assistant work, or the implicit turn's first activity all make the
+ * delivery a continuation; an empty observer host alone does not.
+ */
+export function continuesLiveActivityTurn(messages: readonly ChatMessage[], runId: string, sendOwned = false): boolean {
+  if (!runId || sendOwned) return true
+  return messages.some((message) => {
+    if (String(message.runId ?? '').trim() !== runId) return false
+    if (message.beginsConversationTurn === true) return true
+    if (message.role === 'user') return !isActivityUserOrigin(String(message.origin ?? '').trim())
+    if (message.role !== 'assistant') return false
+    if (String(message.content ?? '').trim()) return true
+    if ((message.blocks ?? []).length || (message.planUpdates ?? []).length || (message.planBlocks ?? []).length) return true
+    return Boolean(message.plan || message.turnDiffs?.length)
+  })
+}
+
+/**
  * conversationFromTranscript rebuilds the conversation from stored rows.
  *
  * A turn is one message, whatever number of rows the runtime wrote for it: the
@@ -6293,9 +6313,10 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
         // for it — before its first token, too — or off the run this page's
         // own send claimed.
         const activityRow = isActivityUserOrigin(origin)
-        const hostRunId = String(messages.value.find((message) => message.id === assistantMessageId)?.runId ?? '').trim()
-        const continuesTurn = activityRow && (
-          !runId || hostRunId === runId || activeRunId === runId || sendOwnedRunIds.has(runId)
+        const continuesTurn = activityRow && continuesLiveActivityTurn(
+          messages.value,
+          runId ?? '',
+          sendOwnedRunIds.has(runId ?? ''),
         )
         const inserted: ChatMessage[] = [
           {

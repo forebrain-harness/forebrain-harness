@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import { mount } from '@vue/test-utils'
 import ConversationTurn from './ConversationTurn.vue'
@@ -30,8 +30,16 @@ function turnsOf(messages: ChatMessage[], options: Parameters<ReturnType<typeof 
   return entries.flatMap((entry) => (entry.kind === 'turn' ? [entry.turn] : []))
 }
 
+const mounted: { unmount: () => void }[] = []
+afterAll(async () => {
+  // Keep the Markdown owners alive until Shiki's lazy imports finish, then
+  // dispose them together; per-case disposal races the shared highlighter.
+  await vi.dynamicImportSettled()
+  for (const wrapper of mounted) wrapper.unmount()
+})
+
 function mountTurn(turn: ConversationTurnModel, extra: Record<string, unknown> = {}, provide: Record<symbol, unknown> = {}) {
-  return mount(ConversationTurn, {
+  const wrapper = mount(ConversationTurn, {
     props: {
       turn,
       live: turn.live,
@@ -48,6 +56,8 @@ function mountTurn(turn: ConversationTurnModel, extra: Record<string, unknown> =
     },
     global: { provide },
   })
+  mounted.push(wrapper)
+  return wrapper
 }
 
 const inFold = (wrapper: ReturnType<typeof mountTurn>, selector: string) =>
@@ -98,7 +108,6 @@ describe('ConversationTurn (plan 563)', () => {
     expect(wrapper.get('[data-testid="activity-fold"]').classes()).not.toContain('is-open')
     await wrapper.get('[data-testid="activity-fold-handle"]').trigger('click')
     expect(wrapper.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    wrapper.unmount()
   })
 
   it('leaves a plain prompt→answer with no fold and no worked line', async () => {
@@ -111,7 +120,6 @@ describe('ConversationTurn (plan 563)', () => {
     expect(wrapper.findAll('[data-testid="activity-fold"]')).toHaveLength(0)
     expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
     await vi.waitFor(() => expect(wrapper.get('.turn-answer').text()).toContain('hello'), { timeout: 2000 })
-    wrapper.unmount()
   })
 
   it('promotes no answer while the turn is live, and opens the fold as running', () => {
@@ -126,7 +134,6 @@ describe('ConversationTurn (plan 563)', () => {
     expect(fold.classes()).toContain('is-open')
     expect(fold.attributes('data-state')).toBe('running')
     expect(inFold(wrapper, '.al-say')).toBe(true)
-    wrapper.unmount()
   })
 
   it('opens the fold for a pending gate on a tool call and for an unanswered picker', () => {
@@ -150,7 +157,6 @@ describe('ConversationTurn (plan 563)', () => {
     const gated = mountTurn(turn, {}, { [PendingActionsKey as symbol]: store })
     expect(gated.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('awaiting')
     expect(gated.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    gated.unmount()
 
     const pickerTurn = turnsOf([
       { id: 'u1', rowId: 1, role: 'user', content: 'hi' },
@@ -159,7 +165,6 @@ describe('ConversationTurn (plan 563)', () => {
     const picker = mountTurn(pickerTurn)
     expect(picker.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('awaiting')
     expect(picker.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    picker.unmount()
   })
 
   it('opens the fold as an error for an image refusal it cannot get past, and follows the run for one it could', () => {
@@ -171,7 +176,6 @@ describe('ConversationTurn (plan 563)', () => {
     const unsupported = mountTurn(refused)
     expect(unsupported.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('error')
     expect(unsupported.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    unsupported.unmount()
 
     const remembered = mountTurn(turnsOf([
       { id: 'u1', rowId: 1, role: 'user', content: 'hi' },
@@ -179,7 +183,6 @@ describe('ConversationTurn (plan 563)', () => {
     ])[0])
     expect(remembered.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('error')
     expect(remembered.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    remembered.unmount()
 
     // A rejected image let the turn go on; once the run settled, the fold
     // closes like any other settled turn's.
@@ -190,7 +193,6 @@ describe('ConversationTurn (plan 563)', () => {
     ])[0])
     expect(rejected.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('done')
     expect(rejected.get('[data-testid="activity-fold"]').classes()).not.toContain('is-open')
-    rejected.unmount()
   })
 
   it('keeps a cancelled run’s placeholder and a failure’s prose on the activity line, never as an answer', () => {
@@ -205,7 +207,6 @@ describe('ConversationTurn (plan 563)', () => {
     expect(cancelled.get('[data-testid="turn-lifecycle-notice"]').text()).toBe('已取消')
     expect(cancelled.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('error')
     expect(cancelled.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    cancelled.unmount()
 
     const failedTurn = turnsOf([
       { id: 'u1', rowId: 1, role: 'user', content: 'hi' },
@@ -217,7 +218,6 @@ describe('ConversationTurn (plan 563)', () => {
     expect(inFold(failed, '[data-testid="run-error"]')).toBe(true)
     expect(failed.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('error')
     expect(failed.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
-    failed.unmount()
   })
 
   it('offers the model switch only where the surface can open the menu', async () => {
@@ -229,12 +229,10 @@ describe('ConversationTurn (plan 563)', () => {
     const web = mountTurn(turn, { canSwitchModel: true })
     await web.get('[data-testid="image-refused-switch"]').trigger('click')
     expect(web.emitted('switch-model')).toHaveLength(1)
-    web.unmount()
 
     // The VS Code panel has no model menu to open: no dead button.
     const panel = mountTurn(turn, { canSwitchModel: false })
     expect(panel.find('[data-testid="image-refused-switch"]').exists()).toBe(false)
-    panel.unmount()
   })
 
   it('labels the delivery group by what it holds', () => {
@@ -245,10 +243,8 @@ describe('ConversationTurn (plan 563)', () => {
     ])[0]
     const files = mountTurn(turn, { deliverables: [artifact()] })
     expect(files.get('[data-testid="artifact-list"]').text()).toContain('Delivered')
-    files.unmount()
     const plan = mountTurn(turn, { deliverables: [artifact({ origin: 'plan', name: 'plan.md' })] })
     expect(plan.get('[data-testid="artifact-list"]').text()).toContain('Plan file')
-    plan.unmount()
   })
 
   it('forwards choose, open-agent, open-doc and open-deliverable to the parent', async () => {
@@ -260,6 +256,5 @@ describe('ConversationTurn (plan 563)', () => {
     const wrapper = mountTurn(turn, { deliverables: [artifact()] })
     await wrapper.get('[data-testid="artifact-preview"]').trigger('click')
     expect(wrapper.emitted('open-deliverable')).toHaveLength(1)
-    wrapper.unmount()
   })
 })

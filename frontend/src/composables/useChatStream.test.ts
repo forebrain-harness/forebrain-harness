@@ -7,6 +7,7 @@ import { toCamelCase } from '@/lib/case'
 import { formatToolDurationMs } from '@/lib/duration'
 import { artifactsOfPresentFiles, planArtifactOf } from '@/lib/artifacts'
 import { forebrainApi, GatewayHttpError } from '@/lib/api'
+import { createConversationTurnProjector } from '@/lib/conversationTurns'
 import { lastSessionIdValue, persistLastSessionId } from '@/composables/useLastSession'
 import { liveBatchExecution, sessionBindCount } from '@/lib/batchExecution'
 import {
@@ -14,6 +15,7 @@ import {
   applyCompactionUpdate,
   appendGoalLine,
   conversationFromTranscript,
+  continuesLiveActivityTurn,
   emptyContextRuntimeSignals,
   emptyPendingInputPreview,
   applyPlanUpdateToMessage,
@@ -8914,6 +8916,74 @@ describe('conversation turn boundaries (plan 563)', () => {
       await pending
     } finally {
       stream.dispose()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('distinguishes an empty observer host from prompt, send-owned and visible run context', () => {
+    const host: ChatMessage = { id: 'host', role: 'assistant', content: '', runId: 'r2', blocks: [] }
+    expect(continuesLiveActivityTurn([host], 'r2')).toBe(false)
+    expect(continuesLiveActivityTurn([host], 'r2', true)).toBe(true)
+    expect(continuesLiveActivityTurn([
+      { id: 'prompt', role: 'user', content: 'before the first token', runId: 'r2' },
+      host,
+    ], 'r2')).toBe(true)
+    expect(continuesLiveActivityTurn([
+      { ...host, blocks: [{ kind: 'thinking', text: 'working', open: false, startedAt: 0 }] },
+    ], 'r2')).toBe(true)
+    expect(continuesLiveActivityTurn([
+      { id: 'first-peer', role: 'user', content: '', origin: 'peer', runId: 'r2', beginsConversationTurn: true },
+      host,
+    ], 'r2')).toBe(true)
+  })
+
+  it('opens a new turn for an idle observer peer even after turn_started named its run', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const rows = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'run the job' },
+      { id: 'a1', rowId: 2, role: 'assistant', content: 'previous answer', runId: 'run-1' },
+      { id: 'w1', rowId: 3, role: 'worked', content: '', runId: 'run-1', runFinishedAt: '2026-12-16T07:00:00Z', workedDurationMs: 2000 },
+    ]
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue(rows as never),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({ sessionId: 's1', nextCursor: 0, highWater: 5, hasMore: false, schemaVersion: 1, events: [] } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+    ]
+    const stream = useChatStream()
+    try {
+      stream.switchToSession('s1')
+      await vi.waitFor(() => expect(stream.historyLoading.value).toBe(false))
+      const observer = FakeChatWebSocket.instances[0]!
+      observer.open()
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 5 } })
+      const event = (id: string, sequence: number, type: string, payload: Record<string, unknown>) => observer.message({
+        op: 'run_event', data: { id, sequence, type, run_id: 'run-peer', session_id: 's1', created_at: '2026-12-16T08:00:00Z', payload },
+      })
+      event('evt-idle-start', 6, 'turn_started', {})
+      event('evt-idle-peer', 7, 'input_delivered', { text: 'letter', origin: 'peer', fromName: 'reviewer', peerBody: 'letter', peerMark: 'rv', peerTone: 1 })
+      expect(stream.messages.value.find(message => message.id === 'user-delivered-evt-idle-peer')?.beginsConversationTurn).toBe(true)
+
+      let entries = createConversationTurnProjector().project(stream.messages.value, { activeRunId: 'run-peer' })
+      let keys = entries.map(entry => entry.key)
+      expect(new Set(keys).size).toBe(keys.length)
+      let turns = entries.flatMap(entry => entry.kind === 'turn' ? [entry.turn] : [])
+      expect(turns).toHaveLength(2)
+      expect(turns[0].segments.some(segment => segment.kind === 'answer')).toBe(true)
+      expect(turns[0].activities).toHaveLength(1)
+
+      event('evt-idle-peer-2', 8, 'input_delivered', { text: 'second letter', origin: 'peer', fromName: 'reviewer', peerBody: 'second letter', peerMark: 'rv', peerTone: 1 })
+      expect(stream.messages.value.find(message => message.id === 'user-delivered-evt-idle-peer-2')?.beginsConversationTurn).toBe(false)
+      entries = createConversationTurnProjector().project(stream.messages.value, { activeRunId: 'run-peer' })
+      keys = entries.map(entry => entry.key)
+      expect(new Set(keys).size).toBe(keys.length)
+      turns = entries.flatMap(entry => entry.kind === 'turn' ? [entry.turn] : [])
+      expect(turns).toHaveLength(2)
+    } finally {
+      stream.dispose()
+      for (const spy of spies) spy.mockRestore()
       Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
     }
   })

@@ -523,7 +523,30 @@ try {
     check('four-files', await page.locator('[data-testid="artifact-card"]').count() === 4, 'unfolding did not show the fourth file')
   })
 
-  // 11 ── long paths, a long diff and a long list keep their geometry.
+  // 11 ── delivered-file glyphs follow the filename suffix and kind.
+  await scenario('deliverable-file-type-icons', {}, async (page) => {
+    const specs = [
+      ['App.vue', 'text'], ['config.json', 'text'], ['README.md', 'markdown'],
+      ['notes.txt', 'text'], ['report.docx', 'document'], ['sheet.xlsx', 'spreadsheet'],
+      ['deck.pptx', 'presentation'], ['manual.pdf', 'pdf'], ['photo.png', 'image'], ['bundle.zip', 'archive'],
+    ]
+    const files = specs.map(([name, kind], index) => artifact({
+      id: `art-icon-${index}`, name, kind, path: `${projectRoot}/deliverables/${name}`,
+    }))
+    const messages = baselineMessages.map(m => (m.id === 'a2' ? { ...m, artifacts: files, turnDiffs: [] } : m))
+    await mountThread(page, { messages })
+    await page.locator('[data-testid="artifact-list-more"]').click()
+    await page.waitForTimeout(150)
+    const glyphs = await page.locator('.art-file-icon svg').evaluateAll(nodes => nodes.map(node => node.getAttribute('class') || ''))
+    evidence['deliverable-file-type-icons'] = { glyphs }
+    check('file-type-icons', glyphs.length === 10, `expected ten delivered rows, got ${glyphs.length}`)
+    check('file-type-icons', new Set(glyphs).size >= 8, `file glyphs are still too uniform: ${JSON.stringify(glyphs)}`)
+    for (const marker of ['file-code2', 'file-json2', 'book-open-text', 'file-text', 'file-type2', 'file-spreadsheet', 'presentation', 'book-text', 'file-image', 'file-archive']) {
+      check('file-type-icons', glyphs.some(glyph => glyph.includes(marker)), `missing ${marker} glyph: ${JSON.stringify(glyphs)}`)
+    }
+  })
+
+  // 12 ── long paths, a long diff and a long list keep their geometry.
   await scenario('long-paths', { viewport: { width: 320, height: 1180 } }, async (page) => {
     const deep = `${projectRoot}/editors/vscode/webview/src/components/very/deeply/nested/directory/structure/with/a/long/name/App.vue`
     await mountThread(page, {

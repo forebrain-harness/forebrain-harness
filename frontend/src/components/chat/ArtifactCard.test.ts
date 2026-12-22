@@ -48,6 +48,14 @@ describe('ArtifactCard', () => {
     expect(wrapper.find('.art-file-icon svg').exists()).toBe(true)
   })
 
+  it('passes the filename through so code and PDF rows do not share one glyph', () => {
+    const code = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'App.vue', kind: 'text' }) } })
+    const pdf = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'report.pdf', kind: 'text' }) } })
+    expect(code.get('.art-file-icon svg').attributes('class')).not.toBe(pdf.get('.art-file-icon svg').attributes('class'))
+    expect(code.get('.art-file-icon svg').attributes('class')).toContain('file-code2')
+    expect(pdf.get('.art-file-icon svg').attributes('class')).toContain('book-text')
+  })
+
   // The row's label is the path the file is located by (owner 2026-11-19):
   // the display path, not the model's semantic title.
   it('labels the row by its display path, tipped with the whole path', () => {

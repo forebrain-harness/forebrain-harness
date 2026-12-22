@@ -66,7 +66,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const icon = computed<Component>(() => artifactKindIcon(props.artifact.kind))
+const icon = computed<Component>(() => artifactKindIcon(props.artifact.kind, props.artifact.name))
 const kindLabel = computed(() => t(artifactKindLabelKey(props.artifact.kind)))
 const sizeLabel = computed(() => humanSize(props.artifact.size))
 
