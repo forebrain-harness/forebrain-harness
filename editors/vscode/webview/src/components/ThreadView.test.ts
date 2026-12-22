@@ -32,6 +32,140 @@ const base = {
 
 function threadOf(...messages: ChatMessage[]) {
   return mount(ThreadView, { props: { ...base, messages } })
+
+/**
+ * Plan 563: one real user prompt owns one conversation turn on the panel too.
+ * These mount the real ThreadView through the shared turn projection, so the
+ * same inclusion/exclusion matrix the web page passes is proven here.
+ */
+describe('the webview turn structure (plan 563)', () => {
+  const prompt = (extra: Partial<ChatMessage> = {}): ChatMessage => ({ id: 'u1', rowId: 1, role: 'user', content: '请重新设计消息卡', ...extra })
+  const final = (extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id: 'a2', rowId: 4, role: 'assistant', runId: 'r1', content: '最终答复', completedNormally: true,
+    workedDurationMs: 12000, runFinishedAt: '2026-12-22T08:00:00Z',
+    blocks: [{ kind: 'assistant', id: 'as2', text: '最终答复', open: false }],
+    ...extra,
+  })
+
+  function mountWith(messages: ChatMessage[], props: Record<string, unknown> = {}) {
+    return mount(ThreadView, { props: { ...base, messages, ...props } })
+  }
+
+  it('folds one prompt’s peer letter, two assistant fragments and turn diff into one fold', async () => {
+    const wrapper = mountWith([
+      prompt(),
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: '中间汇报', blocks: [
+        { kind: 'thinking', id: 't1', text: '先检查', open: false, startedAt: 0, durationMs: 100 },
+        { kind: 'assistant', id: 'as1', text: '中间汇报', open: false },
+      ] },
+      { id: 'p1', rowId: 3, role: 'user', origin: 'peer', runId: 'r1', beginsConversationTurn: false, content: '',
+        peerFromName: 'reviewer', peerMark: 'rv', peerTone: 1, peerBody: '评审意见' },
+      final({ turnDiffs: [{ path: '/repo/App.vue', status: 'updated', added: 2, deleted: 1, hunks: [] }] }),
+    ])
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(1)
+    // Every non-final card is a descendant of the fold's activity line.
+    expect(folds[0]!.find('[data-testid^="peer-message-"]').exists()).toBe(true)
+    expect(folds[0]!.find('[data-testid="diff-view"]').exists()).toBe(true)
+    // Only the settled final answer is outside it.
+    const answers = wrapper.findAll('.turn-answer')
+    expect(answers).toHaveLength(1)
+    await expectSoon(answers[0]!, '最终答复')
+    expect(answers[0]!.element.closest('.activity-fold')).toBeNull()
+    expect(folds[0]!.attributes('data-state')).toBe('done')
+    wrapper.unmount()
+  })
+
+  it('starts a new turn for a process wake and never retracts the settled answer', async () => {
+    const wrapper = mountWith([
+      prompt(),
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: 'job started', completedNormally: true,
+        runFinishedAt: '2026-12-22T07:00:00Z', workedDurationMs: 900,
+        blocks: [{ kind: 'assistant', id: 'as1', text: 'job started', open: false }] },
+      { id: 'x1', rowId: 3, role: 'user', origin: 'process', runId: 'r2', beginsConversationTurn: true, content: 'note',
+        processExitBody: '`job` exited', processExitFailed: false },
+      { id: 'a2', rowId: 4, role: 'assistant', runId: 'r2', content: '', blocks: [
+        { kind: 'thinking', id: 't2', text: 'checking', open: false, startedAt: 0, durationMs: 10 },
+        { kind: 'assistant', id: 'as2', text: 'checking the log', open: false },
+      ] },
+    ], { activeRunId: 'r2' })
+    expect(wrapper.findAll('.conversation-turn')).toHaveLength(2)
+    const answers = wrapper.findAll('.turn-answer')
+    expect(answers).toHaveLength(1)
+    await expectSoon(answers[0]!, 'job started')
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(1)
+    expect(folds[0]!.attributes('data-state')).toBe('running')
+    expect(folds[0]!.classes()).toContain('is-open')
+    expect(folds[0]!.find('[data-testid="process-exit-card"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('leaves a plain prompt→answer with no fold and no worked line', async () => {
+    const wrapper = mountWith([prompt(), final()])
+    expect(wrapper.findAll('[data-testid="activity-fold"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
+    await expectSoon(wrapper.get('.turn-answer'), '最终答复')
+    wrapper.unmount()
+  })
+
+  it('keeps a cancelled placeholder and failed prose on the activity line, never as an answer', () => {
+    const cancelled = mountWith([
+      prompt(),
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', completedNormally: false, content: '已取消' },
+    ])
+    expect(cancelled.findAll('.turn-answer')).toHaveLength(0)
+    expect(cancelled.get('[data-testid="turn-lifecycle-notice"]').text()).toBe('已取消')
+    expect(cancelled.get('[data-testid="activity-fold"]').attributes('data-state')).toBe('error')
+    expect(cancelled.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
+    cancelled.unmount()
+
+    const failed = mountWith([
+      prompt(),
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', completedNormally: false, content: '',
+        blocks: [{ kind: 'assistant', id: 'as1', text: '中间汇报', open: false }, { kind: 'error', id: 'e1', text: 'boom' }] },
+    ])
+    expect(failed.findAll('.turn-answer')).toHaveLength(0)
+    expect(failed.get('[data-testid="activity-fold"]').find('[data-testid="run-error"]').exists()).toBe(true)
+    expect(failed.get('[data-testid="activity-fold"]').find('.al-say').exists()).toBe(true)
+    failed.unmount()
+  })
+
+  it('keeps the tail pending-action surface for an unanchored gate, drawn once', async () => {
+    const requests: string[] = []
+    setForebrainFetchTransport(async (input) => {
+      const url = String(input)
+      requests.push(url)
+      if (url.includes('/api/actions')) {
+        return new Response(JSON.stringify([
+          { id: 'act-tail', kind: 'approve_action', status: 'pending', tool_step_id: 'not-a-call', payload_json: JSON.stringify({ command: 'ls' }) },
+        ]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    })
+    const store = usePendingActions({
+      sessionId: computed(() => 's-1'),
+      version: computed(() => 1),
+      contextUsedPercent: computed(() => 40),
+    })
+    void store.load()
+    const wrapper = mount(ThreadView, {
+      props: {
+        ...base,
+        messages: [prompt(), final()],
+      },
+      global: { provide: { [PendingActionsKey as symbol]: store } },
+    })
+    await flush()
+    await flush()
+    const tails = wrapper.findAll('[data-testid="pending-approval"]')
+    expect(tails).toHaveLength(1)
+    expect(tails[0]!.element.closest('.conversation-turn')).toBeNull()
+    wrapper.unmount()
+    setForebrainFetchTransport(null)
+  })
+})
+
 }
 
 function messageWith(blocks: TimelineBlock[], extra: Partial<ChatMessage> = {}): ChatMessage {

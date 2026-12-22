@@ -233,6 +233,7 @@ describe('the webview chat workbench', () => {
     )
     expect(startRuns, 'a side question starts no run').toHaveLength(0)
     const panel = wrapper.get('[data-testid="btw-panel"]')
+    expect(panel.element.closest('.conversation-turn')).toBeNull()
     expect(panel.text()).toContain('/btw 为什么这样做？')
     expect(panel.text()).toContain('a side answer')
 
@@ -256,6 +257,8 @@ describe('the webview chat workbench', () => {
 
     const dock = wrapper.findComponent({ name: 'PlanApprovalDock' })
     expect(dock.exists(), 'the planner waits in the dock').toBe(true)
+    // The dock is a page-level surface, never a card of the turn (plan 563).
+    expect(dock.element.closest('.conversation-turn')).toBeNull()
     expect(wrapper.findComponent(ComposerBar).attributes('style') ?? '', 'the input steps aside').toContain('display: none')
 
     // Moving to a conversation with nothing parked gives the input back.
@@ -326,6 +329,7 @@ describe('the webview chat workbench', () => {
     await bar.vm.$emit('toggle-todos')
     await settle()
     expect(wrapper.get('[data-testid="todo-list"]').text()).toContain('跑门禁')
+    expect(wrapper.getComponent({ name: 'TodoPanel' }).element.closest('.conversation-turn')).toBeNull()
 
     // A changed row lands unread and stays unread until the reader says so.
     // The first payload is all new, so read it once before the update lands.

@@ -5,6 +5,15 @@ import tip from '@/directives/tip'
 import { setLocale } from '@/locales'
 import { humanSize, type ArtifactView } from '@/lib/artifacts'
 import ArtifactCard from './ArtifactCard.vue'
+// @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
+import { readFileSync } from 'node:fs'
+// @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
+import { fileURLToPath } from 'node:url'
+// @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const read = (rel: string): string => readFileSync(join(here, rel), 'utf8')
 
 config.global.directives = { tip }
 
@@ -114,6 +123,21 @@ describe('ArtifactCard', () => {
     const plain = mount(ArtifactCard, { props: { artifact: artifactOf() } })
     expect(plain.find('[data-testid="artifact-missing"]').exists()).toBe(false)
     expect(plain.find('[data-testid="artifact-changed"]').exists()).toBe(false)
+  })
+
+  it('keeps the file name whole while a long directory gives way, and keeps the full path in the title (plan 563)', () => {
+    const artifact = artifactOf({ displayPath: 'editors/vscode/webview/src/components/App.vue' })
+    const wrapper = mount(ArtifactCard, { props: { artifact } })
+    expect(wrapper.get('.art-dir').text()).toBe('editors/vscode/webview/src/components/')
+    expect(wrapper.get('.art-fn').text()).toBe('App.vue')
+    expect(wrapper.get('.m b').attributes('title')).toBe('editors/vscode/webview/src/components/App.vue')
+    expect(wrapper.get('.m b').text()).toBe('editors/vscode/webview/src/components/App.vue')
+  })
+
+  it('never wraps the row’s actions onto a row of their own, whatever the viewport', () => {
+    const source = read('ArtifactCard.vue')
+    expect(source).not.toContain('flex-wrap: wrap')
+    expect(source).not.toContain('max-width: 680px')
   })
 
   it('downloads by the attachment link the row carries, and asks to preview that row', async () => {

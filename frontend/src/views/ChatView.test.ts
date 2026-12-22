@@ -46,6 +46,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
     switchMode: unknown
     runtimeStatus: unknown
     isStreaming: unknown
+    contextSignals: unknown
     cancel: unknown
     sendPendingSteersAfterInterrupt: unknown
   }
@@ -63,6 +64,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
   f.send = vi.fn()
   f.switchMode = vi.fn(async () => {})
   f.isStreaming = ref(false)
+  f.contextSignals = ref({ compactVersion: 0, budgetVersion: 0, activeRunId: undefined })
   f.cancel = vi.fn()
   f.sendPendingSteersAfterInterrupt = vi.fn()
   f.takeSubagentReturnedDraft = vi.fn(() => null)
@@ -106,7 +108,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
       acceptSuggestion: vi.fn(),
       dismissSuggestion: vi.fn(),
       lspRecommendation: ref(null),
-      contextSignals: ref({ compactVersion: 0, budgetVersion: 0, activeRunId: undefined }),
+      contextSignals: f.contextSignals,
       pendingActionsVersion: ref(0),
       pendingInputPreview: ref({ pendingSteers: [], rejectedSteers: [], queuedMessages: [] }),
       subagentPendingInput: f.subagentPendingInput,
@@ -2054,6 +2056,140 @@ describe('ChatView activity line', () => {
     // The earlier turn settled before the plan was ever asked about.
     expect(folds[0]!.attributes('data-state')).toBe('done')
     expect(folds[0]!.classes()).not.toContain('is-open')
+    wrapper.unmount()
+    list.mockRestore()
+    request.mockRestore()
+  })
+
+  // Plan 563: one real user prompt owns one conversation turn. A same-run peer
+  // letter, two assistant fragments and the turn diff fold into one turn; only
+  // the settled last answer and the delivery group stay outside.
+  it('folds a same-run peer letter, two answers and the turn diff into one turn', async () => {
+    setLocale('en')
+    const written = artifactView('s1', {
+      id: 'art-1', runId: 'r1', origin: 'model', name: 'App.vue', title: 'App.vue', kind: 'text', preview: 'text', size: 10,
+      path: '/repo/editors/vscode/webview/src/App.vue',
+    })
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'redesign the cards' },
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: '中间汇报', blocks: [
+        { kind: 'thinking', text: '先检查', open: false, startedAt: 0, durationMs: 100 },
+        { kind: 'assistant', text: '中间汇报', open: false },
+      ] },
+      { id: 'p1', rowId: 3, role: 'user', origin: 'peer', runId: 'r1', beginsConversationTurn: false, content: '', peerFromName: 'reviewer', peerMark: 'rv', peerTone: 1, peerBody: '评审意见' },
+      { id: 'a2', rowId: 4, role: 'assistant', runId: 'r1', content: '最终答复', completedNormally: true,
+        workedDurationMs: 12000, runFinishedAt: '2026-12-22T08:00:00Z', artifacts: written ? [written] : [],
+        blocks: [{ kind: 'assistant', text: '最终答复', open: false }],
+        turnDiffs: [{ path: 'editors/vscode/webview/src/App.vue', status: 'updated', added: 2, deleted: 1 }] },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="activity-fold"]')).toHaveLength(1)
+    const answers = wrapper.findAll('.turn-answer')
+    expect(answers).toHaveLength(1)
+    await vi.waitFor(() => expect(answers[0]!.text()).toContain('最终答复'))
+    expect(answers[0]!.element.closest('.activity-fold')).toBeNull()
+    const fold = wrapper.get('[data-testid="activity-fold"]')
+    expect(fold.find('[data-testid="diff-view"]').exists()).toBe(true)
+    expect(fold.find('[data-testid^="peer-message-"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="artifact-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="activity-fold"] [data-testid="artifact-list"]').exists()).toBe(false)
+    expect(fold.attributes('data-state')).toBe('done')
+    wrapper.unmount()
+  })
+
+  it('keeps a process wake after a settled answer as a new turn without retracting the answer', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'run the job' },
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: 'job started', completedNormally: true,
+        runFinishedAt: '2026-12-22T07:00:00Z', blocks: [{ kind: 'assistant', text: 'job started', open: false }] },
+      { id: 'x1', rowId: 3, role: 'user', origin: 'process', runId: 'r2', beginsConversationTurn: true, content: 'note',
+        processExitBody: '`job` exited', processExitFailed: false },
+      { id: 'a2', rowId: 4, role: 'assistant', runId: 'r2', content: '', blocks: [
+        { kind: 'thinking', text: 'checking', open: false, startedAt: 0, durationMs: 10 },
+        { kind: 'assistant', text: 'checking the log', open: false },
+      ] },
+    ]
+    ;(fake as { contextSignals: { value: unknown } }).contextSignals.value = { compactVersion: 0, budgetVersion: 0, activeRunId: 'r2' }
+    const wrapper = await mountView()
+    await flushPromises()
+    const turns = wrapper.findAll('.conversation-turn')
+    expect(turns).toHaveLength(2)
+    const answers = wrapper.findAll('.turn-answer')
+    expect(answers).toHaveLength(1)
+    await vi.waitFor(() => expect(answers[0]!.text()).toContain('job started'))
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(1)
+    expect(folds[0]!.attributes('data-state')).toBe('running')
+    expect(folds[0]!.find('[data-testid="process-exit-card"]').exists()).toBe(true)
+    ;(fake as { contextSignals: { value: unknown } }).contextSignals.value = { compactVersion: 0, budgetVersion: 0, activeRunId: undefined }
+    wrapper.unmount()
+  })
+
+  it('keeps a cancelled run’s placeholder and a failed turn’s prose on the activity line', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'go' },
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', completedNormally: false, content: '已取消' },
+      { id: 'u2', rowId: 3, role: 'user', content: 'go again' },
+      { id: 'a2', rowId: 4, role: 'assistant', runId: 'r2', completedNormally: false, content: '',
+        blocks: [{ kind: 'assistant', text: '中间汇报', open: false }, { kind: 'error', id: 'e1', text: 'boom' }] },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.turn-answer')).toHaveLength(0)
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(2)
+    expect(folds.every((fold) => fold.attributes('data-state') === 'error')).toBe(true)
+    expect(folds.every((fold) => fold.classes().includes('is-open'))).toBe(true)
+    expect(folds[0]!.find('[data-testid="turn-lifecycle-notice"]').text()).toBe('已取消')
+    expect(folds[1]!.find('.al-say').exists()).toBe(true)
+    expect(folds[1]!.find('run-error-block-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('leaves a plain prompt→answer with no fold and no worked line', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'hi' },
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: 'hello', completedNormally: true, workedDurationMs: 12000,
+        blocks: [{ kind: 'assistant', text: 'hello', open: false }] },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="activity-fold"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
+    const answer = wrapper.get('.turn-answer')
+    await vi.waitFor(() => expect(answer.text()).toContain('hello'))
+    wrapper.unmount()
+  })
+
+  // The page-level surfaces are not transcript cards (plan 563): the plan dock
+  // and the /btw panel stay where they were, drawn once each, neither
+  // duplicated into the turn nor hidden.
+  it('keeps PlanApprovalDock and BtwPanel beside the turn, never inside it', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', rowId: 1, role: 'user', content: 'go' },
+      { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: 'done', completedNormally: true,
+        blocks: [{ kind: 'assistant', text: 'done', open: false }] },
+    ]
+    const list = vi.spyOn(forebrainApi, 'actionsList').mockResolvedValue([
+      { id: 'act-plan', kind: 'exit_plan_mode', status: 'pending', payloadJson: '{}', createdAt: 0, updatedAt: 0 },
+    ])
+    const request = vi.spyOn(forebrainApi, 'sessionApprovalRequest').mockRejectedValue(new Error('the dock is stubbed here'))
+    const wrapper = await mountView({ PlanApprovalDock: true, BtwPanel: true })
+    await flushPromises()
+    expect(wrapper.findAll('plan-approval-dock-stub')).toHaveLength(1)
+    expect(wrapper.findAll('btw-panel-stub')).toHaveLength(1)
+    expect(wrapper.get('plan-approval-dock-stub').element.closest('.conversation-turn')).toBeNull()
+    expect(wrapper.get('btw-panel-stub').element.closest('.conversation-turn')).toBeNull()
+    // The planner's pending gate makes that turn wait; the panels themselves
+    // are never transcript cards.
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(1)
+    expect(folds[0]!.attributes('data-state')).toBe('awaiting')
     wrapper.unmount()
     list.mockRestore()
     request.mockRestore()

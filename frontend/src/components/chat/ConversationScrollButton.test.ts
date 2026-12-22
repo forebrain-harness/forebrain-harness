@@ -60,6 +60,25 @@ describe('ConversationScrollButton', () => {
     wrapper.unmount()
   })
 
+  it('keeps the page surface in both themes instead of a dark variant override', async () => {
+    const { wrapper, scroll } = mountThread()
+    scrollTo(scroll, 999)
+    await vi.waitFor(() => {
+      expect(wrapper.find('button[aria-label="Back to the latest"]').exists()).toBe(false)
+    })
+    scrollTo(scroll, 0)
+    await vi.waitFor(() => {
+      expect(wrapper.find('button[aria-label="Back to the latest"]').exists()).toBe(true)
+    })
+    const classes = wrapper.get('button[aria-label="Back to the latest"]').classes()
+    // One page-surface treatment in both themes (plan 563): no `dark:bg-*`
+    // other than the page surface itself.
+    const darkBackgrounds = classes.filter(name => name.startsWith('dark:bg-') || name.startsWith('dark:hover:bg-'))
+    expect(darkBackgrounds.every(name => name.includes('page-bg'))).toBe(true)
+    expect(classes).toContain('bg-[var(--forebrain-page-bg)]')
+    wrapper.unmount()
+  })
+
   it('draws once the reader has scrolled away, and goes back down on a click', async () => {
     const { wrapper, scroll } = mountThread()
     // Start at the bottom, the way a followed thread opens.

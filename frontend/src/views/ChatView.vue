@@ -716,7 +716,7 @@ import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
 import { providePeerDirectory } from '@/composables/providePeerDirectory'
 import type { DocTab } from '@/composables/useDocTabs'
-import { createConversationTurnProjector, deliverablesForConversationTurn, type ConversationTurn as ConversationTurnModel } from '@/lib/conversationTurns'
+import { createConversationTurnProjector, createTurnDeliverablesCache, type ConversationTurn as ConversationTurnModel } from '@/lib/conversationTurns'
 import { subagentPhase } from '@/lib/subagentStatus'
 import { type PlanTab, type SessionPlan } from '@/composables/useSessionPlans'
 import { planProgress, planTitle } from '@/lib/planProgress'
@@ -1593,8 +1593,9 @@ const artifactsByRun = computed(() => {
  * owner 2026-10-27): collected across the turn's source runs and decorated
  * against the session's project root and type.
  */
+const deliverablesForTurn = createTurnDeliverablesCache()
 function deliverablesOf(turn: ConversationTurnModel): ArtifactView[] {
-  return deliverablesForConversationTurn(turn.messages, {
+  return deliverablesForTurn(turn, {
     sessionId: sessionId.value,
     projectRoot: sessionProject.value?.root ?? '',
     projectType: String(sessionInfo.value?.projectType ?? sessionProject.value?.projectType ?? ''),

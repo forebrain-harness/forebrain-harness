@@ -358,6 +358,24 @@ export function createConversationTurnProjector(): ConversationTurnProjector {
   return { project }
 }
 
+/**
+ * createTurnDeliverablesCache memoizes a turn's delivery rows by the turn
+ * object and the context it was computed against: an unchanged turn renders
+ * with the same `deliverables` array reference, so a streaming delta does not
+ * re-render every settled turn's delivery group.
+ */
+export function createTurnDeliverablesCache(): (turn: ConversationTurn, context: DeliverablesContext) => ArtifactView[] {
+  const cache = new WeakMap<ConversationTurn, { deps: unknown[]; rows: ArtifactView[] }>()
+  return (turn, context) => {
+    const deps = [context.sessionId, context.projectRoot, context.projectType, context.artifactsByRun]
+    const hit = cache.get(turn)
+    if (hit && hit.deps.length === deps.length && hit.deps.every((dep, index) => dep === deps[index])) return hit.rows
+    const rows = deliverablesForConversationTurn(turn.messages, context)
+    cache.set(turn, { deps, rows })
+    return rows
+  }
+}
+
 /** What a turn's delivery group needs to locate and count its files. */
 export interface DeliverablesContext {
   sessionId?: string | null

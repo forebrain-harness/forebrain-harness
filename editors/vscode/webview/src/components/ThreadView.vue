@@ -147,7 +147,7 @@ import type { ArtifactView } from '@/lib/artifacts'
 import UserAttachments from '@/components/chat/UserAttachments.vue'
 import type { ChatMessage, SubagentCallTaskLive, TimelineBlock } from '@/composables/useChatStream'
 import type { DocTab } from '@/composables/useDocTabs'
-import { createConversationTurnProjector, deliverablesForConversationTurn, type ConversationTurn as ConversationTurnModel } from '@/lib/conversationTurns'
+import { createConversationTurnProjector, createTurnDeliverablesCache, type ConversationTurn as ConversationTurnModel } from '@/lib/conversationTurns'
 import { formatProviderError } from '@/lib/providerError'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import type { WorkspaceScope } from '@/lib/api'
@@ -232,8 +232,9 @@ const artifactsByRun = computed(() => {
   return byRun
 })
 
+const deliverablesForTurn = createTurnDeliverablesCache()
 function deliverablesOf(turn: ConversationTurnModel): ArtifactView[] {
-  return deliverablesForConversationTurn(turn.messages, {
+  return deliverablesForTurn(turn, {
     sessionId: props.sessionId,
     projectRoot: props.projectRoot,
     projectType: props.projectType,

@@ -50,6 +50,35 @@ describe('DiffView', () => {
     expect(folded.get('[data-testid="diff-file-0"]').attributes('aria-expanded')).toBe('true')
   })
 
+  it('reads an in-project path relative to the project root and keeps an external one absolute', () => {
+    const root = '/Users/example/workspace/forebrain-harness'
+    const relative = mount(DiffView, {
+      props: {
+        files: [{ path: `${root}/editors/vscode/webview/src/App.vue`, status: 'modified', added: 1, deleted: 1 }],
+        totalLines: 1,
+        root,
+      },
+    })
+    expect(relative.get('.fc-dir').text()).toBe('editors/vscode/webview/src/')
+    expect(relative.get('.fc-fn').text()).toBe('App.vue')
+    relative.unmount()
+
+    const external = mount(DiffView, {
+      props: { files: [{ path: '/opt/external/report.go', status: 'modified' }], totalLines: 0, root },
+    })
+    expect(external.get('.fc-dir').text()).toBe('/opt/external/')
+    expect(external.get('.fc-fn').text()).toBe('report.go')
+    external.unmount()
+  })
+
+  it('draws its summary as a sentence-case heading, never transformed to all caps', () => {
+    const wrapper = mount(DiffView, { props: { files, totalLines: 2, summary: 'Changes this turn' } })
+    const summary = wrapper.get('.diff-summary')
+    expect(summary.text()).toBe('Changes this turn')
+    expect(summary.classes().some(name => name.includes('uppercase') || name.includes('tracking-wide'))).toBe(false)
+    wrapper.unmount()
+  })
+
   it('draws an added file as plain code and keeps the fallback rows honest', () => {
     const added = mount(DiffView, {
       props: {

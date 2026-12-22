@@ -5,6 +5,15 @@ import tip from '@/directives/tip'
 import { setLocale } from '@/locales'
 import DiffBlock from './DiffBlock.vue'
 import type { DiffRow } from '@/lib/unifiedDiff'
+// @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
+import { readFileSync } from 'node:fs'
+// @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
+import { fileURLToPath } from 'node:url'
+// @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const read = (rel: string): string => readFileSync(join(here, rel), 'utf8')
 
 config.global.directives = { tip }
 
@@ -36,6 +45,21 @@ describe('DiffBlock', () => {
     const wrapper = mount(DiffBlock, { props: { rows } })
     const sr = wrapper.findAll('.sr-only').map((span) => span.text())
     expect(sr).toEqual(['删除', '新增', '新增'])
+  })
+
+  it('draws its rows on the named diff tokens in both themes, never a hardcoded colour (plan 563)', () => {
+    const source = read('DiffBlock.vue')
+    expect(source).not.toMatch(/#[0-9a-fA-F]{3,6}/)
+    for (const token of ['--forebrain-diff-surface', '--forebrain-diff-gutter', '--forebrain-diff-add-bg', '--forebrain-diff-add-bar', '--forebrain-diff-del-bg', '--forebrain-diff-del-bar', '--forebrain-diff-del-ink']) {
+      expect(source, token).toContain(`var(${token})`)
+    }
+    const css = read('../../assets/main.css')
+    const light = css.slice(css.indexOf(':root {'), css.indexOf('html.dark {'))
+    const dark = css.slice(css.indexOf('html.dark {'), css.indexOf('/* Dark brand families'))
+    for (const token of ['--forebrain-diff-surface', '--forebrain-diff-add-bg', '--forebrain-diff-del-bg', '--forebrain-diff-del-ink']) {
+      expect(light, `light ${token}`).toContain(`${token}:`)
+      expect(dark, `dark ${token}`).toContain(`${token}:`)
+    }
   })
 
   it('draws a new file as plain code: no add rows, no bars, numbers kept', () => {
