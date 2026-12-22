@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Forebrain Harness /shortcut 快捷键面板原型（多标签）</title>
+<style>
+:root{
+  --page:#0c1015; --card:#11161d; --line:#222b37; --ink:#d6dee8; --mut:#8794a5;
+  --acc:#87afd7; --acc-dim:#5c7a99; --ok:#5faf00; --warn:#ffaf00; --bad:#ff5f5f;
+  --tbg:#101318; --cw:8.4px; --lh:20px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);
+  font:14px/1.65 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;}
+.wrap{max-width:1240px;margin:0 auto;padding:34px 30px 70px}
+header.top{margin-bottom:24px}
+h1{font-size:23px;line-height:1.3;margin:0 0 8px;letter-spacing:.2px}
+.sub{color:var(--mut);max-width:960px}
+.sub code{color:var(--acc);background:#161d27;padding:1px 5px;border-radius:4px}
+.stage{min-width:0}
+.bar{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.bar h2{font-size:16px;margin:0;font-weight:600}
+.bar .dims{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--mut);font-size:12px}
+.bar .dims button{background:var(--card);border:1px solid var(--line);color:var(--mut);
+  border-radius:6px;padding:3px 9px;font:inherit;font-size:12px;cursor:pointer}
+.bar .dims button.on{color:var(--acc);border-color:var(--acc-dim)}
+.term{background:var(--tbg);border:1px solid #26303d;border-radius:12px;overflow:hidden;
+  box-shadow:0 18px 50px #0007}
+.thead{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid #1e2631;
+  color:var(--mut);font-size:12px;background:#0e1218}
+.thead .dot{width:9px;height:9px;border-radius:50%;background:#2c3745}
+.thead .tt{margin-left:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.thead .kb{margin-left:auto;color:var(--acc-dim)}
+.screen{padding:14px 0 16px;overflow-x:auto}
+.grid{font-family:ui-monospace,SFMono-Regular,"SF Mono","Fira Code",Menlo,Consolas,monospace;
+  font-size:13px;line-height:var(--lh);width:max-content;margin:0 auto}
+.row{white-space:pre;height:var(--lh)}
+.fg110{color:#87afd7}.fg45{color:#00d7ff}.fg74{color:#5fafd7}.fg70{color:#5faf00}
+.fg203{color:#ff5f5f}.fg214{color:#ffaf00}.fg245{color:#8a8a8a}.fg244{color:#808080}
+.fg249{color:#b2b2b2}.fg252{color:#d0d0d0}.fg90{color:#808080}.fg33{color:#0087ff}
+.bg238{background:#444444}.b{font-weight:700}.ft{opacity:.52}.ul{text-decoration:underline}
+.rev{background:#d0d0d0;color:#444444;opacity:1}
+.cap{margin-top:12px;color:var(--mut);font-size:13px;max-width:1000px}
+.cap b{color:var(--ink);font-weight:600}
+.cap code{color:var(--acc);background:#161d27;padding:1px 5px;border-radius:4px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:26px}
+.note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.note h3{margin:0 0 10px;font-size:14px;color:var(--acc)}
+.note ul{margin:0;padding-left:19px;color:var(--mut);font-size:13px}
+.note li{margin:6px 0}
+.note code{color:var(--acc);background:#161d27;padding:1px 5px;border-radius:4px;font-size:12px}
+.keys{margin-top:10px;color:var(--acc-dim);font-size:12px}
+kbd{background:#18202b;border:1px solid #2a3542;border-bottom-width:2px;border-radius:4px;
+  padding:0 5px;font:11px ui-monospace,Menlo,monospace;color:var(--ink)}
+@media(max-width:720px){.wrap{padding:20px 14px 50px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+  <h1>Forebrain Harness /shortcut 快捷键面板原型（多标签）</h1>
+  <div class="sub">plans/559 的设计稿，2026-12-21，owner 裁决「改成多标签」后的修订版。终端里输入 <code>/shortcut</code> 回车，
+  打开只读快捷键面板：六个标签页对应六个分组，复用 <code>/status</code> 的 uiPanel 机制与 <code>/config</code> 的
+  <code>panelChrome</code> 标签栏（宽屏带条数、窄屏短标签，当前页 110 加粗下划线）。高度恒为终端一半，
+  <code>←</code>/<code>→</code>/<code>Tab</code> 切页，<code>Esc</code> 关闭。渲染器移植自
+  <code>plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html</code> 的 slashPanel 布局，
+  键名列走 <code>panelLine.lead</code>（<code>wrapPanelWords</code> 折叠 text 连续空格），hint 按现行 <code>hint()</code> 统一小写，
+  滚动提示按 <code>panelScrollNote</code> 空格连接。下方终端可直接按键。</div>
+</header>
+<div class="stage">
+  <div class="bar"><h2 id="sceneTitle">快捷键面板</h2>
+    <div class="dims">宽度
+      <button data-w="120" class="on">120 列</button><button data-w="88">88 列</button><button data-w="68">68 列</button>
+      &nbsp;高度
+      <button data-h="40" class="on">40 行</button><button data-h="24">24 行</button>
+    </div>
+  </div>
+  <div class="term">
+    <div class="thead"><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      <span class="tt">forebrain</span><span class="kb" id="termKeys"></span></div>
+    <div class="screen"><div class="grid" id="grid"></div></div>
+  </div>
+  <div class="cap" id="cap"></div>
+  <div class="keys">原型按键：<kbd>←</kbd><kbd>→</kbd><kbd>Tab</kbd> 切标签 <kbd>↑</kbd><kbd>↓</kbd> 滚一行
+    <kbd>PgUp</kbd><kbd>PgDn</kbd> 滚十行 <kbd>Esc</kbd> 关闭面板
+    关闭后 <kbd>/</kbd> 打开命令选择器，直接打字过滤，<kbd>Enter</kbd> 运行选中命令</div>
+</div>
+
+<div class="notes">
+<div class="note"><h3>渲染契约（执行时照这个，不要自由发挥）</h3><ul>
+  <li>面板 = uiPanel 新 kind <code>shortcut</code>（照 /status）：<code>buildUIPanel</code> 加 case → <code>buildShortcutPanel</code>；<code>panelChrome</code> 标签栏是 head（无独立标题），六个标签 = 六个分组，宽屏 chip 带条数（<code>General 15</code>…），当前页 <code>panelTabStyle</code>（110 加粗下划线），其余默认；面板宽 &lt; 100 格时取窄屏短标签（General / Input / Running / Panels / Approvals / Mouse，无条数），chip 间距 3 格（<code>panelChipGap</code>、<code>panelNarrowWidth</code>）。</li>
+  <li>每页内容 = 该组的两列行：<code>panelLine{lead: "  " + 键名按显示宽度补到 22 列 + 2 空格, text: 说明}</code>，说明列第 26 格起，折行续行挂 lead 宽下。<b>对齐空格不放 text</b>（wrapPanelWords 折叠）。补宽用 <code>displayLineWidth</code>，不用 len（箭头多字节）。</li>
+  <li>hint 固定 <code>Esc to close Tab to switch PgUp/PgDn to scroll</code>（/status 原句，hint() 统一小写）。</li>
+  <li>几何同所有 slash panel：高 = 终端行/2（40 行 → 19 行面板 + 上方一条 90 分隔线），宽 = 终端宽 − 2。40 行终端每页都放得下（最大 General 15 行 = room 15），无滚动提示；24 行终端 room 7，General 出 <code>↓ 8 more</code>。切页回顶（<code>panel.top = true</code>）。</li>
+  <li>键位照 uiPanel 现行分发：←/→/Tab 切页（<code>switchTab</code> 按 <code>tabCount</code> 取模，status 保持 2），↑/↓ 滚 1、PgUp/PgDn 滚 10（无可选项时走 <code>ViewportScrollOverlay</code>），Esc 关闭，Enter 无动作（与 /status 一致），滚轮滚面板。</li>
+</ul></div>
+<div class="note"><h3>内容与文案</h3><ul>
+  <li>静态表（新文件 <code>pkg/tui/shortcuts.go</code>）六组 59 条：General 15 / Input 7 / While running 5 / Panels and lists 13 / Approvals 8 / Mouse 11。文案标准：与源码一致、符合事实、说人话（行文不出现内部术语：token、roster、picker、disclosure、modal、caret、deliverable、footer action 等）。</li>
+  <li>只列真实生效的键：<code>Ctrl+B</code> 解码但无消费点，不列；<code>j/k</code> 审批专属；<code>Ctrl+D</code> 在 /peers 是停掉选中的后台会话（描述写「or stop a chat」），<code>Ctrl+U</code> 面板外仍是锚点步进；<code>r/R</code> 在权限审批选并确认「本会话允许」（<code>BuildApprovalDecisionOptions</code> 的 request_permissions 恒为 本次允许 / 本会话允许 / 拒绝 三选）；审批 Esc 有拒绝选项时 decline、否则 cancel（<code>dismissDecision</code>），写「Decline or cancel」；<code>⇄ N</code> 打开标题为 Listed agents 的同树代理面板（与 /peers 命令面板不是同一个）；<code>☑N/M</code> 命中区只有 token 自身格子（Working 状态行与带 ☑ 的 Worked 行），行文字不可点。</li>
+  <li>文案不用中点连接符（owner 2026-11-16），不用破折号；alternatives 用 <code>/</code>。</li>
+  <li>注册表新行 <code>/shortcut</code>，描述 <code>list the terminal's keyboard shortcuts</code>，TUI-only、无参、SubagentViewGlobal。</li>
+</ul></div>
+<div class="note"><h3>交互与状态（本稿已实现）</h3><ul>
+  <li>打开即 General 页顶部；←/→/Tab 循环切页并回顶；40 行终端各页整页可见，24 行终端出滚动提示且 ↑/↓ PgUp/PgDn 如实滚动（uiPanel 无 Home/End）。</li>
+  <li>Esc 关闭回到 transcript + composer，不产生 transcript 行（uiPanel 是纯 overlay，运行中打开也不打断 run）。Home/End 不是 uiPanel 的键（raw reader 只在模态 readKey 里解码它们），面板场景不仿真；表里 Home / End 一行注明 in dialogs。</li>
+  <li>关闭后按 <code>/</code> 进命令选择器（slashMenuPanel 移植），输入 <code>shortcut</code> 过滤到唯一行，Enter 打开面板。选择器过滤为简化仿真，真实排序以 <code>FilterWithOptions</code> 为准。</li>
+  <li>120 / 88 / 68 三档宽度 × 40 / 24 两档高度实时重排；68 列取窄屏短标签，最长行 61 格不折行。24 行终端用 PgUp/PgDn 滚（uiPanel 无 Home/End）。</li>
+</ul></div>
+<div class="note"><h3>实施接线与边界</h3><ul>
+  <li>接线：<code>pkg/turn/slash.go</code> 注册表一行；<code>pkg/turn/executor.go</code> case（照 /rewind）；<code>pkg/tui/run.go</code> dispatcher case + <code>openShortcutPanel</code> + <code>cmds.openPanel</code> 加 kind + uiPanel <code>tabCount</code> 字段与 <code>switchTab</code> 泛化 + 键分发两处 <code>status || shortcut</code>；<code>pkg/tui/commands.go</code> <code>handleShortcut</code>（照 handleStatus：openPanel 优先，非 TTY 回落纯文本帧）；<code>pkg/tui/render.go</code> <code>buildUIPanel</code> case + <code>buildShortcutPanel</code>；新 <code>shortcuts.go</code> 表与辅助。</li>
+  <li>不再改 overlays.go / channels.go（上一版的 showReportPanel 抽取路线作废，多标签走既有 uiPanel，零新机制）。</li>
+  <li>Ctrl+U/Ctrl+D WIP 已按 owner 指令提交 dev <code>4ddfeadd</code>，本稿基线即它。</li>
+  <li>不做：过滤框、web/VS Code 端（TUI-only，web 按既有裁决当普通文本放行）、batch viewer 白名单。</li>
+  <li>相邻观察（另立 plans/560）：render.go:9564/:9667 进程面板/日志副标题仍用中点连接，违反同一文案裁决。</li>
+</ul></div>
+</div>
+</div>
+
+<script>
+'use strict';
+/* =====================================================================
+ * 单元格终端 + pkg/tui slashPanel 布局移植（与 tui-prototype.html 同源）。
+ * 多标签面板 = /status uiPanel + panelChrome 标签栏的移植。
+ * ===================================================================== */
+const $=s=>document.querySelector(s);
+const ESC=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const W=ch=>/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(ch)?2:1;
+const sw=s=>{let w=0;for(const ch of s)w+=W(ch);return w;};
+const rep=(s,n)=>s.repeat(Math.max(0,n));
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+/* ---- 样式（xterm-256，与源码一致） ---- */
+const sty=(fg,bg,extra)=>Object.assign({fg:fg||null,bg:bg||null,b:0,f:0,rev:0,u:0},extra||{});
+const ACC=sty('110'), TITLE=Object.assign(sty('110'),{b:1}), HINT=sty(null,null,{f:1});
+const TAB=Object.assign(sty('110'),{b:1,u:1});
+const TXT=sty(null), DIM=sty('244');
+
+/* ---- 行构造 ---- */
+class LB{
+  constructor(){this.parts=[];this.w=0;}
+  add(s,st){if(!s)return this;const w=sw(s);this.parts.push({s,st:st||TXT,w});this.w+=w;return this;}
+  pad(w,st){if(this.w<w)this.add(rep(' ',w-this.w),st||TXT);return this;}
+  static of(s,st){return new LB().add(s,st);}
+}
+const IND=()=>LB.of('  ');
+const CUR=()=>LB.of('❯',ACC).add(' ');
+const cat=(a,b)=>{const l=new LB();l.parts=a.parts.concat(b.parts);l.w=a.w+b.w;return l;};
+
+/* ---- 折行（wrapPanelWords / wrapCardLine 移植） ---- */
+function hardWrap(word,width){
+  const out=[];let cur='',w=0;
+  for(const ch of word){const cw=W(ch);
+    if(w+cw>width&&cur){out.push(cur);cur='';w=0;}
+    cur+=ch;w+=cw;}
+  if(cur)out.push(cur);
+  return out.length?out:[''];
+}
+function wrapWords(text,width){
+  width=Math.max(1,width);
+  const lines=[];let cur='',cw=0;
+  for(const word of String(text).split(' ')){
+    if(!word)continue;
+    const w=sw(word);
+    if(w>width){
+      if(cur){lines.push(cur);cur='';cw=0;}
+      const chunks=hardWrap(word,width);
+      lines.push(...chunks.slice(0,-1));
+      cur=chunks[chunks.length-1];cw=sw(cur);
+      continue;
+    }
+    if(!cur){cur=word;cw=w;}
+    else if(cw+1+w<=width){cur+=' '+word;cw+=1+w;}
+    else{lines.push(cur);cur=word;cw=w;}
+  }
+  if(cur||!lines.length)lines.push(cur);
+  return lines;
+}
+function plainRows(l,width){
+  const lw=l.lead.w, chunks=wrapWords(l.text,Math.max(1,width-lw));
+  return chunks.map((c,i)=>{
+    const lead=i?LB.of(rep(' ',lw)):l.lead;
+    return cat(lead,LB.of(c,l.style||TXT));
+  });
+}
+/* chipRows（panel_columns.go）：宽屏 chips，面板宽 <100 取 chipsNarrow，间距 3，逐 chip 样式 */
+const CHIP_GAP=3, NARROW_WIDTH=100;
+
+/* ---- panelBuilder（含 chrome） ---- */
+class PB{
+  constructor(){this.head=[];this.body=[];this.focusStart=0;this.focusEnd=0;
+    this.hintText='';this.heading=-1;this.grouped=0;this.unmarked=false;}
+  title(t){this.head.push({lead:IND(),text:t,style:TITLE});}
+  text(prefix,t,st){this.body.push({lead:prefix,text:t,style:st||TXT});}
+  blank(){this.body.push({lead:LB.of(''),text:'',style:TXT});}
+  group(h){if(this.body.length)this.blank();this.heading=this.body.length;this.grouped=0;
+    this.text(IND(),h,ACC);}
+  chrome(c){
+    const wide=[],narrow=[];
+    c.labels.forEach((label,i)=>{
+      const counted=label+(c.counts&&c.counts[i]!=null?' '+c.counts[i]:'');
+      const short=(c.short&&c.short[i])||label;
+      wide.push({s:counted,st:i===c.active?TAB:TXT});
+      narrow.push({s:short,st:i===c.active?TAB:TXT});
+    });
+    this.head.push({lead:IND(),chips:wide.map(x=>x.s),chipSt:wide.map(x=>x.st),
+      chipsNarrow:narrow.map(x=>x.s),chipStNarrow:narrow.map(x=>x.st)});
+  }
+  selectable(sel,lead,t){
+    let margin=IND();
+    if(sel){
+      this.focusStart=this.body.length;this.focusEnd=this.body.length+1;
+      if(this.heading>=0&&this.grouped===0)this.focusStart=this.heading;
+      if(!this.unmarked)margin=CUR();
+    }
+    this.body.push({lead:cat(margin,LB.of(lead)),text:t,style:TXT});
+    this.grouped++;
+  }
+  hint(t){this.hintText=String(t).toLowerCase();}
+  panel(){return{head:this.head,body:this.body,focusStart:this.focusStart,
+    focusEnd:this.focusEnd,hint:this.hintText};}
+}
+
+/* chipRows 需要逐 chip 样式：重写 lineRows 的 chips 分支以携带 chipSt */
+function chipRowsStyled(l,width){
+  const narrow=width<NARROW_WIDTH&&l.chipsNarrow&&l.chipsNarrow.length;
+  const chips=narrow?l.chipsNarrow:l.chips;
+  const sts=narrow?(l.chipStNarrow||[]):(l.chipSt||[]);
+  const lw=l.lead.w, avail=Math.max(1,width-lw);
+  const hang=rep(' ',lw);
+  const rows=[];let cur=new LB(),curW=0,lead=l.lead;
+  const flush=()=>{if(cur.w||!rows.length){rows.push(cat(lead,cur));lead=LB.of(hang);cur=new LB();curW=0;}};
+  chips.forEach((chip,i)=>{
+    const st=sts[i]||TXT, w=sw(chip);
+    if(w>avail){
+      flush();
+      for(const chunk of hardWrap(chip,avail)){rows.push(cat(lead,LB.of(chunk,st)));lead=LB.of(hang);}
+    }else if(!curW){cur.add(chip,st);curW=w;}
+    else if(curW+CHIP_GAP+w<=avail){cur.add(rep(' ',CHIP_GAP),TXT).add(chip,st);curW+=CHIP_GAP+w;}
+    else{flush();cur.add(chip,st);curW=w;}
+  });
+  flush();
+  return rows;
+}
+function lineRows2(l,width){
+  if(l.chips&&l.chips.length)return chipRowsStyled(l,width);
+  return plainRows(l,width);
+}
+
+/* ---- slashPanel.layout ---- */
+function scrollNote(above,below){
+  const p=[];
+  if(above>0)p.push('↑ '+above+' more');
+  if(below>0)p.push('↓ '+below+' more');
+  return p.length?IND().add(p.join(' '),HINT):null;
+}
+function layout(p,width,rows,top,follow){
+  const out=[];
+  for(const l of p.head)out.push(...lineRows2(l,width));
+  out.push(LB.of(''));
+  const body=[];let fs=0,fe=0;
+  p.body.forEach((l,i)=>{
+    if(i===p.focusStart)fs=body.length;
+    body.push(...lineRows2(l,width));
+    if(i===p.focusEnd-1)fe=body.length;
+  });
+  const hint=p.hint?plainRows({lead:IND(),text:p.hint,style:HINT},width):[];
+  if(rows<=0){out.push(...body,LB.of(''),...hint);return{lines:out,top:0,maxTop:0};}
+  const room=Math.max(1,rows-out.length-1-hint.length);
+  const maxTop=Math.max(0,body.length-room);
+  if(follow&&p.focusEnd>p.focusStart){
+    if(fe>top+room)top=fe-room;
+    if(fs<top)top=fs;
+  }
+  top=clamp(top,0,maxTop);
+  const shown=body.slice(top,top+room);
+  out.push(...shown);
+  for(let i=shown.length;i<room;i++)out.push(LB.of(''));
+  const note=scrollNote(top,body.length-top-shown.length);
+  if(note)out.push(note);
+  out.push(...hint);
+  return{lines:out,top,maxTop};
+}
+
+/* ---- 单元格终端 ---- */
+function paint(lines,cols){
+  const grid=lines.map(()=>new Array(cols).fill(null));
+  lines.forEach((l,r)=>{
+    let c=0;
+    for(const part of l.parts){
+      for(const ch of part.s){
+        if(c>=cols)break;
+        const w=W(ch);
+        grid[r][c]={ch,st:part.st};
+        if(w===2&&c+1<cols)grid[r][c+1]={cont:1,st:part.st};
+        c+=w;
+      }
+    }
+  });
+  return grid;
+}
+function cellClass(st){
+  if(!st)return'';
+  const c=[];
+  if(st.rev)return'rev';
+  if(st.fg)c.push('fg'+st.fg);
+  if(st.bg)c.push('bg'+st.bg);
+  if(st.b)c.push('b');
+  if(st.f)c.push('ft');
+  if(st.u)c.push('ul');
+  return c.join(' ');
+}
+function gridHTML(grid){
+  return grid.map(row=>{
+    let html='',span='',cls=null;
+    const flush=()=>{if(span){html+=cls?`<span class="${cls}">${span}</span>`:span;span='';}};
+    row.forEach(cell=>{
+      const st=cell?cell.st:null;
+      const cl=cellClass(st);
+      const text=cell?(cell.cont?'':ESC(cell.ch)):' ';
+      if(cl!==cls){flush();cls=cl;}
+      span+=text;
+    });
+    flush();
+    return`<div class="row">${html}</div>`;
+  }).join('');
+}
+
+/* =====================================================================
+ * /shortcut 内容表（与 plans/559 的 Go 表逐字一致）
+ * ===================================================================== */
+const KEY_COL=22;
+const SHORTCUT_GROUPS=[
+  {title:'General',short:'General',rows:[
+    ['Enter','Send the message'],
+    ['Alt+Enter','New line (also Ctrl+J)'],
+    ['Shift+Tab','Cycle plan mode and access'],
+    ['Esc','Interrupt or close'],
+    ['Ctrl+C','Clear input or interrupt'],
+    ['Ctrl+C with selection','Copy the selection'],
+    ['Ctrl+C twice','Quit the app'],
+    ['Ctrl+L','Redraw the screen'],
+    ['Ctrl+O','Session anchors list'],
+    ['Ctrl+U / Ctrl+D','Previous / next anchor'],
+    ['Alt+↑ / Alt+↓','Previous / next anchor'],
+    ['Ctrl+End','Jump to latest'],
+    ['Shift+←','Edit last queued message'],
+    ['Ctrl+X Ctrl+K','Stop every agent'],
+    ['Ctrl+P','Take the paid-tier offer'],
+  ]},
+  {title:'Input',short:'Input',rows:[
+    ['↑ / ↓','Browse history / move across lines'],
+    ['← / →','Move the cursor'],
+    ['Backspace / Delete','Delete back / forward'],
+    ['Tab','Accept suggestion / queue follow-up'],
+    ['/','Commands and skills'],
+    ['@','Mention a file'],
+    ['Ctrl+V','Paste clipboard image'],
+  ]},
+  {title:'While running',short:'Running',rows:[
+    ['Esc','Take back or interrupt'],
+    ['Tab','Queue a follow-up'],
+    ['↓','Focus the agent list'],
+    ['↑ / ↓','Select an agent'],
+    ['Enter / x','View / stop the agent'],
+  ]},
+  {title:'Panels and lists',short:'Panels',rows:[
+    ['↑ / ↓','Navigate'],
+    ['Tab / ← / →','Switch tabs / next question'],
+    ['Shift+Tab','Previous question in forms'],
+    ['Enter','Confirm or open'],
+    ['Esc','Close or go back'],
+    ['Space','Toggle a checkbox'],
+    ['PgUp / PgDn','Scroll a page'],
+    ['Home / End','Top / bottom (in dialogs)'],
+    ['Type to filter','Filter the list'],
+    ['Ctrl+Enter','Save the text box'],
+    ['Ctrl+A / Ctrl+D','Add / remove, or stop a chat'],
+    ['Ctrl+U','Restore the default (/config)'],
+    ['q','Close a report'],
+  ]},
+  {title:'Approvals',short:'Approvals',rows:[
+    ['↑/↓ or j/k','Move selection'],
+    ['1-9','Jump to an option'],
+    ['y / n','Yes / No'],
+    ['m','Pick the review model'],
+    ['r / R','Grant for this session'],
+    ['Ctrl+E','Explain pane'],
+    ['?','Full keymap'],
+    ['Esc','Decline or cancel'],
+  ]},
+  {title:'Mouse',short:'Mouse',rows:[
+    ['Wheel','Scroll'],
+    ['Drag','Select text'],
+    ['Double / triple click','Select word / line'],
+    ['Click the input box','Move the cursor'],
+    ['Click an image','Open its preview'],
+    ['Click a fold row','Expand or collapse'],
+    ['Click a subagent card','Open its view'],
+    ['Click a file row','Open the file'],
+    ['Click ☑N/M','Toggle the checklist'],
+    ['Click an anchor row','Jump there'],
+    ['Click ⇄ N','Open the listed agents'],
+  ]},
+];
+function shortcutBodyLines(){
+  const lines=[];
+  SHORTCUT_GROUPS.forEach((g,i)=>{
+    if(i)lines.push('');
+    lines.push(g.title);
+    for(const [k,d] of g.rows)lines.push(k.padEnd(KEY_COL)+'  '+d);
+  });
+  return lines;
+}
+/* buildShortcutPanel：chrome 标签栏 + 当前页两列行 + /status hint */
+function shortcutPanel(tab){
+  const b=new PB();
+  b.chrome({
+    labels:SHORTCUT_GROUPS.map(g=>g.title),
+    short:SHORTCUT_GROUPS.map(g=>g.short),
+    counts:SHORTCUT_GROUPS.map(g=>g.rows.length),
+    active:tab,
+  });
+  for(const [k,d] of SHORTCUT_GROUPS[tab].rows){
+    b.body.push({lead:IND().add(k.padEnd(KEY_COL)+'  '),text:d,style:TXT});
+  }
+  b.hint('Esc to close Tab to switch PgUp/PgDn to scroll');
+  return b.panel();
+}
+
+/* =====================================================================
+ * 命令选择器（slashMenuPanel，run.go:4280）
+ * ===================================================================== */
+const COMMANDS=[
+  ['model','choose what model and reasoning effort to use'],
+  ['permissions','choose what Forebrain Harness is allowed to do'],
+  ['skills','run, add, create, improve, and toggle skills'],
+  ['rename','rename the current thread'],
+  ['new','start a new chat during a conversation'],
+  ['resume','resume a saved chat'],
+  ['rewind','restore code and/or the conversation to before a message'],
+  ['fork','fork the current chat'],
+  ['init','analyze the repo and create/refresh FOREBRAIN.md guidance'],
+  ['compact','summarize conversation to prevent hitting the context limit'],
+  ['clear','clear conversation history and start fresh'],
+  ['context','inspect current context snapshot and compaction state'],
+  ['memories','configure memory use and generation'],
+  ['plan','switch to Plan mode, optionally starting toward a description'],
+  ['agent','switch to another primary agent and its workspace'],
+  ['status','show current session configuration and usage'],
+  ['project','show this project\'s type and change it'],
+  ['mcp','manage MCP servers: status, tools, authentication'],
+  ['lsp','language servers: status, enable, restart, diagnostics'],
+  ['peers','background conversations and the messages waiting for you'],
+  ['processes','background processes: list what is running, read the log, stop one'],
+  ['sandbox','show sandbox runtime mode and backend'],
+  ['config','browse and edit the installed configuration, section by section'],
+  ['exit','exit Forebrain Harness'],
+  ['subagents','open one of this chat\'s subagent sessions'],
+  ['goal','run continuously toward an objective until done'],
+  ['connect','configure or switch LLM provider'],
+  ['btw','ask a quick side question without interrupting the main conversation'],
+  ['migrate','migrate sessions, memories, skills, and MCP servers from another agent'],
+  ['shortcut','list the terminal\'s keyboard shortcuts'],
+];
+const SKILLS=[
+  ['audit','audit a project or branch and produce handoff plans'],
+  ['run','build, launch and drive this project\'s app'],
+];
+function menuPanel(query,sel){
+  const q=query.toLowerCase();
+  const match=n=>!q||n.toLowerCase().includes(q);
+  const cmds=COMMANDS.filter(c=>match(c[0]));
+  const skills=SKILLS.filter(c=>match(c[0]));
+  const b=new PB();
+  const vis=[...cmds.map(c=>({g:'Commands',n:c[0],d:c[1]})),
+             ...skills.map(c=>({g:'Skills',n:c[0],d:c[1]}))];
+  if(!vis.length){
+    b.hint('Enter to run Esc to close');
+    b.text(IND(),'No matching commands',TXT);
+    return{panel:b.panel(),vis};
+  }
+  b.hint('↑/↓ to navigate Tab to complete Enter to run Esc to close');
+  let nameWidth=0;
+  for(const v of vis)nameWidth=Math.max(nameWidth,sw('/'+v.n));
+  let group='';
+  vis.forEach((v,i)=>{
+    if(v.g!==group){b.group(v.g);group=v.g;}
+    const name='/'+v.n;
+    b.selectable(i===sel,name+rep(' ',nameWidth-sw(name)+2),v.d);
+  });
+  return{panel:b.panel(),vis};
+}
+
+/* =====================================================================
+ * 终端外壳
+ * ===================================================================== */
+const MODEL_FOOT='deepseek/deepseek-v4-flash';
+function transcriptLines(cols){
+  const L=[LB.of('')];
+  const rule=()=>{const l=LB.of('',sty('245','238'));l.pad(cols-1,sty('245','238'));return l;};
+  L.push(rule());
+  L.push((()=>{const l=LB.of('› ',sty('74','238')).add('把这周合入 dev 的改动整理成发布清单',sty('252','238'));
+    l.pad(cols-1,sty(null,'238'));return l;})());
+  L.push(rule());
+  L.push(LB.of(''));
+  L.push(LB.of('● ',Object.assign(sty('45'),{b:1})).add('好的，我先列出 dev 上本周的提交，再按模块归类。'));
+  L.push(LB.of(''));
+  const w='─ Worked for 1s ';
+  L.push(LB.of(w+rep('─',Math.max(0,cols-1-sw(w))),DIM));
+  return L;
+}
+function composerLines(cols,draft){
+  const rule=()=>{const l=LB.of('',sty('245','238'));l.pad(cols-1,sty('245','238'));return l;};
+  const d=LB.of('› ',sty('74','238')).add(draft||'',sty('252','238'));
+  d.pad(cols-1,sty(null,'238'));
+  const foot=LB.of(MODEL_FOOT,HINT);
+  foot.pad(Math.max(0,cols-1-sw('100%/1M')),HINT).add('100%/1M',HINT);
+  return[rule(),d,rule(),foot];
+}
+const RULE=cols=>LB.of(rep('─',cols-1),sty('90'));
+
+function overlayScreen(panel,cols,H,top){
+  const panelRows=Math.floor(H/2)-1;
+  const lay=layout(panel,cols-2,panelRows,top,false);
+  const trans=transcriptLines(cols);
+  const roomForTrans=H-(panelRows+1)-composerLines(cols).length-1;
+  const visible=trans.slice(Math.max(0,trans.length-roomForTrans));
+  const lines=[...visible,RULE(cols),...lay.lines,LB.of(''),...composerLines(cols,'')];
+  while(lines.length<H)lines.unshift(LB.of(''));
+  return{lines,top:lay.top,maxTop:lay.maxTop};
+}
+function idleScreen(cols,H,draft){
+  const trans=transcriptLines(cols);
+  const comp=composerLines(cols,draft);
+  const room=H-comp.length;
+  const visible=trans.slice(Math.max(0,trans.length-room));
+  const lines=[...visible,...comp];
+  while(lines.length<H)lines.unshift(LB.of(''));
+  return{lines};
+}
+function pickerScreen(cols,H,draft,query,sel,top){
+  const {panel,vis}=menuPanel(query,sel);
+  const menuRows=Math.floor(H/2)-2;
+  const lay=layout(panel,cols-2,menuRows,top,true);
+  const trans=transcriptLines(cols);
+  const room=H-1-1-lay.lines.length;
+  const visible=trans.slice(Math.max(0,trans.length-room));
+  const typed=LB.of('› ',sty('33')).add(draft,TXT);
+  const lines=[...visible,RULE(cols),typed,...lay.lines];
+  while(lines.length<H)lines.unshift(LB.of(''));
+  return{lines,vis,top:lay.top,maxTop:lay.maxTop};
+}
+
+/* =====================================================================
+ * 状态机：idle -> picker -> idle(draft) -> panel(tabs) -> idle
+ * ===================================================================== */
+const state={
+  scene:'panel', cols:120, rows:40,
+  tab:0, top:0,
+  draft:'', query:'', sel:0, pickerTop:0,
+};
+function render(){
+  let scr,title,cap,keys;
+  if(state.scene==='panel'){
+    scr=overlayScreen(shortcutPanel(state.tab),state.cols,state.rows,state.top);
+    state.top=scr.top;
+    const g=SHORTCUT_GROUPS[state.tab];
+    title='快捷键面板 '+g.title;
+    keys='←/→/Tab 切页 Esc 关闭';
+    cap='<b>/shortcut</b> 回车后的多标签面板，当前页 <b>'+g.title+'</b>（'+g.rows.length+' 条）。'
+      +'标签栏宽屏带条数、窄屏短标签，当前页 110 加粗下划线；键名列 22 格 + 2 格间隔（lead 列）。'
+      +(scr.maxTop>0?'内容超出半屏，滚动提示 ↑ '+scr.top+' more ↓ '+(scr.maxTop-scr.top)+' more。':'40 行终端整页可见，无滚动提示。')
+      +'关闭不产生 transcript 行。';
+  }else if(state.scene==='picker'){
+    scr=pickerScreen(state.cols,state.rows,state.draft,state.query,state.sel,state.pickerTop);
+    state.pickerTop=scr.top;
+    title='「/」命令选择器';
+    keys='↑/↓ 选择 打字过滤 Enter 运行 Esc 关闭';
+    cap='命令选择器里的新行：<b>/shortcut</b> 描述 <code>list the terminal\'s keyboard shortcuts</code>。'
+      +'输入 <code>shortcut</code> 过滤到唯一行后回车即打开面板。过滤排序为简化仿真。';
+  }else{
+    scr=idleScreen(state.cols,state.rows,state.draft);
+    title='会话（面板已关闭）';
+    keys='/ 打开命令选择器';
+    cap='面板关闭后回到会话，transcript 与 composer 原样。按 <code>/</code> 打开命令选择器。';
+  }
+  $('#sceneTitle').textContent=title;
+  $('#termKeys').textContent=keys;
+  $('#cap').innerHTML=cap;
+  $('#grid').innerHTML=gridHTML(paint(scr.lines,state.cols));
+}
+function press(key){
+  if(state.scene==='panel'){
+    const n=SHORTCUT_GROUPS.length;
+    if(key==='ArrowRight'||key==='Tab'){state.tab=(state.tab+1)%n;state.top=0;render();return true;}
+    if(key==='ArrowLeft'){state.tab=(state.tab+n-1)%n;state.top=0;render();return true;}
+    const step={ArrowUp:-1,ArrowDown:1,PageUp:-10,PageDown:10}[key];
+    if(step!=null){state.top=clamp(state.top+step,0,1e9);render();return true;}
+    if(key==='Escape'){state.scene='idle';state.draft='';render();return true;}
+    return false;
+  }
+  if(state.scene==='picker'){
+    const {vis}=menuPanel(state.query,state.sel);
+    if(key==='ArrowUp'){state.sel=clamp(state.sel-1,0,Math.max(0,vis.length-1));render();return true;}
+    if(key==='ArrowDown'){state.sel=clamp(state.sel+1,0,Math.max(0,vis.length-1));render();return true;}
+    if(key==='Escape'){state.scene='idle';state.draft='';render();return true;}
+    if(key==='Enter'||key==='Tab'){
+      if(vis.length){
+        const name=vis[state.sel].n;
+        state.draft='/'+name+(key==='Tab'?' ':'');
+        if(key==='Enter'){
+          if(name==='shortcut'){state.scene='panel';state.tab=0;state.top=0;}
+          else{state.scene='idle';}
+        }else{state.scene='idle';}
+      }else{state.scene='idle';}
+      render();return true;
+    }
+    if(key==='Backspace'){
+      state.draft=state.draft.slice(0,-1);
+      state.query=state.draft.replace(/^\//,'');
+      state.sel=0;
+      if(!state.draft.startsWith('/')){state.scene='idle';state.draft='';}
+      render();return true;
+    }
+    if(key.length===1){
+      state.draft+=key;
+      state.query=state.draft.replace(/^\//,'');
+      state.sel=0;
+      render();return true;
+    }
+    return false;
+  }
+  if(key==='/'){state.scene='picker';state.draft='/';state.query='';state.sel=0;state.pickerTop=0;render();return true;}
+  if(key==='Enter'&&state.draft==='/shortcut'){state.scene='panel';state.tab=0;state.top=0;state.draft='';render();return true;}
+  if(key==='Backspace'){state.draft=state.draft.slice(0,-1);render();return true;}
+  if(key.length===1){state.draft+=key;render();return true;}
+  return false;
+}
+document.addEventListener('keydown',e=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  const k=e.key;
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End','Enter','Escape','Backspace','Tab','/'].includes(k)||k.length===1){
+    if(press(k))e.preventDefault();
+  }
+});
+document.querySelectorAll('.dims button[data-w]').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    document.querySelectorAll('.dims button[data-w]').forEach(b=>b.classList.remove('on'));
+    btn.classList.add('on');
+    state.cols=parseInt(btn.dataset.w,10);
+    render();
+  });
+});
+document.querySelectorAll('.dims button[data-h]').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    document.querySelectorAll('.dims button[data-h]').forEach(b=>b.classList.remove('on'));
+    btn.classList.add('on');
+    state.rows=parseInt(btn.dataset.h,10);
+    state.top=0;
+    render();
+  });
+});
+window.shortcutPrototype={
+  state,press,render,
+  groups:SHORTCUT_GROUPS,
+  bodyLines:shortcutBodyLines,
+  setCols(w){state.cols=w;render();},
+  setRows(h){state.rows=h;state.top=0;render();},
+  reset(){state.scene='panel';state.tab=0;state.top=0;state.draft='';state.query='';state.sel=0;state.pickerTop=0;render();},
+};
+render();
+</script>
+</body>
+</html>
