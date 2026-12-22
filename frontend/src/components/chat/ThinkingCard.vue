@@ -91,7 +91,13 @@ const { t } = useI18n()
   background: var(--forebrain-page-bg);
   font-size: 11.5px;
   line-height: 1.65;
-  color: var(--forebrain-muted-text);
+  color: var(--forebrain-message-text-2, var(--forebrain-muted-text));
+}
+
+/* The markdown renderer paints its own root with its theme's foreground, so
+   the body's ink must be named there too. */
+.think-body :deep(.stream-markdown) {
+  color: var(--forebrain-message-text-2, var(--forebrain-muted-text));
 }
 
 .think-body :deep([data-stream-markdown="paragraph"]) {

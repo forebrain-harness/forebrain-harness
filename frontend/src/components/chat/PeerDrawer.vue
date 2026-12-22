@@ -422,11 +422,11 @@ function agentAgo(agent: PeerAgentRowData): string {
   font-weight: 500;
 }
 
-:global(.dark) .peer-tree .file.clash {
+html.dark .peer-tree .file.clash {
   background: rgba(181, 71, 8, 0.14);
 }
 
-:global(.dark) .peer-tree .file.clash .ago {
+html.dark .peer-tree .file.clash .ago {
   color: #fec84b;
 }
 

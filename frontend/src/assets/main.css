@@ -158,6 +158,16 @@
   --path-ink: #1C1C1F;
 }
 
+/* VS Code webview message-card prose (plan 562): fog blue for thinking and
+   process bodies. The light half is scoped to .wv-app so the web SPA keeps its
+   own palette; the dark half lives in html.dark below. */
+.wv-app {
+  --forebrain-message-text-2: #4B5F78;
+}
+html.dark .wv-app {
+  --forebrain-message-text-2: #A9BDD4;
+}
+
 /* Dark tokens — webview only (plan 391). The values are the frozen prototype's
    (`#vsc.dark` and its BRANDS[*].dark), copied hex for hex; the host pushes
    activeColorTheme.kind over RPC and the webview toggles this class, so the
@@ -855,7 +865,7 @@ html.dark[data-brand="graphite"] {
   border-radius: 6px;
   padding: 8px 12px;
   font-size: 12.5px;
-  color: var(--forebrain-text);
+  color: var(--forebrain-message-text-2, var(--forebrain-text));
   background: var(--forebrain-surface);
 }
 

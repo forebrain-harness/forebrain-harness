@@ -75,7 +75,7 @@ const cancelHint = computed(() => t(props.typingCancels ? 'autoContinue.cancelHi
   color: rgb(176, 120, 30);
 }
 
-:global(.dark) .auto-continue-banner {
+html.dark .auto-continue-banner {
   color: rgb(226, 176, 96);
 }
 </style>

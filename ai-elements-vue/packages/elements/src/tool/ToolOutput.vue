@@ -82,12 +82,17 @@ const formattedOutput = computed(() => {
   gap: 8px;
   font-size: 13px;
   line-height: 1.6;
-  color: var(--forebrain-text);
+  color: var(--forebrain-message-text-2, var(--forebrain-text));
   /* A long result is read in place: bounded, and scrolled rather than cut.
      The bound is the prototype's one panel height (app-preview.html :345),
      the same height a shell card's output panel scrolls at (plan 137). */
   max-height: 360px;
   overflow: auto;
+}
+
+/* Markdown output carries the renderer's foreground on its own root. */
+.tool-body :deep(.stream-markdown) {
+  color: var(--forebrain-message-text-2, var(--forebrain-text));
 }
 
 .tool-body :deep(> :first-child) {

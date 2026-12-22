@@ -158,7 +158,7 @@ function reasonLabel(row: { status: string; reason?: string }): string {
 
 .peer-delivery .why {
   font-size: 12.5px;
-  color: var(--forebrain-text-2);
+  color: var(--forebrain-message-text-2, var(--forebrain-text-2));
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -200,17 +200,5 @@ function reasonLabel(row: { status: string; reason?: string }): string {
   background: #f2f4f7;
   color: var(--forebrain-text-2);
   box-shadow: inset 0 0 0 1px var(--forebrain-divider);
-}
-
-:global(.dark) .state--held {
-  color: #fec84b;
-}
-
-:global(.dark) .state--delivered {
-  color: #6ce9a6;
-}
-
-:global(.dark) .state--denied {
-  color: #fda29b;
 }
 </style>

@@ -55,7 +55,7 @@ const paidLabel = computed(() => props.offer?.displayName || props.offer?.paidMo
   color: rgb(176, 120, 30);
 }
 
-:global(.dark) .paid-tier-banner {
+html.dark .paid-tier-banner {
   color: rgb(226, 176, 96);
 }
 </style>

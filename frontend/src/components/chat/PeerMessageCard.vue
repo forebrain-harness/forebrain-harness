@@ -120,8 +120,13 @@ const kindLabel = computed(() => peerKindLabel(props.kind, t))
   border-left: 2px solid var(--peer-tone);
   font-size: 14.5px;
   line-height: 1.75;
-  color: var(--forebrain-text);
+  color: var(--forebrain-message-text-2, var(--forebrain-text));
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The markdown renderer paints its own root with its theme's foreground. */
+.peer-letter .text :deep(.stream-markdown) {
+  color: var(--forebrain-message-text-2, var(--forebrain-text));
 }
 </style>

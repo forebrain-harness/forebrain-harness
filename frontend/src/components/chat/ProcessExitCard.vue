@@ -163,7 +163,7 @@ const facts = computed(() => {
 .process-exit .body {
   font-size: 13px;
   line-height: 1.6;
-  color: var(--forebrain-text);
+  color: var(--forebrain-message-text-2, var(--forebrain-text));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
