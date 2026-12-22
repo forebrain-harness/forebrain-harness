@@ -466,7 +466,14 @@ func ProviderFromModelRow(row LLMModelConfig) AgentLLMProviderConfig {
 		CatalogProvider: strings.Trim(strings.TrimSpace(row.CatalogProvider), "/"),
 	}
 	if row.Caps.MaxOutput != nil && *row.Caps.MaxOutput > 0 {
-		out.MaxOutputTokens = *row.Caps.MaxOutput
+		value := *row.Caps.MaxOutput
+		hit, ok := llm.LookupCatalogFor(
+			provider, model, llm.JoinProviderModel(out.CatalogProvider, model),
+		)
+		if ok && hit.DefaultMaxTokens > 0 && value > hit.DefaultMaxTokens {
+			value = hit.DefaultMaxTokens
+		}
+		out.MaxOutputTokens = value
 	}
 	if len(row.Params) > 0 {
 		out.Params = append(LLMRequestParams(nil), row.Params...)

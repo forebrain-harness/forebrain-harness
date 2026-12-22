@@ -504,6 +504,80 @@ func TestConfiguredLLMsAppliesTheRowsOwnCaps(t *testing.T) {
 	}
 }
 
+// TestProviderFromModelRowCapsOutputAtCatalogLimit pins limit.output as the
+// hard ceiling on a row's output budget: a row may exceed the 32000 default,
+// never the vendor maximum.
+func TestProviderFromModelRowCapsOutputAtCatalogLimit(t *testing.T) {
+	maxOutput := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		name string
+		row  LLMModelConfig
+		want int64
+	}{
+		{
+			name: "above catalog maximum is capped",
+			row:  LLMModelConfig{Provider: "zhipuai", Model: "glm-5.4", Caps: LLMModelCaps{MaxOutput: maxOutput(256000)}},
+			want: 131072,
+		},
+		{
+			name: "below catalog maximum is kept",
+			row:  LLMModelConfig{Provider: "zhipuai", Model: "glm-5.4", Caps: LLMModelCaps{MaxOutput: maxOutput(50000)}},
+			want: 50000,
+		},
+		{
+			name: "equal to catalog maximum is kept",
+			row:  LLMModelConfig{Provider: "zhipuai", Model: "glm-5.4", Caps: LLMModelCaps{MaxOutput: maxOutput(131072)}},
+			want: 131072,
+		},
+		{
+			name: "unknown model is uncapped",
+			row:  LLMModelConfig{Provider: "acme", Model: "no-such-plan564-model", Caps: LLMModelCaps{MaxOutput: maxOutput(256000)}},
+			want: 256000,
+		},
+		{
+			name: "catalog entry without output limit keeps row value",
+			row:  LLMModelConfig{Provider: "alibaba", Model: "qwen-image-2.1", Caps: LLMModelCaps{MaxOutput: maxOutput(256000)}},
+			want: 256000,
+		},
+		{
+			name: "custom row with CatalogProvider is capped",
+			row: LLMModelConfig{
+				Provider: CustomProvider, Model: "glm-5.4", CatalogProvider: "zhipuai",
+				Caps: LLMModelCaps{MaxOutput: maxOutput(256000)},
+			},
+			want: 131072,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ProviderFromModelRow(tc.row); got.MaxOutputTokens != tc.want {
+				t.Fatalf("MaxOutputTokens = %d, want %d", got.MaxOutputTokens, tc.want)
+			}
+		})
+	}
+
+	t.Run("row override does not become the ceiling", func(t *testing.T) {
+		configured := int64(256000)
+		llm.SetModelOverrides(
+			map[string]llm.ModelOverride{"glm54-row": {MaxOutput: &configured}},
+			map[string]string{"glm54-row": llm.JoinProviderModel("zhipuai", "glm-5.4")},
+		)
+		t.Cleanup(func() { llm.SetModelOverrides(nil, nil) })
+
+		// Precondition: Lookup layers the row override on, so it would answer
+		// 256000 if ProviderFromModelRow mistakenly called it.
+		if hit, ok := llm.Lookup("zhipuai", "glm-5.4"); !ok || hit.DefaultMaxTokens != 256000 {
+			t.Fatalf("llm.Lookup = (%d, %v), want installed row override 256000", hit.DefaultMaxTokens, ok)
+		}
+		got := ProviderFromModelRow(LLMModelConfig{
+			ID: "glm54-row", Provider: "zhipuai", Model: "glm-5.4",
+			Caps: LLMModelCaps{MaxOutput: &configured},
+		})
+		if got.MaxOutputTokens != 131072 {
+			t.Fatalf("MaxOutputTokens = %d, want catalog ceiling 131072 despite row override", got.MaxOutputTokens)
+		}
+	})
+}
+
 // TestProviderFromModelRowDropsADefaultTheCatalogDoesNotOffer pins the
 // request-parameter half of the catalog-hit rule: a model models.json
 // describes offers the levels the catalog lists alone (owner 2026-12-05), so

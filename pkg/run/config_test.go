@@ -2839,6 +2839,60 @@ func TestNewLLMFromYAMLMaxOutputTokens(t *testing.T) {
 	}
 }
 
+// TestNewLLMFromYAMLCapsRowOutputAtCatalogLimit follows a stored row from its
+// projection all the way into the Chat Completions request body: an over-limit
+// row cap reaches the wire capped at the catalog maximum, while an unknown
+// model keeps its row budget.
+func TestNewLLMFromYAMLCapsRowOutputAtCatalogLimit(t *testing.T) {
+	t.Run("glm-5.4 over-limit row sends catalog maximum", func(t *testing.T) {
+		configured := int64(256000)
+		projected := appcfg.ProviderFromModelRow(appcfg.LLMModelConfig{
+			ID: "glm54-over-limit", Provider: "zhipuai", Model: "glm-5.4",
+			BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", APIPath: appcfg.APIPathChatCompletions,
+			APIKey: "sk-local-test",
+			Caps:   appcfg.LLMModelCaps{MaxOutput: &configured},
+		})
+		cfg := llmYAMLsFromResolved([]appcfg.AgentLLMProviderConfig{projected})[0]
+		cfg.BaseURL = "SRV"
+		got := captureLLMRequest(t, cfg)
+		var body struct {
+			Model     string `json:"model"`
+			MaxTokens int64  `json:"max_tokens"`
+		}
+		if err := json.Unmarshal([]byte(got.Body), &body); err != nil {
+			t.Fatalf("request body is not JSON: %v (%s)", err, got.Body)
+		}
+		if body.Model != "glm-5.4" {
+			t.Fatalf("request model = %q, want glm-5.4", body.Model)
+		}
+		if body.MaxTokens != 131072 {
+			t.Fatalf("max_tokens = %d, want catalog ceiling 131072 (body %s)", body.MaxTokens, got.Body)
+		}
+	})
+
+	t.Run("unknown custom model keeps its row budget", func(t *testing.T) {
+		configured := int64(1234)
+		projected := appcfg.ProviderFromModelRow(appcfg.LLMModelConfig{
+			ID: "unknown-custom", Provider: appcfg.CustomProvider, Model: "my-model",
+			BaseURL: "https://example.invalid/v1", APIPath: appcfg.APIPathChatCompletions,
+			APIKey: "sk-local-test",
+			Caps:   appcfg.LLMModelCaps{MaxOutput: &configured},
+		})
+		cfg := llmYAMLsFromResolved([]appcfg.AgentLLMProviderConfig{projected})[0]
+		cfg.BaseURL = "SRV"
+		got := captureLLMRequest(t, cfg)
+		var body struct {
+			MaxTokens int64 `json:"max_tokens"`
+		}
+		if err := json.Unmarshal([]byte(got.Body), &body); err != nil {
+			t.Fatalf("request body is not JSON: %v (%s)", err, got.Body)
+		}
+		if body.MaxTokens != 1234 {
+			t.Fatalf("max_tokens = %d, want unknown custom row's 1234", body.MaxTokens)
+		}
+	})
+}
+
 // TestNewLLMFromYAMLVerbatimSendsToTheExactURL pins 「自定义协议」: the base URL
 // is the complete request URL, nothing is appended to it, and the body is Chat
 // Completions shape.
