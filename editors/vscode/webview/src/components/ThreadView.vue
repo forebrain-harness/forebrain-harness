@@ -1,7 +1,9 @@
 <template>
   <!-- The thread follows the turn the way the web's does: the same
        stick-to-bottom conversation, and the same way back to the latest line
-       once the reader has scrolled away from it. -->
+       once the reader has scrolled away from it. Every turn is drawn by the
+       shared ConversationTurn (plan 563), from the same turn projection the
+       web page renders. -->
   <Conversation class="wv-thread" :aria-label="t('chat.threadAria')" data-testid="webview-thread">
     <ConversationContent class="wv-thread-col">
     <!-- The history the app server still owes: a quiet pulse, and its refusal
@@ -20,153 +22,26 @@
     </div>
 
     <div v-if="messages.length || isStreaming" class="wv-thread-list">
-      <template v-for="(msg, idx) in messages" :key="msg.id ?? idx">
-        <!-- A model that could not take this conversation's images: the notice
-             names the model and the way out is the model chip. -->
-        <div
-          v-if="msg.role === 'notice' && msg.imageRefusal"
-          class="forebrain-err-block"
-          role="alert"
-          data-testid="image-refused-notice"
-        >
-          <ImageOff class="size-3.5" aria-hidden="true" />
-          <div>
-            <b>{{ msg.imageRefusal.modelName || msg.imageRefusal.model || '' }}</b>
-            {{ t(imageRefusalSentence(msg)) }}
-          </div>
-        </div>
-        <!-- A slash command's reply, or any other UI-only line: a notice card,
-             never part of the transcript. A picker card offers its choices. -->
-        <div v-else-if="msg.role === 'notice'" class="wv-notice" data-testid="thread-notice">
-          <template v-if="msg.content">{{ msg.content }}</template>
-          <SlashPickerCard
-            v-if="msg.picker"
-            :class="msg.content ? 'mt-3' : ''"
-            :picker="msg.picker"
-            :picked="msg.picked"
-            @choose="(value: string) => emit('choose', msg, value)"
-          />
-        </div>
-        <!-- A letter from another agent, or the note about what became of the
-             messages this conversation sent: peer rows come before everything
-             else, so they never fall into a bubble that is not theirs. -->
-        <PeerMessageCard
-          v-else-if="msg.role === 'user' && msg.origin === 'peer'"
-          :from-name="msg.peerFromName"
-          :mark="msg.peerMark"
-          :tone="msg.peerTone"
-          :body="msg.peerBody"
-          :content="msg.content"
-          :kind="peerKindOf(peerDirectory, msg.peerFromName)"
-          :same-tree="peerSameTreeOf(peerDirectory, msg.peerFromName)"
-          :created-at="msg.createdAt"
-        />
-        <PeerDeliveryCard v-else-if="msg.role === 'user' && msg.origin === 'peer_status'" :receipts="msg.peerReceipts ?? []" />
-        <!-- A background process's exit note (plans 518/519): the same card
-             the web thread draws, never the reader's bubble and never the
-             model-facing reminder. -->
-        <ProcessExitCard
-          v-else-if="msg.role === 'user' && msg.origin === 'process'"
-          :body="msg.processExitBody ?? ''"
-          :failed="msg.processExitFailed === true"
-          :exit-code="msg.processExitCode"
-          :exit-signal="msg.processExitSignal"
-        />
+      <template v-for="entry in entries" :key="entry.key">
+        <!-- What the reader sent reads exactly as they wrote it, never as
+             Markdown. A message the runtime sent on their behalf says who. -->
         <Message
-          v-else-if="messageHasBubble(msg)"
-          :from="messageBubbleRole(msg.role)"
+          v-if="entry.kind === 'prompt'"
+          :from="'user'"
           class="max-w-full overflow-visible"
         >
-          <MessageContent :class="messageContentClass(msg.role)">
-            <div v-if="hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length" class="msg-blocks">
-              <template v-for="(seg, segIdx) in turnSegmentsOf(msg)" :key="`${msg.id ?? idx}-seg-${segIdx}`">
-                <ActivityFold
-                  v-if="seg.kind === 'fold'"
-                  :line="workedLineOf(msg, t)"
-                  :state="foldStateOf(msg)"
-                >
-                  <template v-for="(run, runIdx) in seg.runs" :key="`${msg.id ?? idx}-seg-${segIdx}-run-${runIdx}`">
-                    <ActivityLine v-if="run.line">
-                      <template v-for="(block, blockIdx) in run.items" :key="timelineBlockKey(block, blockIdx)">
-                        <template v-if="block !== seg.answer">
-                    <ActivityStep v-if="block.kind === 'thinking'" node="think">
-                      <ThinkingCard :block="block" />
-                    </ActivityStep>
-                    <ActivityStep v-else-if="block.kind === 'assistant'" node="say" class="al-say">
-                      <MessageResponse :content="block.text" />
-                    </ActivityStep>
-                    <ActivityStep
-                      v-else-if="block.kind === 'tool' && !block.step.subagentCall"
-                      :node="{ status: statusOf(block.step) }"
-                    >
-                      <ToolCallCard
-                        :step="block.step"
-                        :scope="scope"
-                        :default-open="false"
-                        :pending-action="gatePendingOf(msg, block.step.stepId)"
-                        @open-doc="(tab: DocTab) => emit('open-doc', tab)"
-                        @open-agent="(agentId: string) => emit('open-agent', agentId)"
-                      />
-                    </ActivityStep>
-                    <ActivityStep v-else-if="block.kind === 'tool'" node="subagent">
-                      <SubagentCallCard
-                        :step="block.step"
-                        :live="subagentCallTasks.get(block.step.stepId)"
-                        :now="now"
-                        :active-agent-id="activeAgentId"
-                        @open="(agentId: string) => emit('open-agent', agentId)"
-                      />
-                    </ActivityStep>
-                    <ActivityStep v-else-if="block.kind === 'subagent'" node="subagent">
-                      <SubagentCallCard
-                        :step="block.step"
-                        :live="subagentCallTasks.get(block.stepId)"
-                        :now="now"
-                        :active-agent-id="activeAgentId"
-                        @open="(agentId: string) => emit('open-agent', agentId)"
-                      />
-                    </ActivityStep>
-                    <ActivityStep v-else-if="block.kind === 'approval'" :node="null">
-                      <ApprovalCard :block="block" @open-agent="(agentId: string) => emit('open-agent', agentId)" />
-                    </ActivityStep>
-                        </template>
-                      </template>
-                    </ActivityLine>
-                  </template>
-                </ActivityFold>
-                <!-- The turn's last words, in the reader's own column. -->
-                <MessageResponse
-                  v-else-if="seg.kind === 'answer' && seg.block.kind === 'assistant'"
-                  class="turn-answer"
-                  :content="seg.block.text"
-                />
-                <template v-else-if="seg.kind === 'card'">
-                  <CompactionCard v-if="seg.run.item.kind === 'compaction'" :data="seg.run.item.compaction" />
-                  <GoalLine v-else-if="seg.run.item.kind === 'goal'" :goal="seg.run.item.goal" @open-check="(agentId: string) => emit('open-agent', agentId)" />
-                  <RunErrorBlock
-                    v-else-if="seg.run.item.kind === 'error'"
-                    :text="seg.run.item.text"
-                    :detail="seg.run.item.detail"
-                    :session="sessionId ?? ''"
-                    :started-at="msg.runStartedAt"
-                    :at="failedAtOf(msg)"
-                  />
-                </template>
-              </template>
-            </div>
-            <!-- What the user sent reads exactly as they wrote it, never as
-                 Markdown. A message the runtime sent on their behalf says who. -->
-            <div v-else-if="msg.role === 'user'" class="wv-user" :data-session-anchor="isAnchorMessage(msg) ? '' : undefined">
-              <p v-if="originLabel(msg.origin)" data-testid="message-origin" class="wv-user-origin">
-                {{ originLabel(msg.origin) }}
+          <MessageContent :class="messageContentClass('user')">
+            <div v-if="String(entry.message.content ?? '').trim() || entry.message.attachments?.length" class="wv-user" :data-session-anchor="isAnchorMessage(entry.message) ? '' : undefined">
+              <p v-if="originLabel(entry.message.origin)" data-testid="message-origin" class="wv-user-origin">
+                {{ originLabel(entry.message.origin) }}
               </p>
               <div class="wv-user-bubble">
-                <div v-if="String(msg.content ?? '').trim()" class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
+                <div v-if="String(entry.message.content ?? '').trim()" class="whitespace-pre-wrap break-words">{{ entry.message.content }}</div>
                 <UserAttachments
-                  v-if="msg.attachments?.length"
-                  :attachments="msg.attachments"
+                  v-if="entry.message.attachments?.length"
+                  :attachments="entry.message.attachments"
                   :session-id="sessionId"
-                  :row-id="msg.rowId"
+                  :row-id="entry.message.rowId"
                 />
               </div>
               <div class="wv-user-acts">
@@ -177,7 +52,7 @@
                   :aria-label="t('chat.rewindAria')"
                   :disabled="isStreaming"
                   data-testid="message-rewind"
-                  @click="emit('rewind', msg)"
+                  @click="emit('rewind', entry.message)"
                 >
                   <History class="size-3.5" aria-hidden="true" />
                 </button>
@@ -186,41 +61,35 @@
                   class="wv-icon-btn"
                   :aria-label="t('chat.copyMessage')"
                   data-testid="message-copy"
-                  @click="emit('copy-message', msg)"
+                  @click="emit('copy-message', entry.message)"
                 >
                   <Copy class="size-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>
-            <MessageResponse
-              v-else-if="String(msg.content ?? '').trim()"
-              :key="`msg-content-${msg.id ?? idx}`"
-              :content="msg.content"
+          </MessageContent>
+        </Message>
+        <!-- One prompt's turn: one fold of its work, its settled answer and
+             the files it handed back. -->
+        <Message v-else :from="'assistant'" class="max-w-full overflow-visible">
+          <MessageContent :class="messageContentClass('assistant')">
+            <ConversationTurn
+              :turn="entry.turn"
+              :live="entry.turn.live"
+              :session-id="sessionId"
+              :scope="scope"
+              :project-root="projectRoot"
+              :project-type="projectType"
+              :deliverables="deliverablesOf(entry.turn)"
+              :subagent-call-tasks="subagentCallTasks"
+              :now="now"
+              :active-agent-id="activeAgentId ?? ''"
+              :can-switch-model="false"
+              @choose="(message: ChatMessage, value: string) => emit('choose', message, value)"
+              @open-doc="(tab: DocTab) => emit('open-doc', tab)"
+              @open-agent="(agentId: string) => emit('open-agent', agentId)"
+              @open-deliverable="(artifact: ArtifactView) => emit('open-deliverable', artifact)"
             />
-            <!-- The turn's own diff, when it made one. -->
-            <div
-              v-if="msg.role === 'assistant' && msg.turnDiffs?.length"
-              class="wv-turn-diff"
-            >
-              <DiffView
-                :files="msg.turnDiffs"
-                :summary="msg.turnDiffs[0]?.summary"
-                :total-lines="msg.turnDiffs.reduce((s, d) => s + (d.added ?? 0) + (d.deleted ?? 0), 0)"
-              />
-            </div>
-            <!-- 本轮交付物: every file the turn handed back, in one group after
-                 the turn's last words. The eye opens it in the editor/OS by
-                 its kind — the host decides the route. -->
-            <ArtifactList
-              v-if="deliverablesOf(msg).length"
-              :artifacts="deliverablesOf(msg)"
-              :label="deliverableLabelOf(msg)"
-              @preview="(artifact: ArtifactView) => emit('open-deliverable', artifact)"
-            />
-            <!-- The run's closing line is the fold's handle now (owner
-                 2026-11-28): it opens the turn instead of closing it. A turn
-                 with nothing to fold still closes with it. -->
-            <RunWorkedLine v-if="!hasFoldOf(msg)" class="ml-8" :line="workedLineOf(msg, t)" />
           </MessageContent>
         </Message>
       </template>
@@ -261,63 +130,30 @@
 </template>
 
 <script setup lang="ts">
-// The conversation thread, assembled from the same pieces the web's chat
-// view assembles — the timeline useChatStream projects, the activity-line
-// grouping both surfaces share, and the same cards. What the panel does not
-// draw here is what its steps own: the todo card, the deliverable group and
-// the rewind affordances arrive with their steps.
+// The conversation thread: the shared conversation turn projection and the one
+// ConversationTurn renderer the web page also draws (plan 563). The parent
+// draws the reader's own prompts with its bubble, attachments, copy and
+// rewind; everything else about a turn is the component's.
 import { computed } from 'vue'
-import { CircleAlert, Copy, History, ImageOff } from 'lucide-vue-next'
+import { CircleAlert, Copy, History } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
-import { Message, MessageContent, MessageResponse } from '@repo/elements/message'
+import { Message, MessageContent } from '@repo/elements/message'
 import { Conversation, ConversationContent, ConversationScrollButton } from '@repo/elements/conversation'
 import SessionAnchors from '@/components/chat/SessionAnchors.vue'
 import { isAnchorMessage } from '@/components/chat/sessionAnchors'
-import ActivityLine from '@/components/chat/ActivityLine.vue'
-import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue'
-import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
-import ActivityStep from '@/components/chat/ActivityStep.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
-import CompactionCard from '@/components/chat/CompactionCard.vue'
-import DiffView from '@/components/DiffView.vue'
-import GoalLine from '@/components/chat/GoalLine.vue'
-import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
-import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
-import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
-import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
-import ArtifactList from '@/components/chat/ArtifactList.vue'
+import ConversationTurn from '@/components/chat/ConversationTurn.vue'
 import type { ArtifactView } from '@/lib/artifacts'
-import {
-  artifactsOfPresentFiles,
-  displayPathOf,
-  planArtifactOf,
-  turnDeliverables,
-  turnDiffTotals,
-} from '@/lib/artifacts'
-import SlashPickerCard from '@/components/chat/SlashPickerCard.vue'
-import SubagentCallCard from '@/components/chat/SubagentCallCard.vue'
-import ThinkingCard from '@/components/chat/ThinkingCard.vue'
-import ToolCallCard, { statusOf } from '@/components/chat/ToolCallCard.vue'
 import UserAttachments from '@/components/chat/UserAttachments.vue'
-import {
-  hasVisibleBlocks,
-  stepHoldsNoCard,
-  stoppedCardSaysNothing,
-  timelineBlockKey,
-  workedLineOf,
-  type ChatMessage,
-  type SubagentCallTaskLive,
-  type TimelineBlock,
-} from '@/composables/useChatStream'
+import type { ChatMessage, SubagentCallTaskLive, TimelineBlock } from '@/composables/useChatStream'
 import type { DocTab } from '@/composables/useDocTabs'
-import { injectPeerDirectory, peerKindOf, peerSameTreeOf } from '@/composables/providePeerDirectory'
-import { blockOnActivityLine, foldTurnSegments, groupActivityRuns } from '@/lib/activityRuns'
+import { createConversationTurnProjector, deliverablesForConversationTurn, type ConversationTurn as ConversationTurnModel } from '@/lib/conversationTurns'
 import { formatProviderError } from '@/lib/providerError'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import type { WorkspaceScope } from '@/lib/api'
 import { currentLocale, t } from '@/locales'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   messages: ChatMessage[]
   sessionId: string | null
   isStreaming: boolean
@@ -341,7 +177,24 @@ const props = defineProps<{
   canLoadOlder?: boolean
   /** Whether that earlier page is in flight. */
   loadingOlder?: boolean
-}>()
+  /** The run the conversation is observing now, when any (plan 563). */
+  activeRunId?: string
+  /** The conversation's exit-plan approval is waiting on the reader. */
+  planPending?: boolean
+  /** The session project's root and type: in-project paths read relative. */
+  projectRoot?: string
+  projectType?: string
+}>(), {
+  busyNotice: '',
+  activeAgentId: '',
+  listOpen: false,
+  canLoadOlder: false,
+  loadingOlder: false,
+  activeRunId: '',
+  planPending: false,
+  projectRoot: '',
+  projectType: '',
+})
 
 const emit = defineEmits<{
   (e: 'choose', message: ChatMessage, value: string): void
@@ -356,32 +209,36 @@ const emit = defineEmits<{
   (e: 'load-older'): void
 }>()
 
-// The sender labels a letter carries come from the conversation's directory.
-const peerDirectory = injectPeerDirectory()
+/** One projector per thread: unchanged turns keep their turn object (and so
+ *  their fold and list state) as deltas stream in. */
+const projector = createConversationTurnProjector()
 
-const drawnBlocks = (blocks?: ChatMessage['blocks']): NonNullable<ChatMessage['blocks']> => {
-  return (blocks ?? []).filter((block) =>
-    !(block.kind === 'tool' && (stepHoldsNoCard(block.step) || stoppedCardSaysNothing(block.step))))
-}
+const entries = computed(() => projector.project(props.messages, {
+  isStreaming: props.isStreaming,
+  activeRunId: props.activeRunId,
+  planPending: props.planPending,
+}))
 
-const activityRunsOf = (msg: ChatMessage) => groupActivityRuns(drawnBlocks(msg.blocks), blockOnActivityLine)
-
-/** The turn as the reader meets it (owner 2026-11-28): work behind one fold,
- *  the answer it ends on, the lifecycle's cards in their own places. */
-const turnSegmentsOf = (msg: ChatMessage) => foldTurnSegments(activityRunsOf(msg))
-
-/** Whether the turn has work to fold; a turn without it keeps its closing line. */
-const hasFoldOf = (msg: ChatMessage) => turnSegmentsOf(msg).some((seg) => seg.kind === 'fold')
-
-/** What the turn is doing now, in the words the call cards already use. */
-const foldStateOf = (msg: ChatMessage): FoldState => {
-  if (msg.role !== 'assistant') return 'done'
-  for (const block of msg.blocks ?? []) {
-    if (block.kind === 'tool' && gatePendingOf(msg, block.step.stepId)) return 'awaiting'
+/** The conversation's delivered files grouped by the run that delivered them. */
+const artifactsByRun = computed(() => {
+  const byRun = new Map<string, ArtifactView[]>()
+  for (const artifact of props.sessionArtifacts) {
+    const runId = String(artifact.runId ?? '').trim()
+    if (!runId) continue
+    const rows = byRun.get(runId) ?? []
+    rows.push(artifact)
+    byRun.set(runId, rows)
   }
-  const last = props.messages[props.messages.length - 1]
-  if (props.isStreaming && last === msg) return 'running'
-  return 'done'
+  return byRun
+})
+
+function deliverablesOf(turn: ConversationTurnModel): ArtifactView[] {
+  return deliverablesForConversationTurn(turn.messages, {
+    sessionId: props.sessionId,
+    projectRoot: props.projectRoot,
+    projectType: props.projectType,
+    artifactsByRun: artifactsByRun.value,
+  })
 }
 
 // The conversation's one pending-actions store: gates decide through the same
@@ -413,81 +270,6 @@ const anchoredActionIds = computed(() => {
   return ids
 })
 
-// ---- 本轮交付物 (plan 153 A7): the files the turn handed back ----
-const artifactsByRun = computed(() => {
-  const byRun = new Map<string, ArtifactView[]>()
-  for (const artifact of props.sessionArtifacts) {
-    const runId = String(artifact.runId ?? '').trim()
-    if (!runId) continue
-    const rows = byRun.get(runId) ?? []
-    rows.push(artifact)
-    byRun.set(runId, rows)
-  }
-  return byRun
-})
-
-function deliverablesOf(msg: ChatMessage): ArtifactView[] {
-  if (msg.role !== 'assistant') return []
-  if (msg.completedNormally === false) return []
-  const sid = String(props.sessionId ?? '').trim()
-  const presented: ArtifactView[] = []
-  const plan: ArtifactView[] = []
-  for (const block of msg.blocks ?? []) {
-    if (block.kind !== 'tool') continue
-    const name = String(block.step.toolName ?? '').trim()
-    if (name === 'present_files') {
-      presented.push(...artifactsOfPresentFiles(block.step.result, sid))
-      continue
-    }
-    if (name === 'exit_plan_mode') {
-      const kept = planArtifactOf(block.step.result, sid)
-      if (kept) plan.push(kept)
-    }
-  }
-  const runId = String(msg.runId ?? '').trim()
-  const fallback = runId ? artifactsByRun.value.get(runId) ?? [] : []
-  const totals = turnDiffTotals(msg.turnDiffs, undefined)
-  return turnDeliverables({
-    presented,
-    plan,
-    frame: msg.artifacts ?? [],
-    fallback,
-  }, undefined).map((row) => {
-    const displayPath = displayPathOf(row, undefined)
-    const counts = totals.get(displayPath)
-    return {
-      ...row,
-      displayPath,
-      ...(counts ? { added: counts.added, deleted: counts.deleted } : {}),
-    }
-  })
-}
-
-function deliverableLabelOf(msg: ChatMessage): string {
-  const rows = deliverablesOf(msg)
-  const onlyPlan = rows.length > 0 && rows.every((row) => row.origin === 'plan')
-  return onlyPlan ? t('chat.artifactPlanGroup') : t('chat.artifactGroup')
-}
-
-function failedAtOf(msg: ChatMessage): number {
-  const finished = msg.runFinishedAt ? Date.parse(msg.runFinishedAt) : Number.NaN
-  if (!Number.isNaN(finished)) return finished
-  return msg.createdAt ?? Date.now()
-}
-
-function messageBubbleRole(role: string): 'user' | 'assistant' {
-  return role === 'user' ? 'user' : 'assistant'
-}
-
-/** A row with only a tool call carries no text: its card is what it means. */
-function messageHasBubble(msg: ChatMessage): boolean {
-  if (String(msg.content ?? '').trim()) return true
-  if (msg.attachments?.length) return true
-  if (msg.role !== 'assistant') return false
-  if (hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length) return true
-  return Boolean(msg.turnDiffs?.length)
-}
-
 function messageContentClass(role: string): string | undefined {
   if (role === 'user') {
     return 'gap-0 group-[.is-user]:rounded-none group-[.is-user]:bg-transparent group-[.is-user]:px-0 group-[.is-user]:py-0'
@@ -501,45 +283,11 @@ function originLabel(origin?: string): string {
   return ''
 }
 
-function imageRefusalSentence(msg: { imageRefusal?: { kind?: 'unsupported' | 'rejected' | 'remembered' } }): 'chat.imageRefusedLine' | 'chat.imageRejectedNow' | 'chat.imageRejectedRemembered' {
-  switch (msg.imageRefusal?.kind ?? 'unsupported') {
-    case 'rejected':
-      return 'chat.imageRejectedNow'
-    case 'remembered':
-      return 'chat.imageRejectedRemembered'
-    default:
-      return 'chat.imageRefusedLine'
-  }
-}
-
 const busyNoticeText = computed(() =>
   props.busyNotice ? (formatProviderError({ code: props.busyNotice }, currentLocale.value) ?? '') : '')
 </script>
 
 <style scoped>
-/* The turn's pieces (owner 2026-11-28): the fold's block, then the answer,
-   then the lifecycle's cards, on the web's own rhythm — 12px apart since the
-   compact block (owner 2026-12-22). */
-.msg-blocks {
-  display: grid;
-  gap: 12px;
-}
-
-/* Inside the fold the agent's words are the turn's narration, a notch quieter
-   than the answer it ends on. */
-.msg-blocks :deep(.activity-fold .al-say) {
-  font-size: 12.5px;
-  line-height: 1.62;
-  color: var(--forebrain-text-2);
-}
-
-/* The answer: the turn's last words at the left margin and the full measure. */
-.msg-blocks .turn-answer {
-  font-size: 13.5px;
-  line-height: 1.75;
-  color: var(--forebrain-text);
-}
-
 .wv-thread {
   min-height: 0;
 }
@@ -578,18 +326,6 @@ const busyNoticeText = computed(() =>
 }
 @media (prefers-reduced-motion: reduce) {
   .wv-thread-pulse { animation: none; }
-}
-.wv-notice {
-  margin: 0 auto;
-  max-width: 46rem;
-  border: 1px solid var(--forebrain-divider);
-  border-radius: 0.5rem;
-  background: var(--forebrain-surface);
-  padding: 10px 14px;
-  font-size: 13px;
-  color: var(--forebrain-text);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 .wv-user {
   position: relative;
@@ -640,12 +376,5 @@ const busyNoticeText = computed(() =>
   font: inherit;
   padding: 0;
   text-decoration: underline;
-}
-.wv-turn-diff {
-  margin-top: 10px;
-  border: 1px solid var(--forebrain-divider);
-  border-radius: 0.5rem;
-  background: var(--forebrain-surface);
-  padding: 10px;
 }
 </style>

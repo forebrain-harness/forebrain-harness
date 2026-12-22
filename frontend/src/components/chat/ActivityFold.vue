@@ -1,10 +1,11 @@
 <template>
   <!-- The turn's process behind one handle (owner 2026-11-28, design sheet
-       plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html).
-       The handle is the run's own worked line, moved from the tail of the turn
-       to its head: the seal where the closing rule used to be, the same
-       segments, then the tally and the disclosure mark. Opening it lets the
-       activity line down — the cards inside are the ones the turn always drew. -->
+       plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html;
+       plan 563 quieted the closed row). The handle is the run's own worked
+       line, moved from the tail of the turn to its head: the seal where the
+       closing rule used to be, the same segments, then the disclosure mark.
+       Closed it is one transparent row on the page; open it lets the activity
+       line down on its own quiet surface. -->
   <Collapsible
     class="activity-fold"
     :class="[`activity-fold--${state}`, { 'is-open': open }]"
@@ -33,8 +34,9 @@
     </CollapsibleTrigger>
     <!-- The cards stay mounted while the fold is closed, as the design sheet
          draws it: closing retracts the line, it does not throw the turn's work
-         away. Find-in-page and a reload see the same transcript either way. -->
-    <CollapsibleContent class="fold-b" force-mount>
+         away. Find-in-page and a reload see the same transcript either way; the
+         closed content is inert so no control inside it takes focus. -->
+    <CollapsibleContent class="fold-b" force-mount :inert="!open ? '' : undefined" :aria-hidden="!open ? 'true' : undefined">
       <div class="fold-clip"><slot /></div>
     </CollapsibleContent>
   </Collapsible>
@@ -46,10 +48,11 @@
  * state: the line inside is the surface's own ActivityLine, unchanged, so a
  * card reads the same wherever it is drawn.
  *
- * Open while the turn runs or waits on the reader, closed once it settles —
- * unless the reader opened it by hand, in which case settling leaves it alone.
- * Nothing a reader chose to look at is taken away by a state change, and a gate
- * asking for a decision is never behind a closed fold.
+ * Open while the turn runs, waits on the reader, or ended in failure, closed
+ * once it settles — unless the reader opened it by hand, in which case
+ * settling leaves it alone. Nothing a reader chose to look at is taken away by
+ * a state change, and a gate asking for a decision is never behind a closed
+ * fold.
  */
 import { computed, ref, watch } from 'vue'
 import { ChevronRight } from 'lucide-vue-next'
@@ -60,7 +63,7 @@ import { workedLineText, type WorkedLine } from '@/composables/useChatStream'
 import { useI18n } from '@/locales'
 
 /** What the turn is doing, in the words the call cards already use. */
-export type FoldState = 'done' | 'running' | 'awaiting' | 'canceled'
+export type FoldState = 'done' | 'running' | 'awaiting' | 'error' | 'canceled'
 
 const props = withDefaults(defineProps<{
   /** The run's own worked line: duration, checklist, finish time. */
@@ -70,27 +73,28 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n()
 
-/** The states a turn is still working in: it runs, or it waits on the reader. */
-const isLive = (state: FoldState) => state === 'running' || state === 'awaiting'
+/** The states a turn opens on by itself: it runs, waits on the reader, or
+ *  shows the failure that ended it. A settled turn folds away. */
+const opensByState = (state: FoldState) => state === 'running' || state === 'awaiting' || state === 'error'
 
-const open = ref(isLive(props.state))
+const open = ref(opensByState(props.state))
 /** The reader opened it during this run: the finish must not close it again. */
 const readerOpened = ref(false)
 
 function onUpdate(next: boolean) {
   open.value = next
-  if (next && isLive(props.state)) readerOpened.value = true
+  if (next && opensByState(props.state)) readerOpened.value = true
 }
 
 watch(() => props.state, (next, prev) => {
-  if (isLive(next)) {
-    // A gate the reader must answer opens the turn: the decision is never
-    // behind a closed fold.
+  if (opensByState(next)) {
+    // A gate the reader must answer, or a failure, opens the turn: the
+    // decision and the error are never behind a closed fold.
     open.value = true
-    if (!isLive(prev)) readerOpened.value = false
+    if (!opensByState(prev)) readerOpened.value = false
     return
   }
-  if (isLive(prev) && !readerOpened.value) open.value = false
+  if (opensByState(prev) && !readerOpened.value) open.value = false
 })
 
 /**
@@ -104,6 +108,7 @@ const headerLine = computed<WorkedLine>(() => {
     done: t('chat.toolStatusDone'),
     running: t('chat.toolStatusRunning'),
     awaiting: t('chat.toolStatusAwaiting'),
+    error: t('chat.toolStatusError'),
     canceled: t('chat.toolStatusCanceled'),
   }
   return { label: words[props.state] }
@@ -113,18 +118,22 @@ const ariaName = computed(() => workedLineText(headerLine.value))
 </script>
 
 <style scoped>
-/* The confirmed compact block (owner 2026-12-22): the turn's work — handle and
-   activity line together — sits on one quiet surface that bleeds 12px past the
-   column on both sides, and the answer returns to the page surface below it.
-   --activity-surface is what the line's nodes paint with to hide the rail
-   behind them; the fold's enclosed panels (tool results, reasoning) reverse
-   back to the page surface so they read as panels on the block, not on the
-   page. */
+/* Closed (plan 563): one transparent row on the page — no surface, no bleed,
+   no padding. Open: the restrained alt surface with the 12px bleed the compact
+   block gave it (owner 2026-12-22). --activity-surface is what the line's
+   nodes paint with to hide the rail behind them. */
 .activity-fold {
-  --activity-surface: var(--forebrain-bg-alt);
+  --activity-surface: transparent;
   min-width: 0;
-  background: var(--forebrain-bg-alt);
+  background: transparent;
   border-radius: 10px;
+  margin: 0;
+  padding: 0;
+}
+
+.activity-fold.is-open {
+  --activity-surface: var(--forebrain-bg-alt);
+  background: var(--forebrain-bg-alt);
   margin: 0 -12px;
   padding: 2px 12px 6px;
 }
@@ -142,14 +151,30 @@ const ariaName = computed(() => workedLineText(headerLine.value))
   transition: background 0.15s ease;
 }
 
-/* On the block, pointing at the handle inverts to the page surface. */
 .fold-h:hover {
+  background: var(--forebrain-bg-alt);
+}
+
+/* On the block, pointing at the handle inverts to the page surface. */
+.activity-fold.is-open .fold-h:hover {
   background: var(--forebrain-bg);
 }
 
 .fold-h:focus-visible {
   outline: 2px solid var(--forebrain-focus-border);
   outline-offset: -2px;
+}
+
+/* The handle reads as one quiet status line: UI type, not monospace, and no
+   trailing rule stretching to the chevron. */
+.fold-h :deep(.worked-rule) {
+  display: none;
+}
+
+.fold-h :deep(.worked-label),
+.fold-h :deep(.worked-time),
+.fold-h :deep(.font-mono) {
+  font-family: var(--forebrain-ui-font);
 }
 
 /* The label is the one segment the reader reads first; the rest stay quiet. */
@@ -163,6 +188,10 @@ const ariaName = computed(() => workedLineText(headerLine.value))
 
 .activity-fold--awaiting .fold-h :deep(.worked-label) {
   color: var(--forebrain-warning);
+}
+
+.activity-fold--error .fold-h :deep(.worked-label) {
+  color: var(--forebrain-danger);
 }
 
 .fold-seal {
@@ -197,6 +226,7 @@ const ariaName = computed(() => workedLineText(headerLine.value))
   width: 14px;
   height: 14px;
   flex: none;
+  margin-left: auto;
   transition: transform 0.18s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 

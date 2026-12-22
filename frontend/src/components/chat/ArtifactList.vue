@@ -67,11 +67,11 @@ const hidden = computed(() => props.artifacts.length - shown.value.length)
   display: grid;
 }
 
-/* The delivery group closes the turn but keeps the body's left edge: the
-   activity line's own 32px indent, and a hairline the body does not have. */
+/* The delivery group closes the turn on the answer's own left edge (plan 563)
+   with a hairline the body does not have. */
 .artifacts--grouped {
-  margin: 20px 0 0 32px;
-  padding-top: 13px;
+  margin: 14px 0 0;
+  padding-top: 10px;
   border-top: 1px solid var(--forebrain-divider);
 }
 

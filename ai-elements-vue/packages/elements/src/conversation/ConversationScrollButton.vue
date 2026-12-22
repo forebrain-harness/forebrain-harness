@@ -34,7 +34,7 @@ function handleClick() {
     <Button
       v-if="showScrollButton"
       :class="cn(
-        'conversation-scroll-button absolute bottom-3 left-1/2 -ml-[15px] size-[30px] rounded-full border-[var(--forebrain-divider)] bg-[var(--forebrain-page-bg)] text-[var(--forebrain-text-2)] shadow-[var(--forebrain-shadow-pop)] hover:text-[var(--forebrain-brand-1)] hover:bg-[var(--forebrain-page-bg)] dark:bg-background dark:hover:bg-muted',
+        'conversation-scroll-button absolute bottom-3 left-1/2 -ml-[15px] size-[30px] rounded-full border-[var(--forebrain-divider)] bg-[var(--forebrain-page-bg)] text-[var(--forebrain-text-2)] shadow-[var(--forebrain-shadow-pop)] hover:text-[var(--forebrain-brand-1)] hover:bg-[var(--forebrain-page-bg)]',
         props.class,
       )"
       :aria-label="props.label"

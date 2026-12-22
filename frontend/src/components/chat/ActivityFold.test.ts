@@ -98,6 +98,29 @@ describe('ActivityFold', () => {
     wrapper.unmount()
   })
 
+  it('keeps the closed content inert and hidden from assistive navigation, and lifts both while open', async () => {
+    setLocale('en')
+    const wrapper = fold()
+    expect(wrapper.get('.fold-b').attributes('inert')).toBeDefined()
+    expect(wrapper.get('.fold-b').attributes('aria-hidden')).toBe('true')
+    await wrapper.get(handle).trigger('click')
+    expect(wrapper.get('.fold-b').attributes('inert')).toBeUndefined()
+    expect(wrapper.get('.fold-b').attributes('aria-hidden')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('opens on a failed turn as an error state, and folds away once it settles', async () => {
+    setLocale('en')
+    const wrapper = fold({ state: 'done', line: { label: '' } })
+    expect(wrapper.get(root).classes()).not.toContain('is-open')
+    await wrapper.setProps({ state: 'error' })
+    expect(wrapper.get(root).classes()).toContain('is-open')
+    expect(wrapper.get(handle).text()).toContain('Failed')
+    await wrapper.setProps({ state: 'done' })
+    expect(wrapper.get(root).classes()).not.toContain('is-open')
+    wrapper.unmount()
+  })
+
   it('opens again when a new run starts on the same turn', async () => {
     setLocale('en')
     const wrapper = fold({ state: 'done' })

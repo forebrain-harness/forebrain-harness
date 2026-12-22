@@ -119,264 +119,38 @@
             <McpNotice :failures="mcpFailures" />
             <template v-if="messages.length || isStreaming">
               <div class="space-y-4">
-                <template v-for="(msg, idx) in messages" :key="msg.id ?? idx">
-                  <!-- A message the session model could not take: it stays in
-                       the thread and only the request was withheld, so the
-                       notice under it names the model and offers the model
-                       picker as the way out. -->
-                  <div
-                    v-if="msg.role === 'notice' && msg.imageRefusal"
-                    class="forebrain-err-block"
-                    role="alert"
-                    data-testid="image-refused-notice"
-                    :data-image-refusal-kind="imageRefusalKind(msg)"
+                <template v-for="entry in entries" :key="entry.key">
+                  <!-- What the user sent reads exactly as they wrote it, the way
+                       the terminal shows it: never reinterpreted as Markdown.
+                       A message the runtime sent on their behalf says who
+                       sent it, above the words. -->
+                  <Message
+                    v-if="entry.kind === 'prompt'"
+                    :from="'user'"
+                    class="max-w-full overflow-visible"
                   >
-                    <ImageOff class="size-3.5" aria-hidden="true" />
-                    <div>
-                      <b>{{ msg.imageRefusal.modelName || msg.imageRefusal.model || sessionModelData?.model || '' }}</b> {{ t(imageRefusalSentence(msg)) }}
-                      <span class="forebrain-err-s">
-                        {{ t('chat.imageRefusedRecover') }}
-                        <button type="button" class="rewind-undo" data-testid="image-refused-switch" @click="modelChipRef?.openMenu()">{{ t('chat.imageRefusedSwitch') }}</button>
-                      </span>
-                    </div>
-                  </div>
-                  <!-- A slash command's reply: UI output only, never part of the
-                       transcript, so it is a notice card, not a message. -->
-                  <div
-                    v-else-if="msg.role === 'notice'"
-                    class="mx-auto max-w-3xl rounded-lg border border-border bg-card px-4 py-3 text-sm text-card-foreground whitespace-pre-wrap break-words"
-                  ><template v-if="msg.content">{{ msg.content }}</template><SlashPickerCard
-                      v-if="msg.picker"
-                      :class="msg.content ? 'mt-3 whitespace-normal' : 'whitespace-normal'"
-                      :picker="msg.picker"
-                      :picked="msg.picked"
-                      @choose="(value) => pickFromNotice(msg, value)"
-                    /></div>
-                  <!-- v-if outside the loop: the role does not change per plan
-                       block, and Vue gives v-if priority over v-for on the
-                       same element, which reads as if it did. -->
-                  <template v-if="msg.role === 'assistant'">
-                  <template v-for="(block, planIdx) in getPlanBlocks(msg)" :key="planIdx">
-                    <div class="space-y-2" :data-plan-block="`${msg.id ?? idx}-${planIdx}`">
-                      <div class="flex items-center gap-2 text-sm font-medium text-[var(--forebrain-text)]">
-                        <CheckCircle class="size-4 text-[var(--forebrain-brand-1)]" />
-                        {{ t('chat.progress') }}
-                      </div>
-                      <div class="text-sm text-muted-foreground mb-2">{{ t('chat.taskPlan') }}</div>
-                      <Plan :default-open="true">
-                        <PlanHeader>
-                          <div>
-                            <PlanTitle>{{ t('chat.executionPlan') }}</PlanTitle>
-                            <p class="text-sm text-muted-foreground mt-1">{{ block.plan.question }}</p>
-                          </div>
-                          <PlanTrigger />
-                        </PlanHeader>
-                        <PlanContent>
-                          <div class="space-y-2">
-                            <Task v-for="s in block.plan.steps" :key="s.stepId" :default-open="s.stepId === '1'">
-                              <TaskTrigger :title="`${s.stepId}. ${s.description}`" />
-                              <TaskContent>
-                                <template v-if="Array.isArray(s.parameters?.query) && s.parameters.query.length">
-                                  <TaskItem v-for="(q, qi) in s.parameters.query" :key="`qp-${qi}`"
-                                    :class="qi < s.parameters.query.length - 1 ? 'line-through text-muted-foreground' : undefined">
-                                    {{ q }}
-                                  </TaskItem>
-                                </template>
-                                <TaskItem v-else>{{ s.description }}</TaskItem>
-                                <TaskItem v-if="(s.estimatedTime ?? 0) > 0">{{ t('chat.estimate') }}: {{ s.estimatedTime }}s</TaskItem>
-                              </TaskContent>
-                            </Task>
-                          </div>
-                        </PlanContent>
-                      </Plan>
-                    </div>
-                  </template>
-                  </template>
-                  <Message v-if="msg.role !== 'notice' && messageHasBubble(msg)" :from="messageBubbleRole(msg.role)" class="max-w-full overflow-visible">
-                      <MessageContent :class="messageContentClass(msg.role)">
-                      <!-- A letter from another agent (plan 200 §3): left-aligned
-                           and unframed, never a bubble of the reader's own. A
-                           delivery note is the same row with the opposite
-                           meaning — what became of the messages this
-                           conversation sent. Both are the first links of the
-                           chain below, so a peer row never falls through to the
-                           reader's bubble or the prose fallback. -->
-                      <PeerMessageCard
-                        v-if="msg.role === 'user' && msg.origin === 'peer'"
-                        :data-peer-landing="String(msg.id ?? '').startsWith('peer-landing-') ? msg.id : undefined"
-                        :from-name="msg.peerFromName"
-                        :mark="msg.peerMark"
-                        :tone="msg.peerTone"
-                        :body="msg.peerBody"
-                        :content="msg.content"
-                        :kind="peerKindOf(peerDirectory, msg.peerFromName)"
-                        :same-tree="peerSameTreeOf(peerDirectory, msg.peerFromName)"
-                        :created-at="msg.createdAt"
-                      />
-                      <PeerDeliveryCard
-                        v-else-if="msg.role === 'user' && msg.origin === 'peer_status'"
-                        :receipts="msg.peerReceipts ?? []"
-                      />
-                      <!-- A background process's exit note (plans 518/519):
-                           the card the engine read out of the reminder, never
-                           the reader's bubble and never the reminder itself. -->
-                      <ProcessExitCard
-                        v-else-if="msg.role === 'user' && msg.origin === 'process'"
-                        :body="msg.processExitBody ?? ''"
-                        :failed="msg.processExitFailed === true"
-                        :exit-code="msg.processExitCode"
-                        :exit-signal="msg.processExitSignal"
-                      />
-                      <!-- What the turn said and did (owner 2026-11-28): the
-                           work behind one fold at the head of the turn, the
-                           answer it ends on in the reader's own column. The
-                           fold opens onto the same activity line the turn
-                           always drew — one vertical line, each card on a node
-                           that says what it is. The lifecycle's own cards keep
-                           their places outside it. -->
-                      <div v-else-if="hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length" class="msg-blocks">
-                        <template v-for="(seg, segIdx) in turnSegmentsOf(msg)" :key="`${msg.id ?? idx}-seg-${segIdx}`">
-                          <ActivityFold
-                            v-if="seg.kind === 'fold'"
-                            :line="workedLineOf(msg, t)"
-                            :state="foldStateOf(msg)"
-                          >
-                            <template v-for="(run, runIdx) in seg.runs" :key="`${msg.id ?? idx}-seg-${segIdx}-run-${runIdx}`">
-                              <ActivityLine v-if="run.line">
-                                <!-- One checklist card per turn, holding what the
-                                     list looks like now: the earlier updates are
-                                     history, and history is the workbench's
-                                     business (prototype :1272). It opens the line:
-                                     the todo the turn works through comes first. -->
-                                <ActivityStep v-if="segIdx === firstFoldIndexOf(msg) && runIdx === 0 && planUpdateOf(msg)" node="todo">
-                                  <PlanUpdateCard :plan="planUpdateOf(msg)!" />
-                                </ActivityStep>
-                                <template v-for="(block, blockIdx) in run.items" :key="timelineBlockKey(block, blockIdx)">
-                                  <!-- The turn's answer is drawn in the reader's
-                                       column below, not on the line. -->
-                                  <template v-if="block !== seg.answer">
-                                    <!-- The prototype's .think: a quiet row, the
-                                         same card the subagent tab and the workshop
-                                         draw, so a block reads the same wherever it
-                                         is shown. -->
-                                    <ActivityStep v-if="block.kind === 'thinking'" node="think">
-                                      <ThinkingCard :block="block" />
-                                    </ActivityStep>
-                                    <!-- The agent's own words hang on the brand mark. -->
-                                    <ActivityStep v-else-if="block.kind === 'assistant'" node="say" class="al-say">
-                                      <MessageResponse :content="block.text" />
-                                    </ActivityStep>
-                                    <!-- The node names the call's state (a clock while
-                                         it waits on the reader); the head already
-                                         carries the words, so the node never repeats
-                                         them. -->
-                                    <ActivityStep
-                                      v-else-if="block.kind === 'tool' && !block.step.subagentCall"
-                                      :node="{ status: statusOf(block.step) }"
-                                    >
-                                      <ToolCallCard
-                                        :step="block.step"
-                                        :scope="workbenchScope"
-                                        :default-open="false"
-                                        :pending-action="gatePendingOf(msg, block.step.stepId)"
-                                        @open-doc="openDocTab"
-                                        @open-agent="openSubagentTab"
-                                      />
-                                    </ActivityStep>
-                                    <!-- A subagent_* call is one card: the call's own
-                                         facts and the tasks it dispatched, checked,
-                                         waited for or stopped — its prompt and its
-                                         result JSON stay out of the conversation. -->
-                                    <ActivityStep v-else-if="block.kind === 'tool'" node="subagent">
-                                      <SubagentCallCard
-                                        :step="block.step"
-                                        :live="subagentCallTasks.get(block.step.stepId)"
-                                        :now="subagentNow"
-                                        :active-agent-id="drawerVisible ? shownActive : ''"
-                                        @open="openSubagentTab"
-                                      />
-                                    </ActivityStep>
-                                    <!-- An execution dispatched with no call of its own
-                                         — a plan review, a runtime dispatch — is the
-                                         same card, keyed by its execution. -->
-                                    <ActivityStep v-else-if="block.kind === 'subagent'" node="subagent">
-                                      <SubagentCallCard
-                                        :step="block.step"
-                                        :live="subagentCallTasks.get(block.stepId)"
-                                        :now="subagentNow"
-                                        :active-agent-id="drawerVisible ? shownActive : ''"
-                                        @open="openSubagentTab"
-                                      />
-                                    </ActivityStep>
-                                    <!-- A settled approval is one line on the line,
-                                         with no node of its own. -->
-                                    <ActivityStep v-else-if="block.kind === 'approval'" :node="null">
-                                      <ApprovalCard :block="block" />
-                                    </ActivityStep>
-                                  </template>
-                                </template>
-                              </ActivityLine>
-                            </template>
-                          </ActivityFold>
-                          <!-- The answer: the turn's last words, at the left
-                               margin and the full measure, the one full-weight
-                               text a turn has. -->
-                          <MessageResponse
-                            v-else-if="seg.kind === 'answer' && seg.block.kind === 'assistant'"
-                            class="turn-answer"
-                            :content="seg.block.text"
-                          />
-                          <!-- Off the line: the cards the lifecycle owns, each
-                               in its own place. -->
-                          <template v-else-if="seg.kind === 'card'">
-                            <CompactionCard
-                              v-if="seg.run.item.kind === 'compaction'"
-                              :data="seg.run.item.compaction"
-                            />
-                            <GoalLine
-                              v-else-if="seg.run.item.kind === 'goal'"
-                              :goal="seg.run.item.goal"
-                              @open-check="openSubagentTab"
-                            />
-                            <RunErrorBlock
-                              v-else-if="seg.run.item.kind === 'error'"
-                              :text="seg.run.item.text"
-                              :detail="seg.run.item.detail"
-                              :session="sessionId ?? ''"
-                              :started-at="msg.runStartedAt"
-                              :at="failedAtOf(msg)"
-                            />
-                          </template>
-                        </template>
-                        <!-- A turn that only updated the todo, or only spoke,
-                             still draws its one-card line. -->
-                        <ActivityLine v-if="firstFoldIndexOf(msg) < 0 && planUpdateOf(msg)">
-                          <ActivityStep node="todo">
-                            <PlanUpdateCard :plan="planUpdateOf(msg)!" />
-                          </ActivityStep>
-                        </ActivityLine>
-                      </div>
-                      <!-- What the user sent reads exactly as they wrote it, the way
-                           the terminal shows it: never reinterpreted as Markdown.
-                           A message the runtime sent on their behalf says who
-                           sent it, above the words. -->
-                      <div v-else-if="msg.role === 'user' && (String(msg.content ?? '').trim() || msg.attachments?.length)" class="u-wrap" :data-session-anchor="isAnchorMessage(msg) ? '' : undefined">
+                    <MessageContent :class="messageContentClass('user')">
+                      <div
+                        v-if="String(entry.message.content ?? '').trim() || entry.message.attachments?.length"
+                        class="u-wrap"
+                        :data-session-anchor="isAnchorMessage(entry.message) ? '' : undefined"
+                      >
                         <!-- Who sent it, when it was not the reader: the engine's
                              heartbeat or a schedule. It sits beside the bubble,
                              not inside it — the bubble holds the words alone
                              (prototype :3016). -->
-                        <p v-if="originLabel(msg.origin)" data-testid="message-origin"
-                          class="u-origin">{{ originLabel(msg.origin) }}</p>
+                        <p v-if="originLabel(entry.message.origin)" data-testid="message-origin"
+                          class="u-origin">{{ originLabel(entry.message.origin) }}</p>
                         <div class="u">
-                          <div v-if="String(msg.content ?? '').trim()" class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
+                          <div v-if="String(entry.message.content ?? '').trim()" class="whitespace-pre-wrap break-words">{{ entry.message.content }}</div>
                           <!-- The prototype's .u-atts: what the message attached sits in
                                the bubble, under the words, as the terminal shows it —
                                each chip downloads by its name and previews by its mark. -->
                           <UserAttachments
-                            v-if="msg.attachments?.length"
-                            :attachments="msg.attachments"
+                            v-if="entry.message.attachments?.length"
+                            :attachments="entry.message.attachments"
                             :session-id="sessionId"
-                            :row-id="msg.rowId"
+                            :row-id="entry.message.rowId"
                           />
                         </div>
                         <!-- The prototype's .u-acts: on hover (or keyboard focus) the
@@ -389,7 +163,7 @@
                             :aria-label="t('chat.rewindAria')"
                             :disabled="isStreaming"
                             data-testid="message-rewind"
-                            @click="openRewind(msg)"
+                            @click="openRewind(entry.message)"
                           >
                             <History class="size-3.5" aria-hidden="true" />
                           </button>
@@ -399,40 +173,37 @@
                             v-tip:top="t('chat.copyMessage')"
                             :aria-label="t('chat.copyMessage')"
                             data-testid="message-copy"
-                            @click="copyMessage(msg)"
+                            @click="copyMessage(entry.message)"
                           >
                             <Copy class="size-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </div>
-                      <MessageResponse v-else-if="String(msg.content ?? '').trim()" :key="`msg-content-${msg.id ?? idx}`" :content="msg.content" />
-                      <div
-                        v-if="msg.role === 'assistant' && msg.turnDiffs?.length"
-                        class="mt-3 rounded-lg border border-[var(--forebrain-divider)] bg-[var(--forebrain-surface)] px-3 py-3"
-                      >
-                        <DiffView
-                          :files="msg.turnDiffs"
-                          :summary="msg.turnDiffs[0]?.summary"
-                          :total-lines="msg.turnDiffs.reduce((s, d) => s + (d.added ?? 0) + (d.deleted ?? 0), 0)"
-                        />
-                      </div>
-                      <!-- 本轮交付物 (plan 153 A7, owner 2026-10-27): every file
-                           the turn handed back — presented, kept as a plan, or
-                           listed by the run's end frame — in one group after
-                           the turn's last words. It is not a step of the
-                           activity line: the line ends with the prose, and only
-                           the run's own worked line may follow. -->
-                      <ArtifactList
-                        v-if="deliverablesOf(msg).length"
-                        :artifacts="deliverablesOf(msg)"
-                        :label="deliverableLabelOf(msg)"
-                        @preview="openDeliverable"
+                    </MessageContent>
+                  </Message>
+                  <!-- One prompt's turn (plan 563): the shared ConversationTurn
+                       draws the fold, the answer and the deliveries, on this
+                       page as in the VS Code panel. -->
+                  <Message v-else :from="'assistant'" class="max-w-full overflow-visible">
+                    <MessageContent :class="messageContentClass('assistant')">
+                      <ConversationTurn
+                        :turn="entry.turn"
+                        :live="entry.turn.live"
+                        :session-id="sessionId"
+                        :scope="workbenchScope"
+                        :project-root="sessionProject?.root ?? ''"
+                        :project-type="String(sessionInfo?.projectType ?? sessionProject?.projectType ?? '')"
+                        :deliverables="deliverablesOf(entry.turn)"
+                        :subagent-call-tasks="subagentCallTasks"
+                        :now="subagentNow"
+                        :active-agent-id="drawerVisible ? shownActive : ''"
+                        :can-switch-model="true"
+                        @choose="pickFromNotice"
+                        @open-doc="openDocTab"
+                        @open-agent="openSubagentTab"
+                        @open-deliverable="openDeliverable"
+                        @switch-model="modelChipRef?.openMenu()"
                       />
-                      <!-- The run's closing line is the fold's handle now
-                           (owner 2026-11-28): it opens the turn instead of
-                           closing it, so the turn does not draw it twice. A
-                           turn with nothing to fold still closes with it. -->
-                      <RunWorkedLine v-if="firstFoldIndexOf(msg) < 0" class="ml-8" :line="workedLineOf(msg, t)" />
                     </MessageContent>
                   </Message>
                 </template>
@@ -880,7 +651,7 @@
 <script setup lang="ts">
 import { h, ref, computed, nextTick, onMounted, onUnmounted, watch, withDirectives, provide } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { CheckCircle, CircleAlert, Bot, ImageOff, PanelRight, FolderGit2, FolderPlus, FileText, Map, Hammer, Clock, History, Copy, ListChecks, ListTree, Lock, ChevronRight } from 'lucide-vue-next'
+import { CircleAlert, Bot, PanelRight, FolderGit2, FolderPlus, FileText, Map, Hammer, Clock, History, Copy, ListChecks, ListTree, Lock, ChevronRight } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
@@ -890,28 +661,18 @@ import TrustDialog from '@/components/chat/TrustDialog.vue'
 import ProjectServersConsentDialog from '@/components/chat/ProjectServersConsentDialog.vue'
 import SessionHeartbeat from '@/components/chat/SessionHeartbeat.vue'
 import BadgeComponent from '@/components/common/BadgeComponent.vue'
-import SubagentCallCard from '@/components/chat/SubagentCallCard.vue'
 import SubagentDrawer from '@/components/chat/SubagentDrawer.vue'
 import SubagentTab from '@/components/chat/SubagentTab.vue'
 import RunStatusLine from '@/components/chat/RunStatusLine.vue'
-import SlashPickerCard from '@/components/chat/SlashPickerCard.vue'
-import ActivityLine from '@/components/chat/ActivityLine.vue'
-import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue'
-import ActivityStep from '@/components/chat/ActivityStep.vue'
-import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
+import ConversationTurn from '@/components/chat/ConversationTurn.vue'
 import SessionAnchors from '@/components/chat/SessionAnchors.vue'
 import { isAnchorMessage, sessionAnchorsOf } from '@/components/chat/sessionAnchors'
-import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
-import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
 import PeerHeldBanner from '@/components/chat/PeerHeldBanner.vue'
 import PeerDrawer from '@/components/chat/PeerDrawer.vue'
 import PeerMark from '@/components/chat/PeerMark.vue'
-import PlanUpdateCard from '@/components/chat/PlanUpdateCard.vue'
-import ToolCallCard, { statusOf } from '@/components/chat/ToolCallCard.vue'
 import ToolDocCommand from '@/components/chat/ToolDocCommand.vue'
 import ToolDocOutput from '@/components/chat/ToolDocOutput.vue'
 import ToolDocTitle from '@/components/chat/ToolDocTitle.vue'
-import ThinkingCard from '@/components/chat/ThinkingCard.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
 import BatchRunActions from '@/components/chat/BatchRunActions.vue'
@@ -929,21 +690,7 @@ import {
 import {
   Message,
   MessageContent,
-  MessageResponse,
 } from '@repo/elements/message'
-import {
-  Plan,
-  PlanContent,
-  PlanHeader,
-  PlanTitle,
-  PlanTrigger,
-} from '@repo/elements/plan'
-import {
-  Task,
-  TaskContent,
-  TaskItem,
-  TaskTrigger,
-} from '@repo/elements/task'
 import {
   PromptInput,
   PromptInputBody,
@@ -954,28 +701,22 @@ import {
 } from '@repo/elements/prompt-input'
 import ForebrainPromptTextarea, { type BotOption } from '@/components/ForebrainPromptTextarea.vue'
 import ChatWorkbench from '@/components/chat/ChatWorkbench.vue'
-import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
-import ArtifactList from '@/components/chat/ArtifactList.vue'
 import ArtifactPreview from '@/components/chat/ArtifactPreview.vue'
-import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
 import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
 import BtwPanel from '@/components/chat/BtwPanel.vue'
 import PaidTierBanner from '@/components/chat/PaidTierBanner.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
-import DiffView from '@/components/DiffView.vue'
-import CompactionCard from '@/components/chat/CompactionCard.vue'
-import GoalLine from '@/components/chat/GoalLine.vue'
 import { FOREBRAIN_GOAL_EVALUATOR_AGENT_TYPE } from '@/lib/forebrainGatewayRuntime'
 import { agentRosterConversationTarget, useAgentRoster } from '@/composables/useAgentRoster'
-import { artifactsOfPresentFiles, displayPathOf, planArtifactOf, turnDeliverables, turnDiffTotals, type ArtifactView } from '@/lib/artifacts'
+import type { ArtifactView } from '@/lib/artifacts'
 import { docTabFor } from '@/composables/useDocTabs'
-import { useChatStream, workedLineOf, emptyPendingInputPreview, hasVisibleBlocks, stepHoldsNoCard, stoppedCardSaysNothing, timelineBlockKey, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type PlanBlock, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
+import { useChatStream, emptyPendingInputPreview, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
-import { peerKindOf, peerSameTreeOf, providePeerDirectory } from '@/composables/providePeerDirectory'
+import { providePeerDirectory } from '@/composables/providePeerDirectory'
 import type { DocTab } from '@/composables/useDocTabs'
-import { blockOnActivityLine, foldTurnSegments, groupActivityRuns } from '@/lib/activityRuns'
+import { createConversationTurnProjector, deliverablesForConversationTurn, type ConversationTurn as ConversationTurnModel } from '@/lib/conversationTurns'
 import { subagentPhase } from '@/lib/subagentStatus'
 import { type PlanTab, type SessionPlan } from '@/composables/useSessionPlans'
 import { planProgress, planTitle } from '@/lib/planProgress'
@@ -1819,83 +1560,15 @@ const workbenchScope = computed<WorkspaceScope>(() => {
 const { refresh: workspaceTreeRefresh } = useWorkspaceTree(workbenchScope)
 
 /**
- * drawnBlocks is what the timeline draws: the message's blocks, minus a card
- * the runtime withholds (the exit-plan gate's wait) and a card a stop left
- * with nothing to say. A `present_files` call is drawn — as its head alone
- * (ToolCallCard's headOnly); its block stays on the message whole, and the
- * delivery group and the fallbacks behind it read the files from it.
+ * The conversation's prompts and turns (plan 563): one real user prompt owns
+ * one turn, projected by the shared, cached projector both surfaces render.
  */
-function drawnBlocks(blocks?: ChatMessage['blocks']): NonNullable<ChatMessage['blocks']> {
-  return (blocks ?? []).filter((block) =>
-    !(block.kind === 'tool' && (stepHoldsNoCard(block.step) || stoppedCardSaysNothing(block.step))))
-}
-
-/**
- * The turn's blocks folded into activity-line runs (owner 2026-10-25): the
- * turn's own action cards hang on one line, everything else keeps its place.
- */
-function activityRunsOf(msg: ChatMessage) {
-  return groupActivityRuns(drawnBlocks(msg.blocks), blockOnActivityLine)
-}
-
-/**
- * The turn as the reader meets it (owner 2026-11-28): its work behind one
- * fold, the answer it ends on, and the lifecycle's cards in their own places.
- */
-function turnSegmentsOf(msg: ChatMessage) {
-  return foldTurnSegments(activityRunsOf(msg))
-}
-
-/** Where the turn's first fold sits, or -1 when it has none. */
-function firstFoldIndexOf(msg: ChatMessage): number {
-  return turnSegmentsOf(msg).findIndex((seg) => seg.kind === 'fold')
-}
-
-/**
- * What the turn is doing now, in the words the call cards already use: a gate
- * waiting on the reader — a tool card's, or the plan approval that waits at
- * the input's place — the live run, or a turn that has settled.
- */
-function foldStateOf(msg: ChatMessage): FoldState {
-  if (msg.role !== 'assistant') return 'done'
-  for (const block of msg.blocks ?? []) {
-    if (block.kind === 'tool' && gatePendingOf(msg, block.step.stepId)) return 'awaiting'
-  }
-  // The plan approval is not parked on a tool card, so the lookup above never
-  // sees it. It is the conversation's own planner that is waiting: its turn is
-  // the last assistant message while the approval is pending, and that turn
-  // waits on the reader like any gated one.
-  if (exitPlanPending.value && lastAssistantMessage() === msg) return 'awaiting'
-  const last = messages.value[messages.value.length - 1]
-  if (isStreaming.value && last === msg) return 'running'
-  return 'done'
-}
-
-/** The conversation's latest assistant turn. */
-function lastAssistantMessage(): ChatMessage | undefined {
-  for (let i = messages.value.length - 1; i >= 0; i--) {
-    const message = messages.value[i]
-    if (message?.role === 'assistant') return message
-  }
-  return undefined
-}
-
-/**
- * When a turn failed, in milliseconds: the run's own end when the row carried
- * one, else the moment the row was written. The error card hands it to the log
- * page's window (plan 288).
- */
-function failedAtOf(msg: ChatMessage): number {
-  const finished = msg.runFinishedAt ? Date.parse(msg.runFinishedAt) : Number.NaN
-  if (!Number.isNaN(finished)) return finished
-  return msg.createdAt ?? Date.now()
-}
-
-/** The turn's todo card, when the turn has one (it opens the line). */
-function planUpdateOf(msg: ChatMessage) {
-  if (msg.role !== 'assistant') return undefined
-  return latestPlanUpdate(msg)
-}
+const projector = createConversationTurnProjector()
+const entries = computed(() => projector.project(messages.value, {
+  isStreaming: isStreaming.value,
+  activeRunId: String(contextSignals.value.activeRunId ?? '').trim(),
+  planPending: Boolean(exitPlanPending.value),
+}))
 
 /**
  * The conversation's delivered files by the run that delivered them, built
@@ -1916,74 +1589,17 @@ const artifactsByRun = computed(() => {
 })
 
 /**
- * The files this turn delivered, as the one group that closes it (plan 153
- * A7, owner 2026-10-27): the kept plan, the files each `present_files` card of
- * the turn named, what the run's end frame listed, and — for a turn whose
- * frame is gone — what the conversation's artifact list holds for its run,
- * merged by file path (one row per file, the later version's content in the
- * first place). The cards themselves draw no files: this group is the one
- * place they are met, under the turn's last words.
- *
- * The group is what a finished turn hands over: a turn that failed or was
- * stopped delivers nothing (owner 2026-11-23), whatever it presented or
- * registered on the way. A turn that recorded no run-end keeps its files.
+ * The files one turn delivered, as the one group that closes it (plan 153 A7,
+ * owner 2026-10-27): collected across the turn's source runs and decorated
+ * against the session's project root and type.
  */
-function deliverablesOf(msg: ChatMessage): ArtifactView[] {
-  if (msg.role !== 'assistant') return []
-  if (msg.completedNormally === false) return []
-  const sid = String(sessionId.value ?? '').trim()
-  const presented: ArtifactView[] = []
-  const plan: ArtifactView[] = []
-  for (const block of msg.blocks ?? []) {
-    if (block.kind !== 'tool') continue
-    const name = String(block.step.toolName ?? '').trim()
-    if (name === 'present_files') {
-      presented.push(...artifactsOfPresentFiles(block.step.result, sid))
-      continue
-    }
-    if (name === 'exit_plan_mode') {
-      const kept = planArtifactOf(block.step.result, sid)
-      if (kept) plan.push(kept)
-    }
-  }
-  const runId = String(msg.runId ?? '').trim()
-  const fallback = runId ? artifactsByRun.value.get(runId) ?? [] : []
-  // The rows are located by path and counted by the turn's own diffs
-  // (owner 2026-11-19), both against the session's project root, and both
-  // after the merge: one decoration over the turn's one group. The root and
-  // the session's project type also bound the group: an office or batch
-  // conversation keeps only in-project rows, a coding one keeps every
-  // changed file, inside or outside the project (owner 2026-12-15).
-  const root = sessionProject.value?.root
-  const totals = turnDiffTotals(msg.turnDiffs, root)
-  return turnDeliverables({
-    presented,
-    plan,
-    frame: msg.artifacts ?? [],
-    fallback,
-  }, root, String(sessionInfo.value?.projectType ?? '')).map((row) => {
-    const displayPath = displayPathOf(row, root)
-    const counts = totals.get(displayPath)
-    return {
-      ...row,
-      displayPath,
-      ...(counts ? { added: counts.added, deleted: counts.deleted } : {}),
-    }
+function deliverablesOf(turn: ConversationTurnModel): ArtifactView[] {
+  return deliverablesForConversationTurn(turn.messages, {
+    sessionId: sessionId.value,
+    projectRoot: sessionProject.value?.root ?? '',
+    projectType: String(sessionInfo.value?.projectType ?? sessionProject.value?.projectType ?? ''),
+    artifactsByRun: artifactsByRun.value,
   })
-}
-
-/**
- * What the group is called: a turn that kept a plan and delivered nothing but
- * that plan says so — the reader asked for nothing to run — and every other
- * turn delivered files. The question is asked of the rows' own origin, which
- * a reloaded turn answers from the conversation's artifact list as well as a
- * live one does: a replayed card keeps its `plan_only` fact but never the
- * exit call's envelope, so the envelope cannot be what names the group.
- */
-function deliverableLabelOf(msg: ChatMessage): string {
-  const rows = deliverablesOf(msg)
-  const onlyPlan = rows.length > 0 && rows.every((row) => row.origin === 'plan')
-  return onlyPlan ? t('chat.artifactPlanGroup') : t('chat.artifactGroup')
 }
 
 /** Opens one delivered file in the drawer's preview tab. */
@@ -1999,33 +1615,6 @@ function openDeliverable(artifact: ArtifactView) {
 const sessionModelData = ref<SessionModelResponse | null>(null)
 /** The composer's model chip, so a refusal in the thread can open its menu. */
 const modelChipRef = ref<InstanceType<typeof ModelChip> | null>(null)
-
-/**
- * Which of the three image notices a message carries. A refusal recorded before
- * the kinds existed reads as `unsupported`, which is the sentence it was drawn
- * with then.
- */
-function imageRefusalKind(msg: { imageRefusal?: { kind?: 'unsupported' | 'rejected' | 'remembered' } }): 'unsupported' | 'rejected' | 'remembered' {
-  return msg.imageRefusal?.kind ?? 'unsupported'
-}
-
-/**
- * The sentence that goes with that kind: the model's catalog entry says it takes
- * no images, the provider refused one and the turn went on without it, or this
- * conversation already paid for that refusal and the turn was withheld. Three
- * facts, three sentences, one block — and one way out of all three, the model
- * picker.
- */
-function imageRefusalSentence(msg: { imageRefusal?: { kind?: 'unsupported' | 'rejected' | 'remembered' } }): 'chat.imageRefusedLine' | 'chat.imageRejectedNow' | 'chat.imageRejectedRemembered' {
-  switch (imageRefusalKind(msg)) {
-    case 'rejected':
-      return 'chat.imageRejectedNow'
-    case 'remembered':
-      return 'chat.imageRejectedRemembered'
-    default:
-      return 'chat.imageRefusedLine'
-  }
-}
 
 let sessionModelGeneration = 0
 
@@ -2892,48 +2481,6 @@ async function selectMode(next: string) {
   } catch (cause) {
     composerNotice.value = { title: t('chat.requestFailed'), detail: getErrorMessage(cause) }
   }
-}
-
-function getPlanBlocks(msg: { plan?: { question?: string; steps?: unknown[] } | null; planBlocks?: PlanBlock[] }): PlanBlock[] {
-  if (msg.planBlocks && msg.planBlocks.length > 0) {
-    return msg.planBlocks
-  }
-  if (msg.plan) {
-    return [{ plan: msg.plan as PlanBlock['plan'] }]
-  }
-  return []
-}
-
-/** The checklist a turn carries now: the last update it made, because the
- *  earlier ones are the same list earlier in the run. */
-function latestPlanUpdate(msg: ChatMessage) {
-  const updates = msg.planUpdates
-  return updates && updates.length ? updates[updates.length - 1] : null
-}
-
-function messageBubbleRole(role: string): 'user' | 'assistant' {
-  return role === 'user' ? 'user' : 'assistant'
-}
-
-/**
- * messageHasBubble reports whether a stored row has anything to say in a bubble.
- *
- * A row that only issued a tool call carries no text at all: its card is what
- * the row means, and an empty bubble beside that card is just noise. The same
- * goes for a row whose only content is a card the timeline already draws, and
- * for a row whose only block is a card-less gate's anchor, which draws
- * nothing.
- */
-function messageHasBubble(msg: ChatMessage): boolean {
-  // A background process's exit note is drawn by its own card (plan 519),
-  // whatever its content carries.
-  if (msg.origin === 'process') return true
-  if (String(msg.content ?? '').trim()) return true
-  if (msg.attachments?.length) return true
-  if (msg.role !== 'assistant') return false
-  if (hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length) return true
-  if (msg.planUpdates?.length || msg.planBlocks?.length) return true
-  return Boolean(msg.turnDiffs?.length || workedLineOf(msg, t).label)
 }
 
 function messageContentClass(role: string): string | undefined {

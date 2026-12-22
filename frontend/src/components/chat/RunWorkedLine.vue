@@ -15,12 +15,12 @@
       <PlanProgressSegments class="font-mono" :plan="line.plan" />
     </template>
     <template v-if="line.time">
-      <span class="whitespace-nowrap font-mono">{{ line.time }}</span>
+      <span class="worked-time whitespace-nowrap font-mono">{{ line.time }}</span>
     </template>
     <!-- What the fold adds after the run's own segments: the disclosure mark.
          The rule still closes the row. -->
     <slot name="tail" />
-    <span class="h-px flex-1 bg-[var(--forebrain-divider-strong)]" />
+    <span class="worked-rule h-px flex-1 bg-[var(--forebrain-divider-strong)]" />
   </component>
 </template>
 

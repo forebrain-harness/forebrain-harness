@@ -58,7 +58,7 @@ const drawnRows = computed(() => (props.plain
 <style scoped>
 /* The prototype’s :is(.shc, .fdiff) .fc-b (:371) and .dr (:372-379). */
 .fc-b {
-  background: #fbfbfc;
+  background: var(--forebrain-diff-surface);
   border-top: 1px solid var(--forebrain-divider);
   padding: 6px 0 10px;
   font: 11.5px/1.65 var(--forebrain-mono-font);
@@ -81,7 +81,7 @@ const drawnRows = computed(() => (props.plain
 .dr .g {
   padding-right: 14px;
   text-align: right;
-  color: #b0b7c3;
+  color: var(--forebrain-diff-gutter);
   user-select: none;
   font-variant-numeric: tabular-nums;
 }
@@ -94,20 +94,20 @@ const drawnRows = computed(() => (props.plain
 }
 
 .dr.add {
-  background: #edfbf2;
-  box-shadow: inset 3px 0 0 #32d583;
+  background: var(--forebrain-diff-add-bg);
+  box-shadow: inset 3px 0 0 var(--forebrain-diff-add-bar);
 }
 
 .dr.del {
-  background: #fff1f0;
-  box-shadow: inset 3px 0 0 #f97066;
+  background: var(--forebrain-diff-del-bg);
+  box-shadow: inset 3px 0 0 var(--forebrain-diff-del-bar);
 }
 
 .dr.del .t {
-  color: #7a271a;
+  color: var(--forebrain-diff-del-ink);
 }
 
 .dr.gap .t {
-  color: #b0b7c3;
+  color: var(--forebrain-diff-gutter);
 }
 </style>

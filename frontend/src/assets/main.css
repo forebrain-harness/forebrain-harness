@@ -65,6 +65,15 @@
   --forebrain-success-border: #ABEFC6;
   --forebrain-danger-soft: #FEF3F2;
   --forebrain-danger-border: #FECDCA;
+  /* Diff surfaces and inks (plan 563): the one diff row palette every surface
+     draws, readable on the light page. */
+  --forebrain-diff-surface: #FBFBFC;
+  --forebrain-diff-gutter: #B0B7C3;
+  --forebrain-diff-add-bg: #EDFBF2;
+  --forebrain-diff-add-bar: #32D583;
+  --forebrain-diff-del-bg: #FFF1F0;
+  --forebrain-diff-del-bar: #F97066;
+  --forebrain-diff-del-ink: #7A271A;
   --forebrain-code-bg: #FAFAFA;
   --forebrain-code-surface: #F2F4F7;
   --forebrain-code-text: #111111;
@@ -201,6 +210,15 @@ html.dark {
   --forebrain-success-border: #1B4A35;
   --forebrain-danger-soft: #2A1715;
   --forebrain-danger-border: #5A2A26;
+  /* Diff surfaces and inks (plan 563), dark counterparts of the light tokens:
+     a dark panel with readable rows, never a white sheet. */
+  --forebrain-diff-surface: #0E1116;
+  --forebrain-diff-gutter: #5A6472;
+  --forebrain-diff-add-bg: #10241B;
+  --forebrain-diff-add-bar: #2F9E6C;
+  --forebrain-diff-del-bg: #2A1715;
+  --forebrain-diff-del-bar: #FF8C82;
+  --forebrain-diff-del-ink: #FFB4AC;
   --forebrain-code-bg: #0E1116;
   --forebrain-code-surface: #1A1E25;
   --forebrain-code-text: #E6E9ED;
@@ -2323,6 +2341,17 @@ textarea.forebrain-field {
   padding: 0 0.3em;
   font-size: 0.92em;
   line-height: inherit;
+}
+
+/* Inline code inside a conversation turn (plan 563): background only, no
+   border chip, and free to wrap with the prose — scoped to the turn so PlanDoc,
+   ArtifactPreview and the Workshop keep their own markdown. */
+.conversation-turn .stream-markdown [data-stream-markdown][data-stream-markdown="inline-code"] {
+  background-color: var(--forebrain-bg-alt);
+  border: 0;
+  border-radius: 3px;
+  padding: 0 0.25em;
+  overflow-wrap: anywhere;
 }
 
 /* A code block: 12px mono at 1.6, the label a 11px caption. The header is

@@ -7,7 +7,7 @@
       <component :is="icon" />
     </span>
     <div class="m">
-      <b :title="label">{{ label }}</b>
+      <b :title="label"><span class="art-dir"><bdi>{{ dirLabel }}</bdi></span><span class="art-fn">{{ nameLabel }}</span></b>
       <span>{{ kindLabel }} {{ sizeLabel }}</span>
     </div>
     <span v-if="artifact.added != null && artifact.deleted != null" class="art-counts">
@@ -74,6 +74,11 @@ const sizeLabel = computed(() => humanSize(props.artifact.size))
  *  display path, with the name standing in only for a legacy row that never
  *  carried one. The model's semantic title is not a location. */
 const label = computed(() => props.artifact.displayPath || props.artifact.name)
+/** The directory half keeps the room while the file name stays whole (plan
+ *  563): a long path gives way at its head, never at the file the reader opens. */
+const cut = computed(() => label.value.lastIndexOf('/'))
+const dirLabel = computed(() => (cut.value >= 0 ? label.value.slice(0, cut.value + 1) : ''))
+const nameLabel = computed(() => (cut.value >= 0 ? label.value.slice(cut.value + 1) : label.value))
 
 /** A file is previewable only when it says how and can actually be read: a
  *  row whose bytes are gone has nothing to draw. */
@@ -85,9 +90,10 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 12px;
-  padding: 10px 0;
+  gap: 10px;
+  padding: 6px 0;
   border-top: 1px solid var(--forebrain-divider);
+  min-width: 0;
 }
 
 .art:first-child {
@@ -98,29 +104,51 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
 .art-file-icon {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 32px;
+  width: 22px;
+  height: 26px;
   flex: none;
   color: var(--forebrain-text-2);
 }
 
 .art-file-icon :deep(svg) {
-  width: 19px;
-  height: 19px;
+  width: 17px;
+  height: 17px;
 }
 
 .m {
   flex: 1;
   min-width: 0;
   display: grid;
-  gap: 2px;
+  gap: 1px;
 }
 
 .m b {
-  font: 600 13px/1.4 var(--forebrain-ui-font);
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font: 600 12.5px/1.4 var(--forebrain-ui-font);
+  white-space: nowrap;
+}
+
+/* The directory gives way at its head; the file name stays whole. */
+.art-dir {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--forebrain-muted-text);
+  font-weight: 500;
+  direction: rtl;
+}
+
+.art-dir bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.art-fn {
+  flex: none;
+  color: var(--forebrain-text);
 }
 
 .m span {
@@ -157,8 +185,8 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
 .row-act {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 6px;
   color: var(--forebrain-text-2);
   text-decoration: none;
@@ -196,14 +224,4 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
   border: 1px solid var(--forebrain-danger);
 }
 
-@media (max-width: 680px) {
-  .art {
-    flex-wrap: wrap;
-  }
-
-  .a {
-    width: 100%;
-    justify-content: flex-end;
-  }
-}
 </style>

@@ -1934,12 +1934,13 @@ describe('ChatView activity line', () => {
   })
 
   /**
-   * One turn — a thought, its words, two calls — folds its work behind one
-   * handle and ends on its answer (owner 2026-11-28). Inside the fold the
-   * blocks hang on one activity line, each on a node: the brain for the
-   * thought, the call's own state for each call. The turn's last words are the
-   * answer, drawn in the reader's own column rather than on the line. A
-   * compaction card breaks the line (owner 2026-10-25).
+   * One turn — a thought, its words, two calls, a compaction — folds its work
+   * behind one handle and ends on its answer (owner 2026-11-28; plan 563).
+   * Inside the fold the blocks hang on one activity line, each on a node: the
+   * brain for the thought, the call's own state for each call. The turn's last
+   * words are the answer, drawn in the reader's own column rather than on the
+   * line. The lifecycle card (a compaction) is a step of that same line now,
+   * with no node of its own.
    */
   it('hangs one turn’s blocks on one line, one node each', async () => {
     setLocale('en')
@@ -1959,12 +1960,12 @@ describe('ChatView activity line', () => {
     const wrapper = await mountView()
     await flushPromises()
 
-    // One line for the turn; the compaction card is off it.
+    // One line for the turn; the compaction card hangs on it too (plan 563).
     const lines = wrapper.findAllComponents(ActivityLine)
     expect(lines).toHaveLength(1)
-    // The answer left the line: a thought and two calls remain on it.
+    // The answer left the line: a thought, two calls and the compaction remain.
     const steps = wrapper.findAllComponents(ActivityStep)
-    expect(steps).toHaveLength(3)
+    expect(steps).toHaveLength(4)
     // The nodes: the brain and each call's state — the failed one drawn as the
     // cross, the done one as the tick.
     const statusNodes = wrapper.findAll('.tool-status.tool-status--node')

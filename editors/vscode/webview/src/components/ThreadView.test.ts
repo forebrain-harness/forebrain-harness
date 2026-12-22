@@ -336,7 +336,9 @@ describe('the webview thread', () => {
     expect(wrapper.get('[data-testid="busy-notice"]').text()).toContain('另一端运行')
   })
 
-  it('closes a finished turn with the worked line the web writes', () => {
+  // A plain prompt→answer carries no work to fold, so it draws no fold and no
+  // worked line at its tail either (plan 563): the answer is all the turn drew.
+  it('settles a plain answer without a fold or a standalone worked line', async () => {
     const wrapper = mount(ThreadView, {
       props: {
         ...base,
@@ -349,10 +351,11 @@ describe('the webview thread', () => {
         } as never],
       },
     })
-    expect(wrapper.findComponent({ name: 'RunWorkedLine' }).exists()).toBe(true)
-    expect(wrapper.text()).toContain('1m')
+    expect(wrapper.find('[data-testid="activity-fold"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
     // The panel leaves out the first-token wait (owner 2026-12-21).
     expect(wrapper.text()).not.toContain('首 token')
+    await expectSoon(wrapper.get('.turn-answer'), '最终回答')
   })
 
   it('folds the turn\u2019s work behind one handle and ends on its answer', async () => {

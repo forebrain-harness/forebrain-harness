@@ -8985,7 +8985,7 @@ describe('conversation turn boundaries (plan 563)', () => {
       })
       const answers = stream.messages.value.filter((message) => message.role === 'assistant')
       expect(answers.map((message) => message.content)).toEqual(['开始运行'])
-      expect(stream.messages.value.at(-1)).toMatchObject({ origin: 'process', runId: 'run-wake', beginsConversationTurn: true })
+      expect(stream.messages.value[stream.messages.value.length - 1]).toMatchObject({ origin: 'process', runId: 'run-wake', beginsConversationTurn: true })
     } finally {
       stream.dispose()
       for (const s of spies) s.mockRestore()

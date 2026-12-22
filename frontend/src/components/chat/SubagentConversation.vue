@@ -65,50 +65,27 @@
             <ActivityStep v-else-if="block.kind === 'approval'" :node="null">
               <ApprovalCard :block="block" />
             </ActivityStep>
-            <!-- A letter another agent wrote to this subagent: a step on the
-                 line whose node is the sender's identity block (the
-                 prototype's .step>.pm), carrying the same card the
-                 conversation draws for its own letters. The step is the
-                 library's own — ActivityStep's node vocabulary has no peer
-                 block — under the activity-step class so the line runs
-                 through it. A subagent sender is outlined in its parent's
-                 tone, the name's own shape saying so, as the drawer's rows
-                 read it. -->
-            <ChainOfThoughtStep v-else-if="block.kind === 'letter'" class="activity-step letter-step">
-              <template #icon>
-                <PeerMark
-                  :mark="block.mark ?? ''"
-                  :tone="block.tone ?? 0"
-                  :name="block.fromName"
-                  :kind="(block.fromName ?? '').includes('.') ? 'sub' : 'agent'"
-                />
-              </template>
-              <PeerMessageCard
-                :from-name="block.fromName"
-                :mark="block.mark"
-                :tone="block.tone"
-                :body="block.body"
-                :content="block.content"
-                :kind="peerKindOf(peerDirectory, block.fromName)"
-                :same-tree="peerSameTreeOf(peerDirectory, block.fromName)"
-                :created-at="block.createdAt"
-              />
-            </ChainOfThoughtStep>
-            <!-- A background process's exit note this subagent was handed
-                 (plans 518/519): the conversation's own card on the activity
-                 line, never a bubble of the reader's words and never the
-                 model-facing reminder. -->
-            <ChainOfThoughtStep v-else-if="block.kind === 'process-exit'" class="activity-step process-exit-step">
-              <template #icon>
-                <span class="process-exit-node" aria-hidden="true"><Terminal /></span>
-              </template>
-              <ProcessExitCard
-                :body="block.body"
-                :failed="block.failed"
-                :exit-code="block.exitCode"
-                :exit-signal="block.exitSignal"
-              />
-            </ChainOfThoughtStep>
+            <!-- A letter another agent wrote to this subagent, and a background
+                 process's exit note it was handed (plan 563): the same steps
+                 the conversation's own turn draws, one implementation each. -->
+            <ActivityPeerStep
+              v-else-if="block.kind === 'letter'"
+              :from-name="block.fromName"
+              :mark="block.mark"
+              :tone="block.tone"
+              :body="block.body"
+              :content="block.content"
+              :kind="peerKindOf(peerDirectory, block.fromName)"
+              :same-tree="peerSameTreeOf(peerDirectory, block.fromName)"
+              :created-at="block.createdAt"
+            />
+            <ActivityProcessStep
+              v-else-if="block.kind === 'process-exit'"
+              :body="block.body"
+              :failed="block.failed"
+              :exit-code="block.exitCode"
+              :exit-signal="block.exitSignal"
+            />
             </template>
           </template>
         </ActivityLine>
@@ -221,16 +198,14 @@
  * holds it (SubagentTab).
  */
 import { computed } from 'vue'
-import { ChevronDown, ChevronUp, Terminal, User } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, User } from 'lucide-vue-next'
 import { Message, MessageContent, MessageResponse } from '@repo/elements/message'
-import { ChainOfThoughtStep } from '@repo/elements/chain-of-thought'
 import { Avatar, AvatarFallback } from '@repo/shadcn-vue/components/ui/avatar'
 import ActivityLine from '@/components/chat/ActivityLine.vue'
 import ActivityFold from '@/components/chat/ActivityFold.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
-import PeerMark from '@/components/chat/PeerMark.vue'
-import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
-import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
+import ActivityPeerStep from '@/components/chat/ActivityPeerStep.vue'
+import ActivityProcessStep from '@/components/chat/ActivityProcessStep.vue'
 import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
 import RunPausedLine from '@/components/chat/RunPausedLine.vue'
 import RunStoppedLine from '@/components/chat/RunStoppedLine.vue'
@@ -433,80 +408,6 @@ function toggleTask(block: TimelineBlock, index: number) {
   color: var(--forebrain-text-2);
 }
 
-/* A letter's step (the prototype's .step>.pm + .step .letter, :87 and
-   :115-116): the sender's identity block is the node, so the card's own
-   header block steps out and the body's rule starts at the column. The step
-   metrics are the activity step's own (ActivityStep.vue) — this step is the
-   library's ChainOfThoughtStep under the same class, because a peer block is
-   not one of ActivityStep's nodes. */
-.letter-step {
-  gap: 12px;
-  animation: none;
-  min-width: 0;
-}
-
-.letter-step :deep(.flex-1) {
-  min-width: 0;
-}
-
-.letter-step :deep(.peer-letter) {
-  margin: 0;
-}
-
-/* The peer mark is a node, not part of the card: it paints above the line. */
-.letter-step :deep(.peer-mark) {
-  position: relative;
-  z-index: 1;
-}
-
-.letter-step :deep(.peer-letter .who .peer-mark) {
-  display: none;
-}
-
-.letter-step :deep(.peer-letter .text) {
-  margin-left: 0;
-  padding-left: 14px;
-  font-size: 14px;
-}
-
-/* A process exit note's step: the same library step under the activity-step
-   class, with the quiet terminal mark as its node (the note is the engine's
-   report, not a step of the subagent's own work), and the card's own margins
-   given back to the line. Its metrics are the compact activity step's own:
-   14px node column, 8px gap. */
-.process-exit-step {
-  gap: 8px;
-  animation: none;
-  min-width: 0;
-}
-
-.process-exit-step :deep(.flex-1) {
-  min-width: 0;
-}
-
-.process-exit-node {
-  position: relative;
-  z-index: 1;
-  width: 14px;
-  height: 14px;
-  margin-top: 2px;
-  box-sizing: border-box;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--activity-surface, var(--forebrain-bg));
-  color: var(--forebrain-muted-text);
-}
-
-.process-exit-node :deep(svg) {
-  width: 11px;
-  height: 11px;
-  stroke-width: 2;
-}
-
-.process-exit-step :deep(.process-exit) {
-  margin: 0;
-}
 </style>
 
 <style scoped>

@@ -134,6 +134,10 @@
         :list-open="anchorsOpen"
         :can-load-older="!!sessionId && !olderExhausted"
         :loading-older="olderLoading"
+        :active-run-id="activeRunId"
+        :plan-pending="Boolean(exitPlanPending)"
+        :project-root="sessionInfo?.project?.root ?? ''"
+        :project-type="sessionInfo?.project?.projectType ?? ''"
         @update:list-open="anchorsOpen = $event"
         @load-older="loadOlderMessages"
         @choose="pickFromNotice"
@@ -1133,6 +1137,10 @@ providePeerDirectory(peerDirectory)
 /** The exit-plan approval parked where the input is (Step 8's dock). */
 const exitPlanPending = computed(() =>
   pendingActions.pendingApprovals.value.find((row) => pendingActions.isExitPlan(row)) ?? null)
+
+/** The run this panel is observing right now, when any (plan 563): the turn
+ *  projection reads it so a run started elsewhere still draws live. */
+const activeRunId = computed(() => String(stream.contextSignals.value.activeRunId ?? '').trim())
 
 // ---- the session's own facts: project, kind ----
 const sessionInfo = ref<import('@/lib/api').ChatSessionInfo | null>(null)

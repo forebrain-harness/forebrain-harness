@@ -3,7 +3,7 @@
     <!-- summary header -->
     <div
       v-if="summary"
-      class="mb-1 text-[11px] font-medium uppercase tracking-wide text-[var(--forebrain-muted-text)]"
+      class="diff-summary mb-1 text-[11px] font-medium text-[var(--forebrain-muted-text)]"
     >
       {{ summary }}
     </div>
@@ -85,6 +85,7 @@ import type { DiffHunk } from '@/lib/forebrainGatewayRuntime'
 import { diffRowsFromLines } from '@/lib/unifiedDiff'
 import { t } from '@/locales'
 import DiffBlock from '@/components/chat/DiffBlock.vue'
+import { displayPathOf } from '@/lib/artifacts'
 
 export interface DiffViewFile {
   path?: string
@@ -101,6 +102,8 @@ const props = defineProps<{
   summary?: string
   /** Total changed lines across all files. Used to decide initial expand/collapse. */
   totalLines?: number
+  /** The project root a path inside it reads relative to (plan 563). */
+  root?: string
 }>()
 
 // Auto-expand files when the total diff is small (< 40 changed lines).
@@ -135,15 +138,21 @@ function wordOf(file: DiffViewFile): string {
   return kind === 'add' ? t('chat.fileCreated') : kind === 'del' ? t('chat.fileDeleted') : t('chat.fileUpdated')
 }
 
+/** The file's path as the reader sees it: in-project paths read relative to
+ *  the project root; anything outside it stays absolute. */
+function shownPathOf(file: DiffViewFile): string {
+  return displayPathOf({ path: String(file.path ?? '') }, props.root)
+}
+
 /** The path’s directory half, with its slash; empty at the root. */
 function dirOf(file: DiffViewFile): string {
-  const path = String(file.path ?? '')
+  const path = shownPathOf(file)
   const cut = path.lastIndexOf('/')
   return cut >= 0 ? path.slice(0, cut + 1) : ''
 }
 
 function nameOf(file: DiffViewFile): string {
-  const path = String(file.path ?? '')
+  const path = shownPathOf(file)
   const cut = path.lastIndexOf('/')
   return cut >= 0 ? path.slice(cut + 1) : path
 }
@@ -188,8 +197,8 @@ function nameOf(file: DiffViewFile): string {
 }
 
 .fc-ic.add {
-  background: #ecfdf3;
-  color: #067647;
+  background: var(--forebrain-success-soft);
+  color: var(--forebrain-success);
 }
 
 .fc-ic.upd {
@@ -198,8 +207,8 @@ function nameOf(file: DiffViewFile): string {
 }
 
 .fc-ic.del {
-  background: #fef3f2;
-  color: #b42318;
+  background: var(--forebrain-danger-soft);
+  color: var(--forebrain-danger);
 }
 
 .fc-p {
@@ -238,11 +247,11 @@ function nameOf(file: DiffViewFile): string {
 }
 
 .fc-n .na {
-  color: #067647;
+  color: var(--forebrain-success);
 }
 
 .fc-n .nd {
-  color: #b42318;
+  color: var(--forebrain-danger);
 }
 
 .fc-n .na + .nd {
