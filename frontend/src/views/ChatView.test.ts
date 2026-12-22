@@ -2095,6 +2095,9 @@ describe('ChatView activity line', () => {
     expect(wrapper.find('[data-testid="artifact-list"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="activity-fold"] [data-testid="artifact-list"]').exists()).toBe(false)
     expect(fold.attributes('data-state')).toBe('done')
+    // Let the Markdown renderer's bootstrap settle before the view unmounts,
+    // the way the shared test setup waits at the end of a file (plan 446).
+    await vi.dynamicImportSettled()
     wrapper.unmount()
   })
 
@@ -2124,6 +2127,9 @@ describe('ChatView activity line', () => {
     expect(folds[0]!.attributes('data-state')).toBe('running')
     expect(folds[0]!.find('[data-testid="process-exit-card"]').exists()).toBe(true)
     ;(fake as { contextSignals: { value: unknown } }).contextSignals.value = { compactVersion: 0, budgetVersion: 0, activeRunId: undefined }
+    // Let the Markdown renderer's bootstrap settle before the view unmounts,
+    // the way the shared test setup waits at the end of a file (plan 446).
+    await vi.dynamicImportSettled()
     wrapper.unmount()
   })
 
@@ -2146,6 +2152,9 @@ describe('ChatView activity line', () => {
     expect(folds[0]!.find('[data-testid="turn-lifecycle-notice"]').text()).toBe('已取消')
     expect(folds[1]!.find('.al-say').exists()).toBe(true)
     expect(folds[1]!.find('run-error-block-stub').exists()).toBe(true)
+    // Let the Markdown renderer's bootstrap settle before the view unmounts,
+    // the way the shared test setup waits at the end of a file (plan 446).
+    await vi.dynamicImportSettled()
     wrapper.unmount()
   })
 
@@ -2162,6 +2171,9 @@ describe('ChatView activity line', () => {
     expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
     const answer = wrapper.get('.turn-answer')
     await vi.waitFor(() => expect(answer.text()).toContain('hello'))
+    // Let the Markdown renderer's bootstrap settle before the view unmounts,
+    // the way the shared test setup waits at the end of a file (plan 446).
+    await vi.dynamicImportSettled()
     wrapper.unmount()
   })
 
@@ -2190,6 +2202,9 @@ describe('ChatView activity line', () => {
     const folds = wrapper.findAll('[data-testid="activity-fold"]')
     expect(folds).toHaveLength(1)
     expect(folds[0]!.attributes('data-state')).toBe('awaiting')
+    // Let the Markdown renderer's bootstrap settle before the view unmounts,
+    // the way the shared test setup waits at the end of a file (plan 446).
+    await vi.dynamicImportSettled()
     wrapper.unmount()
     list.mockRestore()
     request.mockRestore()
