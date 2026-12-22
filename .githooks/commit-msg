@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # commit-msg hook, installed by `make hooks` (git config core.hooksPath .githooks).
-# Enforces the two commit-message rules of this repository:
+# Enforces the commit-message rules of this repository:
 #   1. the DCO sign-off is present,
-#   2. the title matches the Conventional Commits contract.
+#   2. the title matches the Conventional Commits contract,
+#   3. the required Model: and Effort: footers copy the executor model and effort shown in the UI footer (Effort directly below Model).
 set -u
 
 message_file="$1"

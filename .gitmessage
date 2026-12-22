@@ -15,11 +15,11 @@
 #
 # DCO sign-off: `git commit -s` appends "Signed-off-by: <user.name> <user.email>".
 # With the repository hooks installed (`make hooks`), prepare-commit-msg adds
-# the sign-off automatically and commit-msg checks the title.
+# the sign-off automatically and commit-msg checks the title and Model footer.
 #
 # ── Body: one blank line after the title, wrap at <= 72 characters ─────────
-# The three sections below are required; keep unused optional sections
-# commented out.
+# The three sections and the Model footer below are required; keep unused
+# optional sections commented out.
 
 Why:
 # What the problem is and why it happens. For a bug fix, name the root cause,
@@ -50,3 +50,13 @@ Verification:
 # Refs: plans/<NNN-slug>.md (<task id>)
 #
 # BREAKING CHANGE: <who is affected + how to migrate>
+
+# ── Required footer: keep this last (git commit -s adds Signed-off-by below) ─
+# The executor model and reasoning effort that made the changes in this
+# commit, copied exactly as shown in the UI footer. Effort must be the line
+# immediately below Model.
+# e.g.
+# Model: qoqo/DeepSeek-Flash
+# Effort: max
+Model:
+Effort:

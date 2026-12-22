@@ -91,10 +91,26 @@ rules below.
   Why:
   What:
   Verification:
+  Model: qoqo/DeepSeek-Flash
+  Effort: max
   ```
 
   `Verification` lists only the commands you actually ran. Optional sections:
   `Schema`, `Refs`, `BREAKING CHANGE`.
+- Every commit must carry a `Model: <provider>/<ModelName>` footer and an
+  `Effort: <effort>` footer immediately below it, naming the executor model and
+  reasoning effort that made the changes in the commit. Copy both values
+  exactly as shown in the UI footer, including provider, capitalization, and
+  reasoning effort, for example:
+
+  ```
+  Model: qoqo/DeepSeek-Flash
+  Effort: max
+  ```
+
+  Keep them as the last body footers; `git commit -s` adds `Signed-off-by`
+  below `Effort`. Because a squash commit inherits the pull request body, keep
+  the same footers in the pull request description.
 
 The exact rules are enforced by `scripts/check-commit-message.sh`; when in
 doubt, run it on your message file.
