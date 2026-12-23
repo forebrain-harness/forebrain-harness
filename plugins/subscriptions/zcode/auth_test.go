@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -457,7 +458,7 @@ func TestOAuthLoginRetriesABusyVendorAndGivesUpOnARefusal(t *testing.T) {
 	}
 	// The vendor's own poll interval is a second, so the retry needs a
 	// deadline that outlives one wait.
-	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	err = login.Wait(ctx, subscription.Env{DB: testState(t), Home: t.TempDir()})
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -520,7 +521,8 @@ func TestCredentialFileIsWrittenPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat credential file: %v", err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	// Windows has no POSIX mode bits: every file reports 0666 there.
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("credential file mode = %o, want 600", mode)
 	}
 }

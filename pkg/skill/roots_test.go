@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 func TestAgentSkillRootsPriorityOrder(t *testing.T) {
 	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
+	testutil.SetUserHome(t, tmpHome)
 	roots := AgentSkillRoots("/forebrain-home", filepath.Join("/forebrain-home", "workspace"), safety.ProjectContext{})
 
 	idx := func(suffix string) int {

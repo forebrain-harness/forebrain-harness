@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -37,6 +38,28 @@ var builtInSubagentDefinitionNames = map[string]struct{}{
 var builtInPublicSubagentNames = []string{"general-purpose", "explore", "plan", "verification"}
 
 var builtInSystemSubagentNames = []string{"plan-reviewer", "goal-evaluator"}
+
+// readConfigFile reads the configuration, riding out the instant a save's
+// atomic replacement makes the path unreadable on Windows: a reader that gave
+// up there would report the configuration missing while the writer was
+// finishing a perfectly good file.
+func readConfigFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err == nil || runtime.GOOS != "windows" {
+		return data, err
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		delay := 1 << attempt
+		if delay > 20 {
+			delay = 20
+		}
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		if data, err = os.ReadFile(path); err == nil {
+			return data, nil
+		}
+	}
+	return data, err
+}
 
 func Load(path string) (Root, error) {
 	r, err := loadPersisted(path)
@@ -129,7 +152,7 @@ func applyGeneratedGatewayToken(r *Root) {
 }
 
 func loadPersisted(path string) (Root, error) {
-	b, err := os.ReadFile(path)
+	b, err := readConfigFile(path)
 	if err != nil {
 		return Root{}, err
 	}

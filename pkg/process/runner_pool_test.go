@@ -538,7 +538,16 @@ func TestRunnerPoolProjectMCPServesProjectServers(t *testing.T) {
 	env, projects, _ := newPoolTestEnv(t)
 	pool := NewRunnerPool(env, 4)
 	defer pool.Close()
-	proj, err := projects.Create(ctx, state.CreateProjectInput{Name: "mcpproj", Root: "/tmp/pool-mcp", ProjectKey: "-tmp-pool-mcp"})
+	// The project store canonicalizes a root before it reaches the runner
+	// (abs + EvalSymlinks), so the test passes it the same canonical shape:
+	// on Windows t.TempDir's 8.3 short form would otherwise differ from the
+	// long form the runner sees, and a hardcoded /tmp path means nothing
+	// here.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := projects.Create(ctx, state.CreateProjectInput{Name: "mcpproj", Root: root, ProjectKey: state.ProjectKeyForRoot(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,8 +556,8 @@ func TestRunnerPoolProjectMCPServesProjectServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := pool.RunnerForSession(ctx, "sess-mcp")
-	if r.MCPProject != "/tmp/pool-mcp" {
-		t.Fatalf("project runner MCPProject=%q", r.MCPProject)
+	if r.MCPProject != root {
+		t.Fatalf("project runner MCPProject=%q, want %q", r.MCPProject, root)
 	}
 	if r.LaunchProject.Project.Root == "" {
 		t.Fatalf("launch context not captured")

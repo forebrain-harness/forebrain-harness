@@ -302,8 +302,11 @@ func captureCommandFor(mode, goos, path string, in *CaptureInput) captureShape {
 			return captureShape{binary: "grim", hint: "a region capture on Linux needs grim (Wayland) or imagemagick's import (X11); gnome-screenshot and spectacle take their rectangle from a GUI"}
 		}
 	case "windows":
-		return captureShape{argv: []string{"powershell", "-NoProfile", "-NonInteractive", "-Command", capturePowerShell(mode, path, in.Rect)}, binary: "powershell",
-			hint: "Windows PowerShell with System.Drawing (a standard Windows component)"}
+		switch mode {
+		case "screen", "region":
+			return captureShape{argv: []string{"powershell", "-NoProfile", "-NonInteractive", "-Command", capturePowerShell(mode, path, in.Rect)}, binary: "powershell",
+				hint: "Windows PowerShell with System.Drawing (a standard Windows component)"}
+		}
 	}
 	// browser is platform independent: the same probes on every OS.
 	return captureBrowserShape(path, in.URL, width, height, in.WaitMs)

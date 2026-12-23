@@ -865,11 +865,17 @@ func openQuestionOverlay(r *Renderer, form state.AskForm) *questionOverlay {
 }
 
 // arrowRow is the painted row carrying the question overlay's pointer, or ""
-// when the pointer is off screen.
+// when the pointer is off screen. The arrow itself is common text (an answer
+// may spell one), so only the accent-styled run the cursor is painted with
+// counts as the pointer — which is why this reads the painted rows before
+// stripANSI, unlike paintedScreen.
 func arrowRow(r *Renderer) string {
-	for _, row := range strings.Split(paintedScreen(r), "\n") {
-		if strings.Contains(row, "❯") {
-			return row
+	r.mu.Lock()
+	rows := append([]string(nil), r.vpPainted...)
+	r.mu.Unlock()
+	for _, row := range rows {
+		if strings.Contains(row, "\x1b[36m>") || strings.Contains(row, "\x1b[38;5;110m>") {
+			return stripANSI(row)
 		}
 	}
 	return ""
@@ -882,7 +888,7 @@ func flattenedScreen(screen string) string {
 }
 
 // The reported bug: a user_interaction list taller than the overlay area kept
-// its window at the top while the pointer walked down, so the ❯ and the row it
+// its window at the top while the pointer walked down, so the > and the row it
 // was on left the screen. The window must follow the pointer, carrying the
 // focused option's description with it, and come back up with it.
 func TestQuestionOverlayArrowKeysKeepTheFocusedRowOnScreen(t *testing.T) {
@@ -2010,7 +2016,7 @@ func TestPickersShowEveryRowWhole(t *testing.T) {
 	if strings.Contains(joined, "...") || strings.Contains(joined, "…") {
 		t.Fatalf("a row was cut:\n%s", joined)
 	}
-	// At this width the focused option takes two rows: the ❯ row and the one
+	// At this width the focused option takes two rows: the > row and the one
 	// hanging under it.
 	var focused []string
 	for i, line := range plain {
@@ -2087,11 +2093,11 @@ func TestRichPickerLaysRowsInTwoColumns(t *testing.T) {
 		"  Permissions",
 		"  What may run without asking",
 		"",
-		"❯ Default    Asks before edits and commands outside the workspace.",
+		"> Default    Asks before edits and commands outside the workspace.",
 		"  Read only  Never writes.",
 		"",
 		"  ↑/↓ to navigate enter to confirm esc to cancel",
-	}, filterBarPlain(80, "⌕", "Type to filter")))
+	}, filterBarPlain(80, panelFilterGlyph, "Type to filter")))
 	for _, line := range richPickerPanelLines(t, p, "Permissions\nWhat may run without asking", 80) {
 		if strings.Contains(stripANSI(line), " — ") {
 			t.Fatalf("a row still joins name and description with a dash: %q", stripANSI(line))
@@ -2111,13 +2117,13 @@ func TestRichPickerAlignsDescriptionsAcrossGroups(t *testing.T) {
 		"  Model",
 		"",
 		"  OpenAI",
-		"❯ gpt-5" + strings.Repeat(" ", 10) + "the default model",
+		"> gpt-5" + strings.Repeat(" ", 10) + "the default model",
 		"",
 		"  DeepSeek",
 		"  deepseek-chat  fast and cheap",
 		"",
 		"  ↑/↓ to navigate enter to confirm esc to cancel",
-	}, filterBarPlain(80, "⌕", "Type to filter")))
+	}, filterBarPlain(80, panelFilterGlyph, "Type to filter")))
 }
 
 // containsRun reports whether needle appears in haystack as one unbroken run.
@@ -2173,7 +2179,7 @@ func TestRichPickerColumnHoldsStillWhileFiltering(t *testing.T) {
 	p.filter = filterField{text: "read", cursor: 4}
 	p.rebuildSelectable()
 	for _, line := range richPickerPanelLines(t, p, "Permissions", 80) {
-		if stripANSI(line) == "❯ Read only  Never writes." {
+		if stripANSI(line) == "> Read only  Never writes." {
 			return
 		}
 	}
@@ -2326,9 +2332,9 @@ func TestPickerShowsAFilterOnlyForALongList(t *testing.T) {
 	}
 }
 
-// A picker shows the ❯ on its focused row or the caret in its filter, never
+// A picker shows the > on its focused row or the caret in its filter, never
 // both: it opens with the keyboard on the rows, and with it in the filter the
-// row loses its ❯ — keeping the focus, so the body does not scroll.
+// row loses its > — keeping the focus, so the body does not scroll.
 func TestPickerShowsTheArrowOrTheCaretNeverBoth(t *testing.T) {
 	items := manyItems()
 	rich := &richPickerState{items: items}
@@ -2375,14 +2381,14 @@ func TestPickerShowsTheArrowOrTheCaretNeverBoth(t *testing.T) {
 }
 
 // The filter is a bar with one background, the same whether or not the keyboard
-// is in it: its glyph is a magnifier, never the › or ❯ a row could be mistaken
+// is in it: its glyph is the filter mark, never the → or → a row could be mistaken
 // for, and only the glyph and the text dim while the keyboard is on the list.
 func TestFilterBarKeepsOneBackgroundWhileItsGlyphDims(t *testing.T) {
 	focused := (&filterField{}).pickerField(true).row(40)
 	blurred := (&filterField{}).pickerField(false).row(40)
 	for name, row := range map[string]string{"focused": focused, "blurred": blurred} {
 		plain := stripANSI(row)
-		if !strings.Contains(plain, panelFilterGlyph) || strings.ContainsAny(plain, "›❯") {
+		if !strings.Contains(plain, panelFilterGlyph) || strings.ContainsAny(plain, "›>") {
 			t.Errorf("%s filter row = %q, want the magnifier and no arrow", name, plain)
 		}
 		if displayLineWidth(row) != 40 {
@@ -3212,7 +3218,7 @@ func TestSelectorFilterSelectionIsConsumedOnce(t *testing.T) {
 	// would match the stale "ad" paint and race the second backspace.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		_, plain := overlayRowContaining(t, r, "⌕")
+		_, plain := overlayRowContaining(t, r, panelFilterGlyph)
 		if strings.Contains(plain, "d") && !strings.Contains(plain, "ad") {
 			break
 		}
@@ -3221,7 +3227,7 @@ func TestSelectorFilterSelectionIsConsumedOnce(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, plain := overlayRowContaining(t, r, "⌕"); strings.Contains(plain, "ad") {
+	if _, plain := overlayRowContaining(t, r, panelFilterGlyph); strings.Contains(plain, "ad") {
 		t.Fatalf("the second Delete should remove one character, row is %q", plain)
 	}
 
@@ -4059,7 +4065,7 @@ func TestHeldPeerOverlayShowsSenderPreviewAndCause(t *testing.T) {
 	}
 	// The focused answer is the first one: releasing is what the sender waits
 	// for, so Enter is the answer that delivers.
-	if !strings.HasPrefix(overlay.answersLine(), "\x1b[36m❯\x1b[0m Release") {
+	if !strings.HasPrefix(overlay.answersLine(), "\x1b[36m>\x1b[0m Release") {
 		t.Fatalf("focused answer row=%q want the pointer on Release", overlay.answersLine())
 	}
 }
@@ -4809,7 +4815,7 @@ func TestExitPlanEffortPickerConfirmsWithThePickedLevel(t *testing.T) {
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"Which reasoning effort should deepseek/deepseek-v4-flash use? (Esc to go back)",
-		"❯ low",
+		"> low",
 		"  none",
 		"  xhigh",
 		"esc to go back enter to confirm",
@@ -4829,7 +4835,7 @@ func TestExitPlanEffortPickerConfirmsWithThePickedLevel(t *testing.T) {
 	if strings.TrimSpace(lines[question+2]) != "none" {
 		t.Fatalf("first level = %q, want the list in the one fixed order", lines[question+2])
 	}
-	if strings.TrimSpace(lines[question+3]) != "❯ low" {
+	if strings.TrimSpace(lines[question+3]) != "> low" {
 		t.Fatalf("cursor row = %q, want the configured level, named by its wire value", lines[question+3])
 	}
 
@@ -4868,7 +4874,7 @@ func TestExitPlanEffortPickerOpensOnTheNearestToMediumForARowWithoutOne(t *testi
 	if question < 0 {
 		t.Fatalf("question row missing:\n%s", joined)
 	}
-	if got := strings.TrimSpace(lines[question+3]); got != "❯ high" {
+	if got := strings.TrimSpace(lines[question+3]); got != "> high" {
 		t.Fatalf("cursor row = %q, want the level nearest to medium", got)
 	}
 	if strings.Contains(strings.ToLower(joined), "default") {
@@ -5108,7 +5114,7 @@ func TestExitPlanEffortPickerLeavesAirBelowTheQuestion(t *testing.T) {
 		if lines[at+2] == "" {
 			t.Fatalf("%s: a second blank line under the question is one too many:\n%s", tc.name, strings.Join(lines, "\n"))
 		}
-		if !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "❯ ") && !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "none") &&
+		if !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "> ") && !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "none") &&
 			strings.Contains(lines[at+2], "reasoning effort") {
 			t.Fatalf("%s: the row under the air = %q, want a level", tc.name, lines[at+2])
 		}
@@ -6013,7 +6019,7 @@ func TestPlanReviewListReservesOneCellAfterTheMark(t *testing.T) {
 }
 
 func TestOtherCaretCellSurvivesSoftWrap(t *testing.T) {
-	prefix := "\x1b[36m❯\x1b[0m \x1b[2m4.\x1b[0m Other: "
+	prefix := "\x1b[36m>\x1b[0m \x1b[2m4.\x1b[0m Other: "
 	text := "移到 Agents & tools – Agents – Agent definitions节，既可以新建主代理又可以新建子代理，配置项是完全一致的，只通过primary配置项区分主代理还是子代理，primary为true表示主代理，primary为false表示子代理"
 	runes := []rune(text)
 	for ci := 0; ci <= len(runes); ci++ {
@@ -6040,7 +6046,7 @@ func TestOtherCaretCellSurvivesSoftWrap(t *testing.T) {
 }
 
 func TestOtherContinuationHangsUnderTextColumn(t *testing.T) {
-	prefix := "\x1b[36m❯\x1b[0m \x1b[2m4.\x1b[0m Other: "
+	prefix := "\x1b[36m>\x1b[0m \x1b[2m4.\x1b[0m Other: "
 	pw := lipgloss.Width(prefix)
 	text := "移到 Agents & tools – Agents – Agent definitions节，既可以新建主代理又可以新建子代理，配置项是完全一致的，只通过primary配置项区分主代理还是子代理，primary为true表示主代理，primary为false表示子代理"
 	line := prefix + overlayHangMarker + text + otherCaretCell
@@ -6110,7 +6116,7 @@ func TestOtherContinuationHangsUnderTextColumn(t *testing.T) {
 func TestOverlayNarrowWidthDoesNotOverflow(t *testing.T) {
 	cases := []string{
 		strings.Repeat(" ", 12) + "移abc 既可以新建主代理又可以新建子代理",
-		"\x1b[36m❯\x1b[0m \x1b[2m4.\x1b[0m Other: " + overlayHangMarker + "移到 Agents & tools – Agent definitions节，既可以新建主代理又可以新建子代理",
+		"\x1b[36m>\x1b[0m \x1b[2m4.\x1b[0m Other: " + overlayHangMarker + "移到 Agents & tools – Agent definitions节，既可以新建主代理又可以新建子代理",
 		"     轮询间隔 2 秒，最多 60 秒。兼顾安装耗时与网关等待",
 	}
 	for _, line := range cases {
@@ -8998,7 +9004,7 @@ func TestApprovalOverlayVisualLinesWrapAtWordBoundaries(t *testing.T) {
 
 // TestArrowStartsOnDefaultOption_SelectWithDefault verifies that the raw selector
 // (used by /model, /permissions, /skills, etc.) starts with the selection
-// arrow (❯) on the supplied default option when one is provided.
+// arrow (>) on the supplied default option when one is provided.
 func TestArrowStartsOnDefaultOption_SelectWithDefault(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -9086,7 +9092,7 @@ func TestArrowStartsOnFirstOption_SlashOverlayFilterReset(t *testing.T) {
 
 // TestArrowStartsOnFirstOption_SelectFilterReset verifies that when the Select
 // picker's filter changes (user types to filter), the cursor resets to 0 so the
-// ❯ is always on the first matching option.
+// > is always on the first matching option.
 func TestArrowStartsOnFirstOption_SelectFilterReset(t *testing.T) {
 	st := &selectState{
 		options:  []string{"apple", "apricot", "banana", "cherry"},

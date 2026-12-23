@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -220,9 +219,6 @@ func recordInt(recs []map[string]any, key string) (int, bool) {
 // the same way pkg/mcp's bridge tests assert a reaped child.
 func waitForProcessGone(t *testing.T, pid int) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("process state is asserted through ps, which Windows does not have")
-	}
 	deadline := time.Now().Add(20 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
@@ -234,14 +230,6 @@ func waitForProcessGone(t *testing.T, pid int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("process %d is still %s", pid, last)
-}
-
-func processState(pid int) string {
-	out, err := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 func TestBuildEnvPassthroughAndSecrets(t *testing.T) {
@@ -871,9 +859,14 @@ func TestResolveCommandWindowsShape(t *testing.T) {
 	if err != nil || resolved != exe {
 		t.Fatalf("windows resolve = %q, %v; want %q", resolved, err, exe)
 	}
-	resolved, err = resolveCommand("gopls", env, "linux")
-	if err != nil || resolved != filepath.Join(dir, "gopls") {
-		t.Fatalf("posix resolve = %q, %v; want the bare executable", resolved, err)
+	if runtime.GOOS != "windows" {
+		// POSIX resolve asks the host's os.Stat for the exec bit, which Windows
+		// does not have; the simulated-linux half is only meaningful on a host
+		// that can answer it.
+		resolved, err = resolveCommand("gopls", env, "linux")
+		if err != nil || resolved != filepath.Join(dir, "gopls") {
+			t.Fatalf("posix resolve = %q, %v; want the bare executable", resolved, err)
+		}
 	}
 
 	only := t.TempDir()
@@ -898,16 +891,19 @@ func TestShutdownWithSpentContextStillCleansUp(t *testing.T) {
 	if err := inst.Shutdown(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Shutdown error = %v, want context.Canceled", err)
 	}
-	b, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("read pids.json: %v", err)
-	}
-	var recsAfter []pidRecord
-	if err := json.Unmarshal(b, &recsAfter); err != nil {
-		t.Fatalf("pids.json = %s: %v", b, err)
-	}
-	if len(recsAfter) != 0 {
-		t.Errorf("pids.json still records %d processes", len(recsAfter))
+	if runtime.GOOS != "windows" {
+		// Windows never writes pids.json: the job object owns the tree.
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("read pids.json: %v", err)
+		}
+		var recsAfter []pidRecord
+		if err := json.Unmarshal(b, &recsAfter); err != nil {
+			t.Fatalf("pids.json = %s: %v", b, err)
+		}
+		if len(recsAfter) != 0 {
+			t.Errorf("pids.json still records %d processes", len(recsAfter))
+		}
 	}
 	select {
 	case <-inst.Done():

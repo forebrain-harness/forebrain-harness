@@ -43,6 +43,13 @@ func POSIXShellForWindows() (string, bool) {
 	return "", false
 }
 
+// ShellQuote quotes s for a POSIX shell. Hook commands and shell tools are
+// shell text: a Windows path pasted in unquoted loses its backslashes to the
+// shell, and the command then writes or reads a file that does not exist.
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // isWSLBashLauncher reports whether p is the Windows Subsystem for Linux
 // launcher rather than a shell over the Windows filesystem: handing a Windows
 // script path to it runs nothing useful, and its startup can stall.

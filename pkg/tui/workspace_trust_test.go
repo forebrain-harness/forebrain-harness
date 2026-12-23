@@ -60,12 +60,12 @@ func TestWorkspaceTrustPanelPaintsTheChosenPicture(t *testing.T) {
 		"Forebrain Harness can edit files here and follow the folder's own instructions and skills.",
 		"Path:",
 		"~/trust-panel-project",
-		"❯ Quit",
+		"> Quit",
 		"Trust and continue",
 	} {
 		require.Contains(t, flat, want)
 	}
-	require.False(t, strings.Contains(flat, "❯ Trust and continue"), "the cursor must open on Quit, not on Trust and continue")
+	require.False(t, strings.Contains(flat, "> Trust and continue"), "the cursor must open on Quit, not on Trust and continue")
 	hint := "↑/↓ to navigate enter to confirm esc to quit"
 	at := strings.LastIndex(flat, hint)
 	require.GreaterOrEqual(t, at, 0, "the hint line must be drawn")

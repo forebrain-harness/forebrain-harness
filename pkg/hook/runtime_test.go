@@ -488,8 +488,11 @@ func TestToolMiddlewarePassesActualPermissionMode(t *testing.T) {
 				EventPreToolUse: {{
 					Matcher: "demo_tool",
 					Hooks: []config.HookCommand{{
-						Type:    config.HookTypeCommand,
-						Command: "cat - | jq -r '.permission_mode' | xargs -I{} echo '{\"continue\":false,\"stopReason\":\"mode={}\"}'",
+						Type: config.HookTypeCommand,
+						// -j, not -r: a Windows jq ends the line with CRLF, and
+						// xargs would carry the CR into the JSON string, where
+						// a raw control character is invalid.
+						Command: "cat - | jq -j '.permission_mode' | xargs -I{} echo '{\"continue\":false,\"stopReason\":\"mode={}\"}'",
 					}},
 				}},
 			},

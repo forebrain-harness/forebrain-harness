@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -922,7 +923,7 @@ func TestReleaseTheClientConfigurationNamesTheProviderDocument(t *testing.T) {
 	if !strings.Contains(query, "app_version="+protocolVersion) {
 		t.Fatalf("the client configuration query = %q, want the protocol version", query)
 	}
-	if !strings.Contains(query, "platform="+clientPlatform("darwin", "arm64")) {
+	if !strings.Contains(query, "platform="+clientPlatform(runtime.GOOS, runtime.GOARCH)) {
 		t.Fatalf("the client configuration query = %q, want the client platform", query)
 	}
 }

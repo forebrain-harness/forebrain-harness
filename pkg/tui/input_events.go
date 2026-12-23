@@ -971,9 +971,20 @@ func deleteRuneRange(runes []rune, start, end int) []rune {
 }
 
 func readInputEvents(ctx context.Context, in io.Reader, out io.Writer, tty rawInputController, historyStore rawInputHistoryStore) <-chan inputEvent {
+	return readInputEventsAt(ctx, in, out, tty, historyStore, time.Now)
+}
+
+// readInputEventsAt is readInputEvents with the clock a surface hands in: the
+// renderer supplies one that never reads behind the paint already on the
+// terminal, so a Windows clock tick shared by a paint and the mouse report read
+// right after it still resolves the report against the paint the user saw.
+func readInputEventsAt(ctx context.Context, in io.Reader, out io.Writer, tty rawInputController, historyStore rawInputHistoryStore, now func() time.Time) <-chan inputEvent {
+	if now == nil {
+		now = time.Now
+	}
 	if f, ok := in.(*os.File); ok {
 		if term.IsTerminal(int(f.Fd())) {
-			return readRawInputEvents(ctx, f, out, tty, historyStore)
+			return readRawInputEventsAt(ctx, f, out, tty, historyStore, now)
 		}
 	}
 	ch := make(chan inputEvent)
@@ -1171,6 +1182,10 @@ const (
 )
 
 func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty rawInputController, historyStore rawInputHistoryStore) <-chan inputEvent {
+	return readRawInputEventsAt(ctx, in, out, tty, historyStore, time.Now)
+}
+
+func readRawInputEventsAt(ctx context.Context, in *os.File, out io.Writer, tty rawInputController, historyStore rawInputHistoryStore, now func() time.Time) <-chan inputEvent {
 	// Small buffer so the middle goroutine never blocks on ch<- during brief
 	// windows when the main loop is busy rendering or draining notifications.
 	// Without this a single blocked send cascades: the inner goroutine waits
@@ -1599,7 +1614,13 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 								pendingEscape = pendingEscape[:0]
 								if mev, ok := parseSGRMouse(seq); ok {
 									if mouseEv, ok := mouseEventFromSGR(mev); ok {
-										mouseEv.at = time.Now()
+										// The clock the surface hands in stamps the
+										// event no earlier than the paint already on
+										// the terminal: Windows can read the same
+										// instant for both, and an event stamped
+										// behind the latest paint resolves against
+										// the screen before it.
+										mouseEv.at = now()
 										ch <- mouseEv
 									}
 								}

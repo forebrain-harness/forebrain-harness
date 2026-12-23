@@ -205,8 +205,12 @@ func TestIsRetryableNetworkErrorClassification(t *testing.T) {
 
 // realDialTimeout is the error Go's own dialer returns for a dial that ran
 // out of its timeout, made by the real dialer: an already-expired timeout
-// fails before any packet leaves, with the error a 30s timeout gives — net's
-// errTimeout, which deliberately matches context.DeadlineExceeded.
+// fails before any packet leaves. Which of two errors that is depends on a
+// race in the dialer, so both are taken: net's errTimeout when it notices the
+// expired context first, and os.ErrDeadlineExceeded from the socket when the
+// deadline passes in between — the usual outcome on a loaded machine. Both
+// read "dial tcp …: i/o timeout" and only the first matches
+// context.DeadlineExceeded.
 func realDialTimeout(t *testing.T) error {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: time.Nanosecond}).DialContext}}
@@ -214,8 +218,14 @@ func realDialTimeout(t *testing.T) error {
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "dial tcp 192.0.2.1:443: i/o timeout") {
-		t.Fatalf("sanity: dial error = %v, want net's errTimeout behind \"dial tcp …: i/o timeout\"", err)
+	var netErr net.Error
+	switch {
+	case err == nil:
+		t.Fatal("sanity: a dial with an expired timeout succeeded")
+	case !errors.As(err, &netErr) || !netErr.Timeout():
+		t.Fatalf("sanity: dial error = %v, want net's timeout behind \"dial tcp …: i/o timeout\"", err)
+	case !strings.Contains(err.Error(), "dial tcp 192.0.2.1:443: i/o timeout"):
+		t.Fatalf("sanity: dial error = %v, want it behind \"dial tcp 192.0.2.1:443: i/o timeout\"", err)
 	}
 	return err
 }
@@ -230,7 +240,7 @@ func TestDialTimeoutIsATransportFailureWhicheverWayItSurfaces(t *testing.T) {
 	t.Parallel()
 
 	transport := map[string]error{
-		"dial context timeout": realDialTimeout(t),
+		"real dial timeout": realDialTimeout(t),
 		"dial socket deadline": &url.Error{Op: "Post", URL: "https://api.example/v1/chat/completions",
 			Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}},
 		"dns lookup timeout": &url.Error{Op: "Post", URL: "https://api.example/v1/chat/completions",

@@ -369,18 +369,22 @@ func TestBuildTranscriptSessionReplacesRawImageUserWithEnriched(t *testing.T) {
 // terminal image fall back to its text placeholder, so the model never saw the
 // picture the user had attached.
 func TestChainResolverCoversBothFileIDNamespaces(t *testing.T) {
+	// An absolute path is platform-shaped; "/srv" is not absolute on Windows,
+	// where the path namespace is a drive path.
+	uploadPath := filepath.Join(t.TempDir(), "upload-1.png")
+	attachmentPath := filepath.Join(t.TempDir(), "shot.png")
 	uploads := FilertResolver{Resolve: func(_ context.Context, fileID string) (string, bool) {
 		if fileID == "upload-1" {
-			return "/srv/uploads/upload-1.png", true
+			return uploadPath, true
 		}
 		return "", false
 	}}
 	resolver := ChainResolver{uploads, PathResolver{}}
 
-	if got, ok := resolver.ResolveFilePath(context.Background(), "upload-1"); !ok || got != "/srv/uploads/upload-1.png" {
+	if got, ok := resolver.ResolveFilePath(context.Background(), "upload-1"); !ok || got != uploadPath {
 		t.Fatalf("upload id resolved to %q ok=%v", got, ok)
 	}
-	if got, ok := resolver.ResolveFilePath(context.Background(), "/home/ada/shot.png"); !ok || got != "/home/ada/shot.png" {
+	if got, ok := resolver.ResolveFilePath(context.Background(), attachmentPath); !ok || got != attachmentPath {
 		t.Fatalf("attachment path resolved to %q ok=%v", got, ok)
 	}
 	if _, ok := resolver.ResolveFilePath(context.Background(), "not-an-id-or-path"); ok {

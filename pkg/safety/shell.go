@@ -3605,7 +3605,13 @@ func SplitShellWords(s string) []string {
 			escaped = false
 			continue
 		}
-		if ch == '\\' && !inSingle {
+		// A backslash escapes the next character in a POSIX shell. Windows
+		// command lines are not POSIX: PowerShell treats it as an ordinary
+		// character (its escape is a backtick) and cmd.exe passes it through,
+		// so it is the separator in every Windows path. Consuming it there
+		// would turn C:\work\a.txt into C:worka.txt before the root check
+		// ever sees the path.
+		if ch == '\\' && !inSingle && runtime.GOOS != "windows" {
 			escaped = true
 			continue
 		}
@@ -3636,6 +3642,15 @@ func LooksLikeFilePath(s string) bool {
 		return true
 	}
 	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") {
+		return true
+	}
+	// Native Windows spellings: a drive or UNC path (C:\x, \\host\share),
+	// a .\ or ..\ relative path, and any word carrying a backslash as its
+	// own separator. The POSIX tests above stay so a Windows host still
+	// recognises a forward-slashed path handed to a POSIX shell.
+	if filepath.IsAbs(s) ||
+		strings.HasPrefix(s, `.\`) || strings.HasPrefix(s, `..\`) ||
+		(strings.Contains(s, `\`) && runtime.GOOS == "windows") {
 		return true
 	}
 	return strings.Contains(s, "/")

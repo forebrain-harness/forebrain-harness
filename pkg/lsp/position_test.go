@@ -2,7 +2,9 @@ package lsp
 
 import (
 	"errors"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -234,13 +236,26 @@ func TestPathURI(t *testing.T) {
 		t.Fatalf("localhost uriToPath = %q, %v", got, err)
 	}
 
-	// The public wrappers follow this machine's GOOS (darwin is unix rules).
-	if got := PathToURI("/tmp/a b"); got != "file:///tmp/a%20b" {
-		t.Fatalf("PathToURI = %q", got)
-	}
-	got, err = URIToPath("file:///tmp/a%20b")
-	if err != nil || got != "/tmp/a b" {
-		t.Fatalf("URIToPath = %q, %v", got, err)
+	// The public wrappers follow this machine's GOOS: a Unix host reads the
+	// POSIX spelling, while a Windows host reads a drive path.
+	if runtime.GOOS == "windows" {
+		native := filepath.Join(t.TempDir(), "a b")
+		wantURI := "file:///" + strings.ReplaceAll(filepath.ToSlash(native), " ", "%20")
+		if got := PathToURI(native); got != wantURI {
+			t.Fatalf("PathToURI = %q, want %q", got, wantURI)
+		}
+		got, err = URIToPath(wantURI)
+		if err != nil || got != native {
+			t.Fatalf("URIToPath = %q, %v; want %q", got, err, native)
+		}
+	} else {
+		if got := PathToURI("/tmp/a b"); got != "file:///tmp/a%20b" {
+			t.Fatalf("PathToURI = %q", got)
+		}
+		got, err = URIToPath("file:///tmp/a%20b")
+		if err != nil || got != "/tmp/a b" {
+			t.Fatalf("URIToPath = %q, %v", got, err)
+		}
 	}
 	if _, err := URIToPath("http://x"); err == nil {
 		t.Fatal("URIToPath accepted a non-file scheme")

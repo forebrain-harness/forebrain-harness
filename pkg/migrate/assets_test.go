@@ -14,6 +14,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 // TestResolveProjectPathFourLevels exercises B5's ladder in isolation:
@@ -545,7 +546,7 @@ func buildFixtureClaudeProject(t *testing.T, home string) string {
 	claudeJSON := `{
   "mcpServers": {},
   "projects": {
-    "` + project + `": {
+    "` + escapeJSONPath(t, project) + `": {
       "mcpServers": {"caveman-shrink": {"type": "stdio", "command": "npx", "args": ["caveman-shrink"]}},
       "enabledMcpjsonServers": [],
       "disabledMcpjsonServers": ["off"]
@@ -766,7 +767,7 @@ func TestImportedPlanBecomesTheConversationsOwnPlan(t *testing.T) {
 func TestNativeSkillNotesListsOnlyTheAskedRoot(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetUserHome(t, home)
 	for _, dir := range []string{
 		filepath.Join(home, ".claude", "skills", "x"),
 		filepath.Join(project, ".claude", "skills", "y"),

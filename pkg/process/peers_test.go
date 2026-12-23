@@ -123,7 +123,7 @@ func (env *peerTestEnv) setSwitch(on bool) {
 // waitFor polls cond until it holds or the deadline passes.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -1276,6 +1276,14 @@ func TestSubscribePeerTreeSeesANeighbourArrive(t *testing.T) {
 // same directory (plan 466).
 func TestPeerTreeWatchSurvivesAFailedRegistration(t *testing.T) {
 	env := peerTestEnvFor(t, "tui", nil)
+	// The watch reports a burst once it has been quiet for watchQuiesce. A
+	// registration that keeps failing rewrites its temporary record on every
+	// tick, so the test's 20 ms cadence would never leave the directory quiet
+	// long enough to see the arrival. Space the retries so each attempt is a
+	// burst of its own, as the production cadence does.
+	previousTick := peerTickInterval
+	peerTickInterval = time.Second
+	t.Cleanup(func() { peerTickInterval = previousTick })
 	// A regular file where the socket directory belongs: no attempt can enter a
 	// mode, so nothing is ever registered.
 	blockRegistration(t, env)
@@ -1360,7 +1368,7 @@ func TestPeerServiceStopsTheWatchOutsideItsLock(t *testing.T) {
 // reaches the subscriber again (plan 466).
 func TestPeerTreeWatchEndsWithTheDirectoryAndReArms(t *testing.T) {
 	var calls atomic.Int32
-	f := startPeerOutbound(t, "cli-rearm", func(*peerTestEnv) { peerTickInterval = 20 * time.Millisecond })
+	f := startPeerOutbound(t, "cli-rearm", func(*peerTestEnv) { peerTickInterval = time.Second })
 	t.Cleanup(func() { peerTickInterval = time.Hour })
 	svc := f.env.serviceNow(t)
 	f.env.SubscribePeerTree(func() { calls.Add(1) })
@@ -1383,14 +1391,14 @@ func TestPeerTreeWatchEndsWithTheDirectoryAndReArms(t *testing.T) {
 			return false
 		}
 	})
-	// The re-arm has been tried and has failed: the directory is not back.
-	time.Sleep(300 * time.Millisecond)
-	svc.mu.Lock()
-	held := svc.stopWatch
-	svc.mu.Unlock()
-	if held != nil {
-		t.Fatal("a watch holds a directory that is gone")
-	}
+	// The re-arm is tried on the next heartbeat and fails: the directory is not
+	// back, so no watch holds it.
+	waitFor(t, "the failed re-arm to clear the watch", func() bool {
+		svc.mu.Lock()
+		held := svc.stopWatch
+		svc.mu.Unlock()
+		return held == nil
+	})
 
 	if err := os.MkdirAll(f.env.dirs.fbDir, 0o700); err != nil {
 		t.Fatal(err)

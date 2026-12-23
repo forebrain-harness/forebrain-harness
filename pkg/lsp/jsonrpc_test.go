@@ -451,8 +451,12 @@ func unreadPipe(t *testing.T) *os.File {
 		t.Fatalf("os.Pipe: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = w.Close()
+		// The read end goes first: that is what returns a write still parked on
+		// the pipe. Closing the write end over such a write waits for it, and a
+		// write Windows could not cancel — the race closeWriteSide keeps Close
+		// clear of — is only ever returned by the read end going away.
 		_ = r.Close()
+		_ = w.Close()
 	})
 	return w
 }

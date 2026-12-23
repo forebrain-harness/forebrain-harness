@@ -251,7 +251,7 @@ func TestRejectsLargeAndBinary(t *testing.T) {
 	if err := os.WriteFile(large, bytes.Repeat([]byte("a"), MaxDocumentBytes+1), 0o644); err != nil {
 		t.Fatalf("write large: %v", err)
 	}
-	withNUL := filepath.Join(dir, "nul.txt")
+	withNUL := filepath.Join(dir, "nul-byte.txt")
 	if err := os.WriteFile(withNUL, []byte("x\x00y\n"), 0o644); err != nil {
 		t.Fatalf("write nul: %v", err)
 	}

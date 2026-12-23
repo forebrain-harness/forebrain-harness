@@ -4103,7 +4103,7 @@ func TestSlashMenuPanelGroupsCommandsAndSkills(t *testing.T) {
 	want := []string{
 		"",
 		"  Commands",
-		"❯ /model    choose a model",
+		"> /model    choose a model",
 		"  /new      start a new chat",
 		"",
 		"  Skills",
@@ -4147,7 +4147,7 @@ func TestSlashMenuPanelScrollsTheSelectionIntoView(t *testing.T) {
 	want := []string{
 		"",
 		"  Commands",
-		"❯ /connect                        configure or switch LLM provider",
+		"> /connect                        configure or switch LLM provider",
 		"",
 		"  Skills",
 		"  /golang-continuous-integration  GitHub Actions CI/CD pipeline configuration",
@@ -4164,7 +4164,7 @@ func TestSlashMenuPanelScrollsTheSelectionIntoView(t *testing.T) {
 		"",
 		"",
 		"  Skills",
-		"❯ /golang-continuous-integration  GitHub Actions CI/CD pipeline configuration",
+		"> /golang-continuous-integration  GitHub Actions CI/CD pipeline configuration",
 		"                                  for Golang projects with workflow files for",
 		"                                  test, lint and coverage jobs",
 		"  ↑ 2 more",
@@ -5589,7 +5589,7 @@ func TestSubagentCardRowsAreTargetsOnlyOnTheirText(t *testing.T) {
 // user got there. Opening a subagent by clicking its card in the conversation
 // is one of those ways, and the roster used to keep its own selection — written
 // only by Up/Down — so the arrow stayed on the primary row while the screen
-// showed the subagent. The ❯ shows only while the roster holds the keyboard,
+// showed the subagent. The > shows only while the roster holds the keyboard,
 // so the cursor is read with the roster focused; without the focus the roster
 // marks no row, the caret in the composer being where the keyboard is.
 func TestRosterCursorFollowsTheViewOpenedByClickingACard(t *testing.T) {
@@ -5619,19 +5619,19 @@ func TestRosterCursorFollowsTheViewOpenedByClickingACard(t *testing.T) {
 	}
 
 	// The keyboard is in the composer: the composer shows its caret and the
-	// roster no ❯. With it on the roster the roster shows the ❯ and the
+	// roster no >. With it on the roster the roster shows the > and the
 	// composer no caret.
 	free := rosterBlock(false)
-	if strings.Contains(stripANSI(strings.Join(free.lines, "\n")), "❯") || free.cursorRow < 0 {
+	if strings.Contains(stripANSI(strings.Join(free.lines, "\n")), ">") || free.cursorRow < 0 {
 		t.Fatalf("with the keyboard in the composer: caret row %d, roster:\n%s", free.cursorRow, stripANSI(strings.Join(free.lines, "\n")))
 	}
-	if held := rosterBlock(true); held.cursorRow >= 0 || !strings.Contains(stripANSI(strings.Join(held.lines, "\n")), "❯") {
+	if held := rosterBlock(true); held.cursorRow >= 0 || !strings.Contains(stripANSI(strings.Join(held.lines, "\n")), ">") {
 		t.Fatalf("with the keyboard on the roster: caret row %d, roster:\n%s", held.cursorRow, stripANSI(strings.Join(held.lines, "\n")))
 	}
 
 	// The conversation is on screen: the cursor is on the primary row.
 	painted := rosterLines()
-	if !strings.Contains(painted, "❯ main") {
+	if !strings.Contains(painted, "> main") {
 		t.Fatalf("the primary row must carry the cursor while the conversation is shown:\n%s", painted)
 	}
 
@@ -5646,7 +5646,7 @@ func TestRosterCursorFollowsTheViewOpenedByClickingACard(t *testing.T) {
 	painted = rosterLines()
 	cursorRow := ""
 	for _, line := range strings.Split(painted, "\n") {
-		if strings.HasPrefix(line, "❯") {
+		if strings.HasPrefix(line, ">") {
 			cursorRow = line
 		}
 	}
@@ -5654,14 +5654,14 @@ func TestRosterCursorFollowsTheViewOpenedByClickingACard(t *testing.T) {
 		t.Fatalf("the cursor must follow the view onto the clicked subagent's row, got %q in:\n%s", cursorRow, painted)
 	}
 	// Exactly one row carries it.
-	if got := strings.Count(painted, "❯"); got != 1 {
+	if got := strings.Count(painted, ">"); got != 1 {
 		t.Fatalf("expected one cursor in the roster, got %d:\n%s", got, painted)
 	}
 
 	// Escaping back to the conversation returns it.
 	r.SetActiveView("")
 	painted = rosterLines()
-	if !strings.Contains(painted, "❯ main") {
+	if !strings.Contains(painted, "> main") {
 		t.Fatalf("returning to the conversation must bring the cursor back:\n%s", painted)
 	}
 }
@@ -5703,7 +5703,7 @@ func TestRosterCursorFollowsAClickedCardWhileTheRosterHasFocus(t *testing.T) {
 		t.Fatal("Down must move keyboard focus onto the roster")
 	}
 	painted := rosterLines()
-	if !strings.Contains(painted, "❯ main") {
+	if !strings.Contains(painted, "> main") {
 		t.Fatalf("focus must land on the primary row while the conversation is shown:\n%s", painted)
 	}
 
@@ -5718,7 +5718,7 @@ func TestRosterCursorFollowsAClickedCardWhileTheRosterHasFocus(t *testing.T) {
 	painted = rosterLines()
 	cursorRow := ""
 	for _, line := range strings.Split(painted, "\n") {
-		if strings.HasPrefix(line, "❯") {
+		if strings.HasPrefix(line, ">") {
 			cursorRow = line
 		}
 	}
@@ -5726,7 +5726,7 @@ func TestRosterCursorFollowsAClickedCardWhileTheRosterHasFocus(t *testing.T) {
 		t.Fatalf("the cursor must follow the view onto the clicked subagent's row, got %q in:\n%s", cursorRow, painted)
 	}
 	// Exactly one row carries it.
-	if got := strings.Count(painted, "❯"); got != 1 {
+	if got := strings.Count(painted, ">"); got != 1 {
 		t.Fatalf("expected one cursor in the roster, got %d:\n%s", got, painted)
 	}
 }

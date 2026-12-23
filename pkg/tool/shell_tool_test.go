@@ -17,7 +17,20 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
+
+// skipWithoutSandbox skips a case about leaving the sandbox on a machine whose
+// sandbox cannot run (Windows' POSIX shells cannot live under its restricted
+// token): the default call already runs on the host, so there is nothing to
+// escalate from and the behaviour under test does not exist.
+func skipWithoutSandbox(t *testing.T) {
+	t.Helper()
+	if !safety.SandboxAvailable() {
+		t.Skip("no usable sandbox on this machine")
+	}
+}
 
 func TestSandboxDenialReasonFallsBackToExecutionError(t *testing.T) {
 	reason := sandboxDenialReason(safety.SandboxDecision{UseSandbox: true}, safety.CommandResult{}, errors.New("permission denied"))
@@ -239,7 +252,7 @@ func TestShellToolAllowsReadOnlyPathInAdditionalRootInPlanMode(t *testing.T) {
 		t.Fatalf("NewShellTool: %v", err)
 	}
 
-	cmd := `rg -n "reasoning_end|reasoning|onReasoning|message_snapshot|op" ` + target
+	cmd := `rg -n "reasoning_end|reasoning|onReasoning|message_snapshot|op" ` + testkit.ShellQuote(target)
 	out, err := tool.Handle(planModeWriteCtx(home, "sid-rg-additional-root"), `{"command":`+mustJSON(t, cmd)+`}`)
 	if err != nil {
 		t.Fatalf("read-only rg under an additional root should run in plan mode: %v", err)
@@ -276,7 +289,7 @@ func TestShellToolAllowsReadOnlyPathFromCurrentRunGrantInPlanMode(t *testing.T) 
 		t.Fatalf("NewShellTool: %v", err)
 	}
 
-	cmd := `rg -n "reasoning_end|reasoning|onReasoning|message_snapshot|op" ` + target + ` | head -400`
+	cmd := `rg -n "reasoning_end|reasoning|onReasoning|message_snapshot|op" ` + testkit.ShellQuote(target) + ` | head -400`
 	ctx := WithRunID(planModeWriteCtx(home, "sid-rg-grant"), "run-rg-grant")
 	out, err := tool.Handle(ctx, `{"command":`+mustJSON(t, cmd)+`}`)
 	if err != nil {
@@ -302,12 +315,15 @@ func TestShellToolAllowsGitCCompoundReadOnlyCommandInPlanMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewShellTool: %v", err)
 	}
-	cmd := "git -C " + gitRoot + " status --short && git -C" + gitRoot + " rev-parse --show-toplevel"
+	quotedRoot := testkit.ShellQuote(gitRoot)
+	cmd := "git -C " + quotedRoot + " status --short && git -C " + quotedRoot + " rev-parse --show-toplevel"
 	out, err := tool.Handle(planModeWriteCtx(home, "sid-git-c"), `{"command":`+mustJSON(t, cmd)+`}`)
 	if err != nil {
 		t.Fatalf("read-only git -C compound command should run in plan mode: %v", err)
 	}
-	if !strings.Contains(out.(string), gitRoot) {
+	// git prints --show-toplevel with forward slashes even on Windows, and
+	// spells the directory the way the filesystem reports it.
+	if !strings.Contains(strings.ToLower(out.(string)), strings.ToLower(filepath.ToSlash(testkit.RealPath(t, gitRoot)))) {
 		t.Fatalf("unexpected git output: %s", out)
 	}
 }
@@ -396,6 +412,7 @@ func TestShellToolPreservesApprovedSandboxBypassForReadOnlyCommand(t *testing.T)
 }
 
 func TestShellToolActionHookIncludesSandboxPermissions(t *testing.T) {
+	skipWithoutSandbox(t)
 	st := NewState(t.TempDir())
 	var got map[string]any
 	st.SetActionHook(func(ctx context.Context, kind string, payload any) (string, bool, error) {
@@ -433,6 +450,7 @@ func TestShellToolActionHookIncludesSandboxPermissions(t *testing.T) {
 // approval was rejected with "approval update does not match the proposed
 // command prefix".
 func TestShellToolApprovalAmendmentSurvivesCommandRewrite(t *testing.T) {
+	skipWithoutSandbox(t)
 	st := NewState(t.TempDir())
 	var payload map[string]any
 	st.SetActionHook(func(ctx context.Context, kind string, p any) (string, bool, error) {
@@ -641,6 +659,7 @@ func TestShellToolRejectsJustificationWithoutSandboxPermissions(t *testing.T) {
 }
 
 func TestShellToolRejectsFreshSandboxOverrideOutsideOnRequest(t *testing.T) {
+	skipWithoutSandbox(t)
 	for _, policy := range []safety.ApprovalPolicy{
 		{Mode: safety.ApprovalUnlessTrusted},
 		{Mode: safety.ApprovalNever},
@@ -1183,11 +1202,42 @@ func TestShellNotifiesCodeIntel(t *testing.T) {
 // depend on whether the platform reports a temp directory by its physical path.
 func resolvedWorkingDir(t *testing.T, p string) string {
 	t.Helper()
+	p = nativeTestPath(p)
 	r, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return filepath.Clean(p)
 	}
 	return r
+}
+
+// nativeTestPath turns the POSIX spelling a Git Bash command prints
+// ("/c/Users/...") back into the native path it names. Tests compare a shell's
+// own `pwd`/`$HOME` output with a Go path; the shell writes its namespace, and
+// on Windows that is the MSYS mount prefix. MSYS mounts the user's temp
+// directory on /tmp as well, so a project under it is printed as "/tmp/...".
+func nativeTestPath(p string) string {
+	p = strings.TrimSpace(p)
+	if runtime.GOOS != "windows" || !strings.HasPrefix(p, "/") {
+		return p
+	}
+	if p == "/tmp" || strings.HasPrefix(p, "/tmp/") {
+		// Only where that is what /tmp holds: with no temp directory mounted
+		// there it is an ordinary directory of the MSYS root instead.
+		if native := filepath.Join(os.TempDir(), filepath.FromSlash(strings.TrimPrefix(p, "/tmp"))); fileExists(native) {
+			return native
+		}
+	}
+	if len(p) < 3 || p[2] != '/' {
+		return p
+	}
+	drive := p[1]
+	if drive >= 'a' && drive <= 'z' {
+		drive -= 'a' - 'A'
+	}
+	if drive < 'A' || drive > 'Z' {
+		return p
+	}
+	return string(drive) + ":\\" + strings.ReplaceAll(p[3:], "/", "\\")
 }
 
 // TestShellToolRunsInSessionWorkingDir pins that the shell's working directory
@@ -1872,9 +1922,12 @@ func TestBatchShellWithoutASandboxGetsNoConfigPointers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("HOME", userHome)
-	// Empty, so the config directory is deterministic off macOS too.
+	testutil.SetUserHome(t, userHome)
+	// The config directory is deterministic on every platform: XDG_CONFIG_HOME
+	// on Linux, APPDATA on Windows, and a path under the fake home elsewhere.
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "user-config"))
+	t.Setenv("APPDATA", filepath.Join(userHome, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(userHome, "AppData", "Local"))
 
 	st := NewState(workspace)
 	var asks atomic.Int32
@@ -2261,9 +2314,12 @@ func TestBatchShellKeepsTheUsersConfigurationReachable(t *testing.T) {
 	// The task's HOME is the test's own: os.UserHomeDir and os.UserConfigDir
 	// resolve the pointers from it, exactly as the gateway process resolves
 	// them from the operator's home.
-	t.Setenv("HOME", userHome)
-	// Empty, so the config directory is deterministic off macOS too.
+	testutil.SetUserHome(t, userHome)
+	// The config directory is deterministic on every platform: XDG_CONFIG_HOME
+	// on Linux, APPDATA on Windows, and a path under the fake home elsewhere.
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "user-config"))
+	t.Setenv("APPDATA", filepath.Join(userHome, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(userHome, "AppData", "Local"))
 
 	st := NewState(project)
 	shellTool, err := NewShellTool(st, &AgentToolRuntime{
@@ -2442,6 +2498,12 @@ func TestShellToolAsksBeforeLeavingTheSandbox(t *testing.T) {
 		{name: "escalated with no sandbox to leave", cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A machine whose sandbox cannot run has nothing to escalate from
+			// either: the default call already runs on the host.
+			wantAsks := tc.wantAsks
+			if wantAsks > 0 && !safety.SandboxAvailable() {
+				wantAsks = 0
+			}
 			st := NewState(workspace)
 			var asks atomic.Int32
 			st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
@@ -2457,10 +2519,10 @@ func TestShellToolAsksBeforeLeavingTheSandbox(t *testing.T) {
 			})
 			ctx := WithProjectRoot(context.Background(), workspace)
 			out, handleErr := tool.Handle(ctx, string(raw))
-			if got := asks.Load(); got != tc.wantAsks {
-				t.Fatalf("raised %d approval request(s), want %d (err=%v)", got, tc.wantAsks, handleErr)
+			if got := asks.Load(); got != wantAsks {
+				t.Fatalf("raised %d approval request(s), want %d (err=%v)", got, wantAsks, handleErr)
 			}
-			if tc.wantAsks > 0 {
+			if wantAsks > 0 {
 				var pending *RequiresActionError
 				if !errors.As(handleErr, &pending) {
 					t.Fatalf("err=%v, want a pending approval", handleErr)

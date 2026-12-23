@@ -15,6 +15,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 func quoteJSON(t *testing.T, s string) string {
@@ -1212,7 +1213,7 @@ func TestRunClaudeReadsTheChosenHome(t *testing.T) {
 // chosen home brings only its own projects and servers.
 func TestDiscoverClaudeReadsOnlyTheChosenHomesConfig(t *testing.T) {
 	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
+	testutil.SetUserHome(t, userHome)
 	if err := os.WriteFile(filepath.Join(userHome, ".claude.json"), []byte(`{"mcpServers":{"from-this-machine":{"command":"x"}},"projects":{"/this/machine/project":{"mcpServers":{"local":{"command":"y"}}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

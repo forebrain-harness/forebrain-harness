@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 func TestNormalizeToken(t *testing.T) {
@@ -46,7 +47,7 @@ func TestAgentSkillRoots_NoHome(t *testing.T) {
 }
 
 func TestAgentSkillRoots_WithHome(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetUserHome(t, t.TempDir())
 	roots := AgentSkillRoots("/home/user", "/home/user/workspace", safety.ProjectContext{})
 	// Without an explicitly trusted Git project: workspace/skills > home/skills
 	// > ~/.agents/skills > .system.

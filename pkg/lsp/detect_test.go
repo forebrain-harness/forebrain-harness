@@ -11,14 +11,28 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
-// writeExecutableScript creates a Unix shell script with the exec bit.
+// writeExecutableScript creates a Unix shell script with the exec bit. On
+// Windows the script is not a PE image: a .bat shim beside it, the shape
+// PATHEXT resolves the bare name to, runs it through the POSIX shell a Git
+// for Windows install provides.
 func writeExecutableScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		sh, ok := testkit.POSIXShellForWindows()
+		if !ok {
+			t.Skip("no POSIX shell (Git for Windows) is installed")
+		}
+		shim := "@\"" + sh + "\" \"%~dp0" + name + "\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, name+".bat"), []byte(shim), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return path
 }

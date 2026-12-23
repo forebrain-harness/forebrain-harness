@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
@@ -616,6 +617,10 @@ type runEventBus struct {
 	next  int64
 	subs  map[int64]*runEventSubscription
 	store *state.RunStore
+	// bindSeq orders bindings. A wall clock cannot: Windows' clock is coarse
+	// enough that two binds in one test share a timestamp, leaving the
+	// "most recently bound" answer to map iteration order.
+	bindSeq atomic.Uint64
 	// onRunEnded is told about a run's ending the moment it is persisted and
 	// before any page is delivered it. The scheduler uses it to settle a
 	// fire's record now rather than on its next tick; the hook carries
@@ -741,17 +746,17 @@ func (b *runEventBus) boundSessions() []string {
 	b.mu.RUnlock()
 	type bound struct {
 		session string
-		at      time.Time
+		order   uint64
 	}
 	live := make([]bound, 0, len(subs))
 	for _, sub := range subs {
 		sub.mu.RLock()
 		if sub.sessionID != "" {
-			live = append(live, bound{session: sub.sessionID, at: sub.boundAt})
+			live = append(live, bound{session: sub.sessionID, order: sub.bindOrder})
 		}
 		sub.mu.RUnlock()
 	}
-	sort.SliceStable(live, func(i, j int) bool { return live[i].at.After(live[j].at) })
+	sort.SliceStable(live, func(i, j int) bool { return live[i].order > live[j].order })
 	out := make([]string, 0, len(live))
 	for _, entry := range live {
 		if len(out) == 0 || out[len(out)-1] != entry.session {
@@ -768,13 +773,13 @@ type runEventSubscription struct {
 
 	mu        sync.RWMutex
 	sessionID string
-	// boundAt is when sessionID last changed, which is what orders the
-	// bindings: the latest one is the conversation the window is showing
-	// (plan 464).
-	boundAt  time.Time
-	paused   bool
-	buffer   []event.RunEvent
-	overflow bool
+	// bindOrder is the bus-wide sequence number of the last Bind or
+	// BindBuffered, which is what orders the bindings: the latest one is the
+	// conversation the window is showing (plan 464).
+	bindOrder uint64
+	paused    bool
+	buffer    []event.RunEvent
+	overflow  bool
 }
 
 const runEventBufferedTailLimit = 4096
@@ -788,7 +793,7 @@ func (sub *runEventSubscription) Bind(sessionID string) {
 	}
 	sub.mu.Lock()
 	sub.sessionID = strings.TrimSpace(sessionID)
-	sub.boundAt = time.Now()
+	sub.bindOrder = sub.bus.bindSeq.Add(1)
 	sub.mu.Unlock()
 }
 
@@ -801,7 +806,7 @@ func (sub *runEventSubscription) Unbind() {
 	}
 	sub.mu.Lock()
 	sub.sessionID = ""
-	sub.boundAt = time.Time{}
+	sub.bindOrder = 0
 	sub.paused = false
 	sub.buffer = nil
 	sub.overflow = false
@@ -816,7 +821,7 @@ func (sub *runEventSubscription) BindBuffered(sessionID string) {
 	}
 	sub.mu.Lock()
 	sub.sessionID = strings.TrimSpace(sessionID)
-	sub.boundAt = time.Now()
+	sub.bindOrder = sub.bus.bindSeq.Add(1)
 	sub.paused = true
 	sub.buffer = nil
 	sub.overflow = false

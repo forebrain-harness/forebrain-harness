@@ -93,6 +93,13 @@ func TestRecentFilesSourceCollectSummarizesRecentFileTouches(t *testing.T) {
 func TestGitContextSourceCollectSummarizesChanges(t *testing.T) {
 	dir := t.TempDir()
 	runGit(t, dir, "init")
+	// Git for Windows ships fsmonitor=true in its system config, so status and
+	// diff here would first spawn a daemon for a repo that did not exist a
+	// moment ago. Under a machine running the whole suite that once pushed the
+	// pair past the collector's shared 8-second budget, and the summary lost
+	// its diff sections. The daemon is this machine's doing, not the
+	// collector's subject, so the fixture turns it off.
+	runGit(t, dir, "config", "core.fsmonitor", "false")
 	runGit(t, dir, "config", "user.name", "Forebrain Harness Test")
 	runGit(t, dir, "config", "user.email", "forebrain@example.com")
 

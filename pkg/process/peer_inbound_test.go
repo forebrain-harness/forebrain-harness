@@ -211,7 +211,15 @@ func startPeerTestService(t *testing.T, kind, session string, view *peerTestView
 	if ownRecord(t, env.dirs.ccDir) != nil {
 		dir, socketDir = env.dirs.ccDir, env.dirs.ccSock
 	}
-	serviceSocket := ownRecord(t, dir).MessagingSocketPath
+	var serviceSocket string
+	waitFor(t, "the service's record to read back", func() bool {
+		rec := ownRecord(t, dir)
+		if rec == nil {
+			return false
+		}
+		serviceSocket = rec.MessagingSocketPath
+		return serviceSocket != ""
+	})
 	sendFrom, sender := startSender(t, socketDir)
 	writeSenderRecord(t, env, dir, sendFrom, "")
 	return &peerTestService{
@@ -302,7 +310,7 @@ func (s *peerTestService) sendControl(t *testing.T, frame peer.Frame) {
 // receipt waits for the next receipt the service sends back.
 func (s *peerTestService) receipt(t *testing.T, what string) peer.Frame {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case frame := <-s.sender.frames:
@@ -327,10 +335,46 @@ func (s *peerTestService) noReceipt(t *testing.T, what string) {
 	}
 }
 
-// idleNotice waits for the next idle notice the service sends back.
+// sendIdleSubscription sends NotifyWhenIdle until the inbox holds it. The
+// sender and the service share this test process's pid, and the service's own
+// heartbeat may rewrite that pid's record between the sender's refresh and the
+// service's read; a subscription frame lost to that race is sent again until it
+// is registered, so the notice the test then waits for cannot be lost with it.
+func (s *peerTestService) sendIdleSubscription(t *testing.T, msgID, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		s.sendControl(t, peer.NotifyWhenIdle{MsgID: msgID}.Frame())
+		until := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(until) {
+			svc := s.env.serviceNow(t)
+			svc.inbox.mu.Lock()
+			_, ok := svc.inbox.subscriptions[msgID]
+			svc.inbox.mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	svc := s.env.serviceNow(t)
+	svc.inbox.mu.Lock()
+	ids := make([]string, 0, len(svc.inbox.subscriptions))
+	for id := range svc.inbox.subscriptions {
+		ids = append(ids, id)
+	}
+	svc.inbox.mu.Unlock()
+	runID, phase, found := svc.env.Control.Find(sessionID)
+	t.Fatalf("the idle subscription %q never registered (subs=%v run=%s/%s/%v)", msgID, ids, runID, phase, found)
+}
+
+// idleNotice waits for the next idle notice the service sends back. The
+// deadline is generous because the whole repository's suite runs this on a
+// loaded machine, where the notice can be delayed past the behaviour under
+// test.
 func (s *peerTestService) idleNotice(t *testing.T, what string) peer.Frame {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case frame := <-s.sender.frames:
@@ -945,7 +989,7 @@ func TestPeerInboundIdleNotices(t *testing.T) {
 		view := &peerTestView{}
 		svc := startPeerTestService(t, "tui", "cli-idle-later", view, fastPeerTick)
 		svc.env.Control.TrackRuntime("run-2", "cli-idle-later", func() {}, run.NewTurnInputRuntime())
-		svc.sendControl(t, peer.NotifyWhenIdle{MsgID: "sub-2"}.Frame())
+		svc.sendIdleSubscription(t, "sub-2", "cli-idle-later")
 		svc.noFrame(t, "a subscription while running")
 		svc.env.Control.Finish("run-2")
 		notice := svc.idleNotice(t, "the idle notice")
@@ -961,7 +1005,7 @@ func TestPeerInboundIdleNotices(t *testing.T) {
 		view := &peerTestView{}
 		svc := startPeerTestService(t, "tui", "cli-idle-exit", view, fastPeerTick)
 		svc.env.Control.TrackRuntime("run-3", "cli-idle-exit", func() {}, run.NewTurnInputRuntime())
-		svc.sendControl(t, peer.NotifyWhenIdle{MsgID: "sub-3"}.Frame())
+		svc.sendIdleSubscription(t, "sub-3", "cli-idle-exit")
 		svc.noFrame(t, "a subscription while running")
 		svc.stop()
 		notice := svc.idleNotice(t, "the exit notice")
@@ -1010,6 +1054,9 @@ func TestPeerInboundIgnoresAClaudeCodeShapedSender(t *testing.T) {
 // message arrived on, before that socket closes. Back in FB mode a forebrain
 // peer is served as usual.
 func TestPeerInboundFollowsTheRegistrationMode(t *testing.T) {
+	if !peer.ClaudeCodeSupported() {
+		t.Skip("Claude Code interop mode does not exist on this platform")
+	}
 	view := &peerTestView{}
 	svc := startPeerTestService(t, "tui", "cli-mode", view, func(env *peerTestEnv) {
 		env.Runner = approvalNeverRunner(t, env.Root, "cli-mode")

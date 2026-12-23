@@ -904,6 +904,14 @@ func TestScopeDirectoriesStayWithinTheirOwnFolder(t *testing.T) {
 	}
 }
 
+// wantProjectKey is the project-directory name the identity rule derives from
+// a canonical root: every path separator becomes a dash, and so does the volume
+// colon, because the key names a directory and a colon is not a legal character
+// in a Windows directory name.
+func wantProjectKey(path string) string {
+	return strings.NewReplacer("/", "-", `\`, "-", ":", "-").Replace(filepath.Clean(path))
+}
+
 // TestProjectKeyEncodesTheWholeRoot pins the one project identity every
 // per-project directory in the workspace is named after: the absolute project
 // root with its separators turned into dashes.
@@ -921,7 +929,7 @@ func TestProjectKeyEncodesTheWholeRoot(t *testing.T) {
 	}
 
 	firstKey, secondKey := ProjectKey(first), ProjectKey(second)
-	if want := strings.ReplaceAll(first, string(filepath.Separator), "-"); firstKey != want {
+	if want := wantProjectKey(first); firstKey != want {
 		t.Fatalf("ProjectKey(%q) = %q, want %q", first, firstKey, want)
 	}
 	if firstKey == secondKey {
@@ -946,7 +954,7 @@ func TestProjectKeyIsTheDirectoryItselfNotItsGitRoot(t *testing.T) {
 	if got == ProjectKey(root) {
 		t.Fatalf("ProjectKey(%q) collapsed onto the enclosing checkout's key %q", nested, got)
 	}
-	if want := strings.ReplaceAll(nested, string(filepath.Separator), "-"); got != want {
+	if want := wantProjectKey(nested); got != want {
 		t.Fatalf("ProjectKey(nested) = %q, want the nested directory's own key %q", got, want)
 	}
 }
@@ -975,7 +983,7 @@ func TestProjectKeyTreatsAWorktreeAsItsOwnProject(t *testing.T) {
 	if got == ProjectKey(main) {
 		t.Fatalf("ProjectKey(worktree) collapsed onto the main checkout's key %q", got)
 	}
-	if want := strings.ReplaceAll(worktree, string(filepath.Separator), "-"); got != want {
+	if want := wantProjectKey(worktree); got != want {
 		t.Fatalf("ProjectKey(worktree) = %q, want the worktree's own key %q", got, want)
 	}
 }

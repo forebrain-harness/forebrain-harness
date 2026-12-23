@@ -200,6 +200,7 @@ func TestSubagentDispatchBirthsItsWorkerSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStateForTest: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	home := t.TempDir()
 	store := state.NewSessionStore(db, "main")
 	if err := store.Ensure(ctx, "session-1", "session-1"); err != nil {

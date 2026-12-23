@@ -265,7 +265,8 @@ func TestTransportSendsTheCacheAffinityHeaders(t *testing.T) {
 
 // The path rules are what a user configures, so each branch is asserted.
 func TestResolvePathRules(t *testing.T) {
-	home := filepath.Join("/srv", "forebrain-home")
+	home := filepath.Join(t.TempDir(), "forebrain-home")
+	absolute := filepath.Join(t.TempDir(), "credential-stores", "creds.json")
 	userHome, _ := os.UserHomeDir()
 	for _, tc := range []struct {
 		name       string
@@ -273,7 +274,7 @@ func TestResolvePathRules(t *testing.T) {
 		want       string
 	}{
 		{"default is auth.json in FOREBRAIN_HOME", "", filepath.Join(home, "auth.json")},
-		{"absolute path is used as given", "/etc/forebrain/creds.json", "/etc/forebrain/creds.json"},
+		{"absolute path is used as given", absolute, absolute},
 		{"relative path resolves against FOREBRAIN_HOME", "secrets/auth.json", filepath.Join(home, "secrets/auth.json")},
 		{"tilde expands to the user's home", "~/.codex/auth.json", filepath.Join(userHome, ".codex/auth.json")},
 		{"blank is treated as unset", "   ", filepath.Join(home, "auth.json")},
@@ -288,14 +289,15 @@ func TestResolvePathRules(t *testing.T) {
 
 func TestCredentialsPathUsesTheInstalledOverride(t *testing.T) {
 	t.Cleanup(func() { SetCredentialsPath("") })
-	home := filepath.Join("/srv", "forebrain-home")
+	home := filepath.Join(t.TempDir(), "forebrain-home")
+	override := filepath.Join(t.TempDir(), "credential-stores", "creds.json")
 
 	if got, want := CredentialsPath(home), filepath.Join(home, "auth.json"); got != want {
 		t.Fatalf("with no override CredentialsPath = %q, want %q", got, want)
 	}
-	SetCredentialsPath("/etc/forebrain/creds.json")
-	if got := CredentialsPath(home); got != "/etc/forebrain/creds.json" {
-		t.Fatalf("with an override CredentialsPath = %q", got)
+	SetCredentialsPath(override)
+	if got := CredentialsPath(home); got != override {
+		t.Fatalf("with an override CredentialsPath = %q, want %q", got, override)
 	}
 	SetCredentialsPath("")
 	if got, want := CredentialsPath(home), filepath.Join(home, "auth.json"); got != want {

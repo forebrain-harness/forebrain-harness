@@ -57,7 +57,7 @@ func TestProjectServersPanelGolden(t *testing.T) {
 		"Project servers",
 		"3 servers want to run in this project",
 		"MCP",
-		"❯ ● caveman-shrink",
+		"> ● caveman-shrink",
 		"● github",
 		"Language servers",
 		"● gopls",
@@ -68,7 +68,7 @@ func TestProjectServersPanelGolden(t *testing.T) {
 	// One entry reads as one server and a kind with no entries draws no group.
 	one := newProjectServersPanelState(sampleProjectServerItems()[2:])
 	plain := projectServerPanelPlain(one.panel(), 80)
-	requireInOrder(t, plain, "Project servers", "1 server wants to run in this project", "Language servers", "❯ ● gopls")
+	requireInOrder(t, plain, "Project servers", "1 server wants to run in this project", "Language servers", "> ● gopls")
 	for _, line := range plain {
 		if strings.Contains(line, "MCP") {
 			t.Fatalf("an empty MCP group must not be drawn:\n%s", strings.Join(plain, "\n"))

@@ -4802,7 +4802,7 @@ func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText
 		lines[i] = stripTerminalBells(lines[i])
 	}
 	if rosterVisible && cs.RosterFocused {
-		// The keyboard is on the roster, whose ❯ marks it: the composer shows
+		// The keyboard is on the roster, whose > marks it: the composer shows
 		// no caret, so there is one place the keyboard can be seen.
 		cursorRow = -1
 	}

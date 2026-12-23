@@ -54,7 +54,7 @@ func TestRendererMeasuresTextInOneWidthModel(t *testing.T) {
 	}
 	// The glyphs the pickers, rules, status rows and markdown tables are drawn
 	// from, plus a few ambiguous runes that arrive in model and user text.
-	for _, glyph := range []rune{'◆', '│', '❯', '●', '○', '─', '↑', '↓', '·', '…', '☆', '♥', '°', '→', '“', '±'} {
+	for _, glyph := range []rune{'◆', '│', '>', '●', '○', '─', '↑', '↓', '·', '…', '☆', '♥', '°', '“', '±'} {
 		if got, want := runewidth.RuneWidth(glyph), lipgloss.Width(string(glyph)); got != want {
 			t.Errorf("%q: go-runewidth says %d cells, lipgloss says %d", glyph, got, want)
 		}
@@ -5894,7 +5894,8 @@ func TestRendererSkillReadCardUsesDedicatedHeaderAndProjectRelativeSource(t *tes
 	}, "tool", "214")
 	plain := stripANSI(out.String())
 	compact := strings.Join(strings.Fields(plain), "")
-	for _, want := range []string{"●Skillreview1.2s", "└Loadedfrom" + filepath.Join(".forebrain", "skills", "review", "SKILL.md")} {
+	// The card names the source with the slash form skill paths are written in.
+	for _, want := range []string{"●Skillreview1.2s", "└Loadedfrom" + filepath.ToSlash(filepath.Join(".forebrain", "skills", "review", "SKILL.md"))} {
 		if !strings.Contains(compact, want) {
 			t.Fatalf("skill card missing %q:\n%s", want, plain)
 		}
@@ -6330,7 +6331,7 @@ func TestRendererAgentRosterRendersRowsAndSelectedMarker(t *testing.T) {
 	lines := formatAgentRosterLines(snapshot, false, 0, 120)
 	got := strings.Join(lines, "\n")
 	// A row is named by what it is, not by the uuid it is keyed on.
-	for _, want := range []string{"❯ plan-reviewer", "  explore"} {
+	for _, want := range []string{"> plan-reviewer", "  explore"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("unfocused roster missing %q in %q", want, got)
 		}
@@ -6361,7 +6362,7 @@ func TestRendererAgentRosterRendersRowsAndSelectedMarker(t *testing.T) {
 	// The cursor moves with the selection, and only one row ever carries it.
 	lines = formatAgentRosterLines(snapshot, true, 1, 120)
 	got = strings.Join(lines, "\n")
-	for _, want := range []string{"  plan-reviewer", "❯ explore"} {
+	for _, want := range []string{"  plan-reviewer", "> explore"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("focused roster missing %q in %q", want, got)
 		}
@@ -8115,12 +8116,12 @@ func TestViewportComposerRendersRosterBelowFooterOnlyForRunningSubagent(t *testi
 	plain = stripANSI(strings.Join(block.lines, "\n"))
 	footerIdx := strings.Index(plain, "m")
 	blankIdx := strings.Index(plain, "\n\n")
-	// The cursor row (index 0, focused) is primary → "❯ primary" with hint.
-	rosterIdx := strings.Index(plain, "❯ primary")
+	// The cursor row (index 0, focused) is primary → "> primary" with hint.
+	rosterIdx := strings.Index(plain, "> primary")
 	if footerIdx < 0 || blankIdx < 0 || rosterIdx < 0 || !(footerIdx < blankIdx && blankIdx < rosterIdx) {
 		t.Fatalf("expected footer before roster, got %q", plain)
 	}
-	if !strings.Contains(plain, "\n\n❯ primary") {
+	if !strings.Contains(plain, "\n\n> primary") {
 		t.Fatalf("expected blank separator directly before selected roster row, got %q", plain)
 	}
 	// The subagent row is named by what it is, with what it is working on

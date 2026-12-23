@@ -17,6 +17,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -52,7 +53,7 @@ func TestProcessToolResultJSONPersistsLargeTextOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProcessToolResultJSON error: %v", err)
 	}
-	if !strings.Contains(got, "saved to") || !strings.Contains(got, "state/mcp-results") {
+	if !strings.Contains(got, "saved to") || !strings.Contains(got, filepath.Join("state", "mcp-results")) {
 		t.Fatalf("expected persisted output instructions, got: %s", got)
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "mcp-docs_server-search-*.json"))
@@ -156,7 +157,7 @@ func TestToolResultContentReturnsImageParts(t *testing.T) {
 	if strings.Contains(text, base64.StdEncoding.EncodeToString(png)) {
 		t.Fatalf("base64 leaked into the text envelope")
 	}
-	if !strings.Contains(text, dir) {
+	if !strings.Contains(text, testkit.JSONPath(t, dir)) {
 		t.Fatalf("saved path not under the injected results dir %q: %q", dir, text)
 	}
 	captured, ok := tool.ToolCompletionFromContext(ctx)
@@ -260,7 +261,7 @@ func TestToolResultContentDegradesUnsendableImageBlock(t *testing.T) {
 	if !strings.Contains(text, "was not sent as an image") || !strings.Contains(text, "webp cannot be downscaled") {
 		t.Fatalf("degraded block line missing reason: %q", text)
 	}
-	if !strings.Contains(text, dir) {
+	if !strings.Contains(text, testkit.JSONPath(t, dir)) {
 		t.Fatalf("degraded line does not name the saved path: %q", text)
 	}
 	// The webp was persisted before the part was attempted — the degraded
@@ -325,7 +326,7 @@ func TestToolResultContentReturnsPartsForEmbeddedImageResource(t *testing.T) {
 		t.Fatalf("expected one image part, got %d in %#v", images, parts)
 	}
 	text := llm.TextContent(parts...)
-	if !strings.Contains(text, "Binary content saved to") || !strings.Contains(text, dir) {
+	if !strings.Contains(text, "Binary content saved to") || !strings.Contains(text, testkit.JSONPath(t, dir)) {
 		t.Fatalf("text envelope missing the saved-path line under %q: %q", dir, text)
 	}
 	if strings.Contains(text, base64.StdEncoding.EncodeToString(png)) {

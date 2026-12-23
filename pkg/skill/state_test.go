@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 func TestDiscoverAnnotatesShadowedSkills(t *testing.T) {
@@ -68,6 +69,7 @@ body
 }
 
 func TestDiscoverNoShadowsForUniqueNames(t *testing.T) {
+	testutil.SetUserHome(t, t.TempDir())
 	home := t.TempDir()
 	skillDir := filepath.Join(home, "skills", "unique-skill")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {

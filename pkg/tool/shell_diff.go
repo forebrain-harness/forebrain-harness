@@ -748,6 +748,12 @@ func (r *shellDiffRepo) noteLarge(newLarge map[string]string, rel, sig string, l
 // shellDiffParentDirsReal reports whether every directory between top and
 // abs's parent is a real directory (not a symlink), caching per snapshot.
 func shellDiffParentDirsReal(abs, top string, cache map[string]bool) bool {
+	// git prints a work-tree root with forward slashes even on Windows, while
+	// the paths this walks are native. Without one spelling the comparison
+	// never reaches top and every file is dropped as if its parents were
+	// missing.
+	abs = filepath.Clean(abs)
+	top = filepath.Clean(top)
 	dir := filepath.Dir(abs)
 	for dir != top {
 		if dir == string(filepath.Separator) || len(dir) <= len(top) {

@@ -17,6 +17,9 @@
                                       install-assets)
     vendor/{triple}/bin/fonts/       (CJK fallback fonts, as install-assets
                                       ships them)
+    vendor/{triple}/bin/console-fonts/ (Windows only: the font the TUI's icons
+                                      need in a classic console window; see
+                                      fetch-console-fonts)
     vendor/{triple}/bin/browser-extension/ (the Chrome extension, copied into
                                       the forebrain home by `forebrain browser
                                       install`; built from editors/chrome here)
@@ -54,7 +57,9 @@
   beside the binary and the binary is linked with an rpath that reaches it
   there (@loader_path on darwin, $ORIGIN on linux; Windows finds a DLL next to
   the .exe). The CJK fallback fonts are fetched once by
-  scripts/fetch-pdfium-fonts.sh and ship as the "fonts" asset.
+  scripts/fetch-pdfium-fonts.sh and ship as the "fonts" asset. The console font
+  (scripts/fetch-console-fonts.sh) is fetched when a windows target is built
+  and ships with it alone, as the "console-fonts" asset.
 
   The VS Code panel extension is packaged here too, by
   scripts/build-vscode-release-ext.sh (webview + host, with its own typecheck
@@ -494,6 +499,12 @@ New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 # The CJK fallback fonts are one target-independent set; fetch them once so
 # install-assets.sh (per target, below) ships them as the "fonts" asset.
 Invoke-Script 'fetch-pdfium-fonts.sh'
+# The console font ships with the windows packages alone, so only a run that
+# builds one fetches it.
+# case " $TARGETS " in *" windows/"*) scripts/fetch-console-fonts.sh ;; esac
+if (($targets -split '\s+' | Where-Object { $_ }) -match '^windows/') {
+  Invoke-Script 'fetch-console-fonts.sh'
+}
 
 function Get-Triple([string]$Target) {
   switch ($Target) {
@@ -598,10 +609,11 @@ function Build-Target([string]$Target) {
   if ($goos -eq 'windows') { $pdfiumSrc = Join-Path $pdfiumDir "bin/$pdfiumLibGlob" }
   Copy-Item -LiteralPath $pdfiumSrc -Destination $binDir -Force
   # The dictionary, the model catalog and the CJK fonts ship in the same package
-  # as the binary, so one install puts them all where forebrain reads them.
+  # as the binary, so one install puts them all where forebrain reads them. The
+  # target is named so the console font rides with the windows package alone.
   Invoke-WithEnv $cgoEnv {
     Invoke-Script 'install-dictionary.sh' @($binDir)
-    Invoke-Script 'install-assets.sh' @($binDir)
+    Invoke-Script 'install-assets.sh' @($binDir, $goos)
   }
   # The Chrome extension rides in the same package: `forebrain browser install`
   # copies it into the forebrain home from beside the binary when --from is not

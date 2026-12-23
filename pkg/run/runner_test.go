@@ -911,6 +911,11 @@ func mcpLoadTestRunner(t *testing.T, servers ...appcfg.MCPServerConfig) *Runner 
 	r := &Runner{Deps: &Deps{Home: t.TempDir(), MCPServers: servers}}
 	r.tools = tool.NewState()
 	r.mcpReg = mcp.NewRegistry()
+	// The fixture servers are child processes. Closing the runner is what
+	// stops them; without it the fixture exe is still executing when the
+	// test's temp directory is removed, and Windows refuses to delete a
+	// running image.
+	t.Cleanup(func() { _ = r.Close() })
 	return r
 }
 

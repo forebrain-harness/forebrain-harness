@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the runtime assets (models.json) beside a forebrain binary.
 #
-#   scripts/install-assets.sh <bin-dir>
+#   scripts/install-assets.sh <bin-dir> [target-goos]
 #
 # The runtime reads models.json from <bin-dir> — the directory holding the
 # forebrain executable — and from nowhere else; it is not compiled into the
@@ -14,17 +14,26 @@
 # installed into $FOREBRAIN_HOME and no runtime download (owner 2026-11-09).
 # A user's capability changes live in the model configuration (web 设置 › 模型).
 #
-# The list and the copying live in Go (llm.InstallAssets, cmd/installassets),
+# The target GOOS is this system's unless a cross-build names the one its
+# binary runs on: the assets marked for a platform — the console font, which
+# only a Windows binary ships — ride only with it.
+#
+# The list and the copying live in Go (llm.InstallAssetsFor, cmd/installassets),
 # so this only runs that.
 
 set -euo pipefail
 
-if [ "$#" -ne 1 ]; then
-  echo "usage: $0 <bin-dir>" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "usage: $0 <bin-dir> [target-goos]" >&2
   exit 2
 fi
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$1"
 BIN_DIR="$(cd "$1" && pwd)"
-cd "$ROOT_DIR" && go run ./cmd/installassets "$BIN_DIR"
+cd "$ROOT_DIR"
+if [ "$#" -eq 2 ]; then
+  go run ./cmd/installassets "$BIN_DIR" "$2"
+else
+  go run ./cmd/installassets "$BIN_DIR"
+fi

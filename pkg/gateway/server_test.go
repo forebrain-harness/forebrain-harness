@@ -102,7 +102,7 @@ body`), 0o600))
 
 	// The agent's own skill routes work in no project: a project
 	// destination belongs to that project's space.
-	reqBody := strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"project","skill":"pptx","name":"pptx-installed"}`)
+	reqBody := strings.NewReader(`{"source_ref":"` + testkit.JSONPath(t, testkit.FileURL(src)) + `","dest":"project","skill":"pptx","name":"pptx-installed"}`)
 	req, err := http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()
@@ -110,7 +110,7 @@ body`), 0o600))
 	require.NotEqual(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "no project root")
 
-	reqBody = strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
+	reqBody = strings.NewReader(`{"source_ref":"` + testkit.JSONPath(t, testkit.FileURL(src)) + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
 	req, err = http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr = httptest.NewRecorder()
@@ -217,7 +217,7 @@ body`), 0o600))
 	require.NoError(t, err, string(out))
 
 	s := &Server{Home: home, Env: bindGatewayEnv(t, home)}
-	reqBody := strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"workspace"}`)
+	reqBody := strings.NewReader(`{"source_ref":"` + testkit.JSONPath(t, testkit.FileURL(src)) + `","dest":"workspace"}`)
 	req, err := http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()
@@ -259,7 +259,7 @@ body`), 0o600))
 	defer unsub()
 
 	s := &Server{Home: home, Notifier: notifier, Env: bindGatewayEnv(t, home)}
-	reqBody := strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
+	reqBody := strings.NewReader(`{"source_ref":"` + testkit.JSONPath(t, testkit.FileURL(src)) + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
 	req, err := http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()

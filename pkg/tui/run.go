@@ -29,7 +29,7 @@ import (
 	"golang.org/x/term"
 )
 
-var tuiReadInputEvents = readInputEvents
+var tuiReadInputEvents = readInputEventsAt
 
 func Run(ctx context.Context, opts Options) error {
 	if opts.Session == nil {
@@ -47,6 +47,9 @@ func Run(ctx context.Context, opts Options) error {
 	if errOut == nil {
 		errOut = os.Stderr
 	}
+	// The file the terminal is, before the writers that layer on it: what the
+	// console font is settled against.
+	rawOut := out
 	out = newTTYNewlineWriter(out)
 	errOut = newTTYNewlineWriter(errOut)
 	var ttySession *rawTerminalSession
@@ -65,6 +68,11 @@ func Run(ctx context.Context, opts Options) error {
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		if tty, ttyErr := newRawTerminalSession(f); ttyErr == nil && tty != nil {
 			ttySession = tty
+			// The font goes back last: after the terminal is handed back and
+			// everything meant for the user is on the screen, so a font change
+			// reflowing the buffer moves none of it.
+			consoleFont := prepareConsoleFont(rawOut)
+			defer consoleFont.Restore()
 			_, _ = fmt.Fprint(out, enableBracketedPasteSeq+enableFocusReportingSeq+setComposerCursorColorSeq+enableMouseSeq)
 			defer func() {
 				shutdownTerminalInput(out, ttySession, cancelInput)
@@ -176,7 +184,7 @@ func Run(ctx context.Context, opts Options) error {
 	state.inputHistoryStore = historyStore
 	inputCtx, stopInput := context.WithCancel(ctx)
 	cancelInput = stopInput
-	events := tuiReadInputEvents(inputCtx, in, outSync, ttySession, historyStore)
+	events := tuiReadInputEvents(inputCtx, in, outSync, ttySession, historyStore, renderer.nowForEvent)
 	readLine := func(ctx context.Context) (string, error) {
 		for {
 			select {
@@ -2115,7 +2123,7 @@ type streamState struct {
 	// the roster panel via Down. While false the keyboard is in the composer:
 	// arrows control input history as usual, the roster marks no row and shows
 	// no per-row hint, and Enter/x on the roster are inert until focus is
-	// entered. While true the roster's ❯ marks the keyboard and the composer
+	// entered. While true the roster's > marks the keyboard and the composer
 	// shows no caret; editing the composer hands the keyboard back
 	// (releaseRosterFocusForEdit). The row the focused cursor points at is the
 	// renderer's (Renderer.RosterCursorRow), keyed by agent so it follows the
@@ -2905,7 +2913,7 @@ func (s *streamState) syncComposerToView(renderer *Renderer) {
 		// Entering a subagent's view, however the user got there — a click on
 		// its card, Enter on its roster row — the keyboard is on that agent's
 		// row of the roster: the renderer carried the roster's cursor onto the
-		// view, and the focus is what makes the cursor a ❯ with its hint and
+		// view, and the focus is what makes the cursor a > with its hint and
 		// takes the caret off the composer. A view whose row has left the roster
 		// (a finished subagent, still opened from its card) has no row to hold it.
 		s.agentRosterFocused = true

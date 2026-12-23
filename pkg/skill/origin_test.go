@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 // The one table: what the runtime walks, what every listing classifies by,
@@ -14,7 +15,7 @@ import (
 // userSkillDirs shows up here, which is the reminder to keep this expectation
 // in step with it.
 func TestSkillLayersAreTheOneOrderedTable(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetUserHome(t, t.TempDir())
 	home := t.TempDir()
 	ws := t.TempDir()
 	repo := CanonicalSkillPath(t.TempDir())
@@ -74,7 +75,7 @@ func writeOriginLayout(t *testing.T, home, ws, repo, userHome string) map[string
 // with where the runtime loaded a skill from.
 func TestDiscoverClassifiesByTheRootFound(t *testing.T) {
 	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
+	testutil.SetUserHome(t, userHome)
 	home := t.TempDir()
 	ws := t.TempDir()
 	repo := t.TempDir()
@@ -107,7 +108,7 @@ func TestDiscoverClassifiesByTheRootFound(t *testing.T) {
 // stays out entirely.
 func TestScannerNeverDescendsIntoDotDirectories(t *testing.T) {
 	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
+	testutil.SetUserHome(t, userHome)
 	home := t.TempDir()
 	ws := t.TempDir()
 	writeSkill(t, filepath.Join(userHome, ".codex", "skills", systemSkillsDirName, "imagegen"), "imagegen")
@@ -128,7 +129,7 @@ func TestScannerNeverDescendsIntoDotDirectories(t *testing.T) {
 // name, because the built-in directory is scanned as the lowest-priority root
 // instead of being descended into from the shared root above it.
 func TestUserInstalledSkillOutranksBuiltin(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetUserHome(t, t.TempDir())
 	home := t.TempDir()
 	ws := t.TempDir()
 	sharedDir := writeSkill(t, filepath.Join(home, "skills", "frontend-design"), "frontend-design")
@@ -187,7 +188,7 @@ func TestUserInstalledSkillOutranksBuiltin(t *testing.T) {
 // agrees.
 func TestShadowAnnotationNamesTheLoadedCopy(t *testing.T) {
 	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
+	testutil.SetUserHome(t, userHome)
 	home := t.TempDir()
 	ws := t.TempDir()
 	repo := t.TempDir()
@@ -250,7 +251,7 @@ func TestShadowAnnotationNamesTheLoadedCopy(t *testing.T) {
 // same directory never carries two different layers in the two listings.
 func TestHubListsTheSameLayersAsDiscovery(t *testing.T) {
 	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
+	testutil.SetUserHome(t, userHome)
 	home := t.TempDir()
 	ws := t.TempDir()
 	repo := t.TempDir()

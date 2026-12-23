@@ -46,6 +46,10 @@ func importOpenForTest(t *testing.T, home string) *Environment {
 	}
 	resetProcessWideInstalls(t)
 	resetProcessWideInstalls(t)
+	// The home is the caller's temp directory, and Windows cannot remove a
+	// SQLite file whose handle is still open: every environment this helper
+	// opens is closed before the test's own cleanup runs.
+	t.Cleanup(env.Close)
 	return env
 }
 

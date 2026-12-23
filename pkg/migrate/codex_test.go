@@ -14,6 +14,12 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 )
 
+// escapeTOMLString renders a path as the body of a TOML basic string: every
+// backslash is an escape introducer there, so Windows paths must double them.
+func escapeTOMLString(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
+}
+
 // fixtureCodexHome builds a Codex home around the static fixtures: one
 // rollout, config.toml with enabled/disabled MCP and plugins, history, and a
 // non-empty AGENTS.md. The project root it references is created on disk so
@@ -41,7 +47,7 @@ func buildFixtureCodexHome(t *testing.T) *fixtureCodexHome {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixed := strings.ReplaceAll(string(body), "/tmp/codex-proj", project)
+	fixed := strings.ReplaceAll(string(body), "/tmp/codex-proj", escapeTOMLString(project))
 	if err := os.WriteFile(cfgPath, []byte(fixed), 0o644); err != nil {
 		t.Fatal(err)
 	}

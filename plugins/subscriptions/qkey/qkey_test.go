@@ -201,6 +201,7 @@ func TestPlatformIdentity(t *testing.T) {
 func TestStateDirResolution(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("LOCALAPPDATA", "")
 	cases := []struct {

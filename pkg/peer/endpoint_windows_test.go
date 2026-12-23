@@ -627,11 +627,21 @@ func makeSymlink(t *testing.T, target, link string) {
 // deadPID runs a short-lived child and returns the pid once it has exited.
 func deadPID(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command("cmd", "/c", "exit", "0")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("the child that should exit did not: %v", err)
+	// Windows reuses process ids quickly under load: the child may be gone
+	// while another process already owns its number. Ask again until a pid the
+	// liveness reader itself reports absent comes back.
+	for attempt := 0; attempt < 10; attempt++ {
+		cmd := exec.Command("cmd", "/c", "exit", "0")
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("the child that should exit did not: %v", err)
+		}
+		pid := cmd.Process.Pid
+		if _, ok := ProcStart(pid); !ok {
+			return pid
+		}
 	}
-	return cmd.Process.Pid
+	t.Skip("every exited child's pid was reused before the assertion could run")
+	return 0
 }
 
 // psStart has no ps to ask here: Windows keeps a process's start time in its
@@ -716,6 +726,9 @@ func TestWindowsServerServesOnlyThisUsersPipe(t *testing.T) {
 	restore := setPeerIdentity(func(endpointConn) (int, string, bool) {
 		return os.Getpid(), "S-1-5-21-1-2-3-4", true
 	})
+	// A failure below must not leave the stand-in identity in force for the
+	// rest of the package's tests.
+	defer restore()
 	// A raw connection writes a well-formed frame, as a foreign peer would:
 	// Send refuses such a peer itself, and this case is about the server.
 	conn, err := dialEndpoint(context.Background(), server.Path)
@@ -729,7 +742,11 @@ func TestWindowsServerServesOnlyThisUsersPipe(t *testing.T) {
 	}
 	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := conn.Write(append(line, '\n')); err != nil {
-		t.Fatalf("writing the frame: %v", err)
+		// The server drops a foreign peer as soon as the connection is
+		// accepted; on Windows the write racing that close reports a pipe
+		// being closed. The drop is the refusal this test proves, and the
+		// collector check below is what proves nothing was served.
+		t.Logf("writing the refused frame: %v", err)
 	}
 	select {
 	case in := <-collector.ch:
@@ -895,8 +912,14 @@ func TestWindowsAliveUsesPipeProbe(t *testing.T) {
 	if err := server.Close(); err != nil {
 		t.Fatalf("closing the server: %v", err)
 	}
-	if Alive(Record{PID: os.Getpid(), ProcStart: start, PIDDomain: PIDDomain(), MessagingSocketPath: server.Path}) {
-		t.Fatal("a record whose pipe is gone is alive")
+	// A pipe name can take a moment to disappear after its listener closes;
+	// liveness is the eventual answer, not an instantaneous one.
+	deadline := time.Now().Add(5 * time.Second)
+	for Alive(Record{PID: os.Getpid(), ProcStart: start, PIDDomain: PIDDomain(), MessagingSocketPath: server.Path}) {
+		if time.Now().After(deadline) {
+			t.Fatal("a record whose pipe is gone is alive")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -71,8 +72,11 @@ func escapeRuleContent(s string) string {
 //
 // Matching is anchored: the pattern must consume the entire candidate path.
 func pathWildcardMatch(pattern, input string) bool {
-	patSegs := strings.Split(pattern, "/")
-	inSegs := strings.Split(input, "/")
+	// Rules are written with "/" (the form a user types and a config file
+	// keeps), while a Windows caller hands over native paths. Normalize both
+	// sides so a rule matches the file it names on every platform.
+	patSegs := strings.Split(filepath.ToSlash(pattern), "/")
+	inSegs := strings.Split(filepath.ToSlash(input), "/")
 	return matchPathSegments(patSegs, inSegs)
 }
 
@@ -111,6 +115,11 @@ func segmentGlobMatch(pattern, segment string) bool {
 		return true
 	}
 	if !strings.ContainsAny(pattern, "*?[") {
+		// Windows paths are case-insensitive, so a deny rule naming a
+		// directory must cover it however the caller spelled it.
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(pattern, segment)
+		}
 		return pattern == segment
 	}
 	p := []rune(pattern)

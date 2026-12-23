@@ -32,7 +32,7 @@ func TestTabbedPickerPanelGolden(t *testing.T) {
 		"  Run or manage skills",
 		"  Project 2   Shared 1   Manage",
 		"",
-		"❯ alpha" + strings.Repeat(" ", 11) + "First skill.",
+		"> alpha" + strings.Repeat(" ", 11) + "First skill.",
 		"  beta-long-name  A description long enough to wrap onto a second row at this",
 		strings.Repeat(" ", 18) + "width.",
 		"",
@@ -173,7 +173,7 @@ func TestTabbedPickerMultiSelectChecksAcrossTabs(t *testing.T) {
 	for _, line := range lines {
 		joined += stripANSI(line) + "\n"
 	}
-	if !strings.HasPrefix(joined, "  Skills\n") || !strings.Contains(joined, "❯ ● alpha") || !strings.Contains(joined, "  ○ beta-long-name") {
+	if !strings.HasPrefix(joined, "  Skills\n") || !strings.Contains(joined, "> ● alpha") || !strings.Contains(joined, "  ○ beta-long-name") {
 		t.Fatalf("multi rows missing their check boxes:\n%s", joined)
 	}
 	if !strings.Contains(joined, "space to select") {
@@ -269,8 +269,8 @@ func TestTabbedPickerFilterBarGolden(t *testing.T) {
 		got = append(got, stripANSI(line))
 	}
 	want := append([]string{"  Skills", "  All 9   More 1"}, "")
-	want = append(want, filterBarPlain(40, "⌕", "Type to filter")...)
-	want = append(want, "", "❯ alpha")
+	want = append(want, filterBarPlain(40, panelFilterGlyph, "Type to filter")...)
+	want = append(want, "", "> alpha")
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("panel head =\n%q\nwant\n%q", got, want)
 	}

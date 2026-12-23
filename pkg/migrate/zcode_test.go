@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
 // fixtureZCodeHome is a ZCode home built from scratch: a session database with
@@ -89,7 +91,7 @@ func buildFixtureZCodeHome(t *testing.T) *fixtureZCodeHome {
     "z_off": {"type": "stdio", "command": "/bin/off", "enabled": false}
   }},
   "plugins": {"enabledPlugins": {"p1@ext-mk": true, "github@zcode-plugins-official": true}},
-  "skills": {"roots": ["`+f.root+`/extra-skills"]}
+  "skills": {"roots": ["`+filepath.ToSlash(f.root)+`/extra-skills"]}
 }`)
 
 	// The plugins: a bundled one, an enabled external one whose MCP entries
@@ -696,7 +698,7 @@ func TestSourceRootPromptZCode(t *testing.T) {
 // project-level servers, the plan files and the user instruction file.
 func TestDiscoverZCodeReadsSessionsMemoriesPluginsAndMCP(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -821,7 +823,7 @@ func TestDiscoverZCodeReadsSessionsMemoriesPluginsAndMCP(t *testing.T) {
 // entries and its memories, and says what it could not read.
 func TestDiscoverZCodeWithoutDatabaseStillListsAssets(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	if err := os.Remove(fixture.dbPath); err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +851,7 @@ func TestDiscoverZCodeWithoutDatabaseStillListsAssets(t *testing.T) {
 // children are left out — and they come back when the product lets go.
 func TestZCodeRunningSessionsReturnOnceZCodeIsIdle(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	data, err := discoverZCode(fixture.root)
 	if err != nil {
 		t.Fatal(err)
@@ -905,7 +907,7 @@ func TestZCodeRunningSessionsReturnOnceZCodeIsIdle(t *testing.T) {
 // own configuration names no server at all.
 func TestZCodeUserMCPFallsBackToAgentsFileOnlyWhenZCodeHasNone(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	agents := filepath.Join(fixture.home, ".agents", "mcp.json")
 	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
 		t.Fatal(err)
@@ -946,7 +948,7 @@ func TestZCodeUserMCPFallsBackToAgentsFileOnlyWhenZCodeHasNone(t *testing.T) {
 // the input history lines and the MCP entries a run would read.
 func TestZCodeSourceCountsMatchesFixture(t *testing.T) {
 	fixture := buildFixtureZCodeHome(t)
-	t.Setenv("HOME", fixture.home)
+	testutil.SetUserHome(t, fixture.home)
 	counts, err := zcodeSourceCounts(fixture.root)
 	if err != nil {
 		t.Fatal(err)

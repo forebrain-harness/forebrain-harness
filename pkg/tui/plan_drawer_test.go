@@ -1057,7 +1057,9 @@ func TestPlanDrawerWorkedForRowHoverHighlightsOnlyTheToken(t *testing.T) {
 	drainCaretRequest()
 
 	move := func(col, row int) {
-		r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: time.Now()})
+		// The paint's own timestamp, not the wall clock: Windows can hand out
+		// the same reading for a paint and an event read right after it.
+		r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: latestPaintTime(r)})
 	}
 	hoverSeq := "\x1b[48;5;" + hoverBackgroundColor + "m"
 	move(firstCol+1, firstRow)
@@ -1428,7 +1430,7 @@ func TestPlanDrawerHoverCloseControl(t *testing.T) {
 	plainTitle := r.vpPainted[0]
 
 	move := func(col, row int) {
-		r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: time.Now()})
+		r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: latestPaintTime(r)})
 	}
 	move(closeCell, 0)
 	hovered := r.vpPainted[0]

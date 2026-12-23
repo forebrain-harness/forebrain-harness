@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -31,12 +32,28 @@ import (
 //	FOREBRAIN_ASSETS_DIR=$PWD/assets go run ./cmd/forebrain
 const AssetsDirEnv = "FOREBRAIN_ASSETS_DIR"
 
+// assetEntry is one runtime asset: its name in the repository's assets/
+// directory and beside the binary, and the GOOS it ships for — "" is every
+// platform.
+type assetEntry struct {
+	name string
+	goos string
+}
+
 // assetEntries lists every file (or directory) InstallAssets places beside the
 // binary and the runtime reads from there. "tokenizers" arrived with plan 041;
 // "fonts" is the PDF renderer's CJK fallback set, seeded into $FOREBRAIN_HOME/
 // fonts by pkg/process at startup (scripts/fetch-pdfium-fonts.sh fetches it,
-// assets/fonts/README.md records its source and licence).
-var assetEntries = []string{"models.json", "tokenizers", "fonts"}
+// assets/fonts/README.md records its source and licence). "console-fonts" is
+// the font the TUI's icons need in a classic console window (pkg/tui;
+// scripts/fetch-console-fonts.sh fetches it, assets/console-fonts/README.md
+// records its source and licence) and only a Windows binary has a use for it.
+var assetEntries = []assetEntry{
+	{name: "models.json"},
+	{name: "tokenizers"},
+	{name: "fonts"},
+	{name: "console-fonts", goos: "windows"},
+}
 
 // AssetsDir is the directory holding the runtime assets beside the running
 // binary. FOREBRAIN_ASSETS_DIR overrides it; otherwise the assets live next to
@@ -57,16 +74,26 @@ func AssetsDir() (string, error) {
 	return filepath.Dir(executable), nil
 }
 
-// InstallAssets copies every assetEntries entry from srcDir — the repository's
-// assets/ directory — beside the binary in binDir. A directory entry is copied
-// recursively. Existing destinations are overwritten: every build installs the
-// current version's assets. A missing source is an error, so a build that
-// forgot to add an entry fails here instead of shipping a binary whose runtime
-// asset is absent.
+// InstallAssets copies every assetEntries entry from srcDir — the
+// repository's assets/ directory — beside a binary for this system in
+// binDir. A cross-build names its target instead: InstallAssetsFor.
 func InstallAssets(srcDir, binDir string) error {
-	for _, name := range assetEntries {
-		src := filepath.Join(srcDir, name)
-		dst := filepath.Join(binDir, name)
+	return InstallAssetsFor(runtime.GOOS, srcDir, binDir)
+}
+
+// InstallAssetsFor copies every assetEntries entry a binary for goos ships
+// with from srcDir to binDir. A directory entry is copied recursively.
+// Existing destinations are overwritten: every build installs the current
+// version's assets. A missing source is an error, so a build that forgot to
+// fetch an entry fails here instead of shipping a binary whose runtime asset
+// is absent; an entry marked for another GOOS is skipped, not missed.
+func InstallAssetsFor(goos, srcDir, binDir string) error {
+	for _, entry := range assetEntries {
+		if entry.goos != "" && entry.goos != goos {
+			continue
+		}
+		src := filepath.Join(srcDir, entry.name)
+		dst := filepath.Join(binDir, entry.name)
 		if err := copyAsset(src, dst); err != nil {
 			return fmt.Errorf("llm: install assets: %w", err)
 		}

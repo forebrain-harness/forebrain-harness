@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -133,7 +134,11 @@ func TestOfflineInstallRootLevelSkillMd(t *testing.T) {
 	// directory's mode, and no unpack directory is left behind.
 	info, err := os.Stat(filepath.Join(home, "workspace", "skills", "demo"))
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		// Windows has no POSIX permission bits to preserve; Go reports 0777
+		// for every directory there, so the mode claim is Unix-only.
+		require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	}
 	leftovers, err := filepath.Glob(filepath.Join(home, "workspace", ".incoming-*"))
 	require.NoError(t, err)
 	require.Empty(t, leftovers)

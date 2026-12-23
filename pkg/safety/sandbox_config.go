@@ -218,6 +218,24 @@ type UnavailableError struct {
 	Reason string
 }
 
+// SandboxStartError reports that a backend could not create the sandboxed
+// process at all. Nothing ran, so the caller may run the command on the host
+// instead of reporting it as unavailable; a failure after the process exists
+// is an ordinary command error and is never wrapped in this type.
+type SandboxStartError struct {
+	Reason string
+	Err    error
+}
+
+func (e *SandboxStartError) Error() string {
+	if e.Err == nil {
+		return "sandbox could not start the command"
+	}
+	return "sandbox could not start the command: " + e.Err.Error()
+}
+
+func (e *SandboxStartError) Unwrap() error { return e.Err }
+
 type TimeoutError struct {
 	Result CommandResult
 }

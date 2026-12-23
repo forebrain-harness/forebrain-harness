@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,15 +35,32 @@ import (
 // because the contract under test is about a real child that never replies — and
 // because the deadline path is also the path that has to reclaim it.
 func mcpServerEntry(name string, required bool) string {
+	command, args := sleepingChildCommand()
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = strconv.Quote(arg)
+	}
 	entry := "    mcp_servers:\n" +
 		"      - name: " + name + "\n" +
 		"        transport: stdio\n" +
-		"        command: /bin/sleep\n" +
-		"        args: [\"30\"]\n"
+		"        command: " + command + "\n" +
+		"        args: [" + strings.Join(quoted, ", ") + "]\n"
 	if required {
 		entry += "        required: true\n"
 	}
 	return entry + "        startup_timeout: 0.4\n"
+}
+
+// sleepingChildCommand is the command and argument list of a real child that
+// stays alive for ~30 seconds and answers nothing: the fixture the
+// required-server check is built around. Windows has no /bin/sleep, and the
+// child must stay silent — anything it prints corrupts the JSON-RPC stream and
+// masks the deadline the test asserts — so it sleeps inside PowerShell.
+func sleepingChildCommand() (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "powershell", []string{"-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"}
+	}
+	return "/bin/sleep", []string{"30"}
 }
 
 // countingLLM counts provider requests, so a test can assert that a

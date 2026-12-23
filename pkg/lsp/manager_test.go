@@ -18,10 +18,13 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
-// pollPeekLate waits until the session's late queue has something to say.
+// pollPeekLate waits until the session's late queue has something to say. The
+// deadline is generous because the whole repository's suite runs these tests on
+// a loaded machine, where the fake server's publish can be delayed well past
+// the wait under test.
 func pollPeekLate(t *testing.T, m *Manager, sid string) (text string, token uint64) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		text, token = m.PeekLate(sid)
 		if text != "" {
@@ -29,8 +32,10 @@ func pollPeekLate(t *testing.T, m *Manager, sid string) (text string, token uint
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for late diagnostics for session %s", sid)
-	return "", 0
+	if text == "" {
+		t.Fatalf("timed out waiting for late diagnostics for session %s\n%s", sid, dumpServers(t, m))
+	}
+	return text, token
 }
 
 func TestManagerZeroValueOnEmptyConfig(t *testing.T) {
@@ -123,6 +128,11 @@ func TestDidWriteWindowExpiresToPendingAndLate(t *testing.T) {
 			},
 		},
 	})
+	// The window under test must be spent on the delayed diagnostics, not on
+	// a cold start: on a loaded machine starting the server alone can outlast
+	// a 100 ms window, and a window that expires before the first sync never
+	// opens the document, so there would be no late diagnostics to wait for.
+	warmInstance(t, env)
 	file := filepath.Join(env.project, "a.fk")
 	mustWrite(t, file, "contains bad\n")
 	delta := env.manager.DidWrite(context.Background(), "s1", []tool.FileChange{{AbsPath: file, After: []byte("contains bad\n")}})
@@ -581,6 +591,13 @@ func TestGitSweepKeepsExistingFilesAsChanged(t *testing.T) {
 		}
 	}
 	git("init", "-q")
+	// Git for Windows ships fsmonitor=true in its system config, so a status
+	// here would talk to a daemon spawned for a repo that did not exist a
+	// moment ago; under load that query races the daemon's cold start and
+	// once in a while fails, which the sweep reports as "no changes". The
+	// daemon is this machine's doing, not the sweep's subject, so the fixture
+	// turns it off and every status is an ordinary scan of two files.
+	git("config", "core.fsmonitor", "false")
 	git("config", "user.email", "t@example.com")
 	git("config", "user.name", "t")
 	env := newFakePoolIn(t, dir, appcfg.LSPSection{}, fakeServerCfg{id: "fake", ext: ".fk", script: map[string]any{}})

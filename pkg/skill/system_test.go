@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -131,6 +132,9 @@ func TestInstall_MarkerMissing_Extracts(t *testing.T) {
 }
 
 func TestInstall_RemoveAllError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce a read-only directory against its owner")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("cannot test permission errors as root")
 	}
@@ -164,6 +168,9 @@ func TestInstall_RemoveAllError(t *testing.T) {
 }
 
 func TestInstall_WriteMarkerError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce a read-only directory against its owner")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("cannot test permission errors as root")
 	}

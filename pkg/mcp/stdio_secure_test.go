@@ -12,6 +12,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestMCPStdioEnvStripsSecretLikeOverrides(t *testing.T) {
@@ -95,7 +96,7 @@ func TestStartStdioConnectsRealMCPServerProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallToolJSON pwd: %v", err)
 	}
-	if !strings.Contains(pwdOut, workspaceDir) {
+	if !strings.Contains(pwdOut, testkit.JSONPath(t, workspaceDir)) {
 		t.Fatalf("pwd output=%s want cwd=%s", pwdOut, workspaceDir)
 	}
 

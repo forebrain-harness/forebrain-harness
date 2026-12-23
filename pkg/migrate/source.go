@@ -203,12 +203,23 @@ func expandSourceRoot(input string) string {
 	if input == "" {
 		return ""
 	}
-	if input == "~" || strings.HasPrefix(input, "~/") {
+	if input == "~" || strings.HasPrefix(input, "~/") || strings.HasPrefix(input, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
 			return ""
 		}
-		input = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(input, "~"), "/"))
+		rest := strings.TrimLeft(strings.TrimPrefix(input, "~"), `/\`)
+		switch {
+		case rest == "":
+			input = home
+		case filepath.IsAbs(rest):
+			// A home-relative spelling that still carries an absolute tail
+			// (possible when a caller joins "~/" with a native Windows path)
+			// keeps the absolute path instead of nesting it under home.
+			input = rest
+		default:
+			input = filepath.Join(home, rest)
+		}
 	}
 	abs, err := filepath.Abs(input)
 	if err != nil {
