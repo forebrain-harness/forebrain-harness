@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -110,7 +112,7 @@ var productionContextTiers = map[string]qoderContextTier{
 }
 
 // staticQoQoModels is the international fallback listing (captured 2026-12-15
-// from the live app scene): it keeps offers, capabilities — windows, thinking
+// from the live app scene, refreshed 2026-12-22): it keeps offers, capabilities — windows, thinking
 // levels — and the readable display names available before the first live
 // listing replaces them. Every model the live listing carries must stay here:
 // a fresh process installs this table at init, and a configured row whose
@@ -144,6 +146,8 @@ func staticQoQoModels() []qoderModelRecord {
 			Thinking: thinking(false, "max", "high", "max")},
 		{Key: "kmodel_latest", DisplayName: "Kimi-K3.1-Pro", MaxInputTokens: 180000, IsVL: true, Contexts: productionContextTiers,
 			Thinking: thinking(false, "high", "low", "high", "max")},
+		{Key: "kmodel", DisplayName: "Kimi-K3.2-Flash", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
+			Thinking: thinking(false, "high", "low", "medium", "high", "xhigh", "max")},
 		{Key: "dmodel", DisplayName: "DeepSeek-V4-Pro", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
 			Thinking: thinking(true, "max", "high", "max")},
 		{Key: "dfmodel", DisplayName: "DeepSeek-Flash", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
@@ -345,7 +349,9 @@ func decodeModelList(body []byte) ([]qoderModelRecord, error) {
 }
 
 // FetchModels resolves the pool's listing: the live listing through QoQo's
-// proxy when a sign-in is stored, the static international table otherwise. It
+// proxy when a sign-in is stored (and cached on disk for the next cold start),
+// the last cached live listing when the proxy is unreachable, the static
+// international table last. Without a sign-in it answers the static table. It
 // never returns an error — the offers must exist even when the pool is
 // unreachable.
 func FetchModels(ctx context.Context, db *sql.DB, home string) ([]qoderModelRecord, error) {
@@ -356,13 +362,107 @@ func FetchModels(ctx context.Context, db *sql.DB, home string) ([]qoderModelReco
 	identity := LoadOrCreateMachineIdentity(home)
 	creds, err := fabricateCredentials(identity.MachineID)
 	if err != nil {
-		return staticQoQoModels(), nil
+		return startupModelList(home), nil
 	}
 	records, _, err := requestModelList(ctx, signIn.ProxyURL, creds, identity)
 	if err != nil || len(records) == 0 {
-		return staticQoQoModels(), nil
+		return startupModelList(home), nil
+	}
+	// Best-effort cache: a read-only or full disk must never fail Offers. Only a
+	// real live listing is written, so a fallback never overwrites fresher data.
+	_ = writeModelListCache(home, records)
+	return records, nil
+}
+
+// startupModelList answers the listing a fresh process installs at init: the
+// last cached live listing when readable, else the static table. Reading it
+// touches only the small local cache file, never the network or the proxy.
+func startupModelList(home string) []qoderModelRecord {
+	if cached, err := readModelListCache(home); err == nil {
+		return cached
+	}
+	return staticQoQoModels()
+}
+
+// modelListCachePath is where the last live listing is cached under a forebrain
+// home: metadata only (keys, display names, windows, thinking), never a token
+// or proxy credential.
+func modelListCachePath(home string) string {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, "cache", "qoqo-models.json")
+}
+
+func readModelListCache(home string) ([]qoderModelRecord, error) {
+	path := modelListCachePath(home)
+	if path == "" {
+		return nil, errors.New("qoqo: no home for model list cache")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, modelListLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > modelListLimit {
+		return nil, errors.New("qoqo: cached model list exceeds the size limit")
+	}
+	var records []qoderModelRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, errors.New("qoqo: cached model list carried no models")
+	}
+	for _, record := range records {
+		if strings.TrimSpace(record.Key) == "" {
+			return nil, errors.New("qoqo: cached model list carries a model with no key")
+		}
 	}
 	return records, nil
+}
+
+func writeModelListCache(home string, records []qoderModelRecord) error {
+	path := modelListCachePath(home)
+	if path == "" {
+		return errors.New("qoqo: no home for model list cache")
+	}
+	if len(records) == 0 {
+		return errors.New("qoqo: refusing to cache an empty model list")
+	}
+	raw, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(dir, ".qoqo-models-*.json")
+	if err != nil {
+		return err
+	}
+	name := temporary.Name()
+	defer func() {
+		// A rename that never happened must not leave the temporary behind.
+		_ = os.Remove(name)
+	}()
+	if _, err := temporary.Write(raw); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // installBuiltinModels publishes the records as the qoqo capability rows, and

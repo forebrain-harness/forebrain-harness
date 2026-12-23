@@ -3,8 +3,8 @@
 // service's cached-prefix fork); this file only decides when to offer, when to
 // stay silent, and when to throttle after unused offers.
 //
-// The unused-offer backoff is a strict port of Claude Code 2.1.322's algorithm:
-// a session counts its own ignores (unusedInARow); twenty in a row persist a
+// Unused-offer backoff: a session counts its own ignores (unusedInARow); twenty
+// in a row persist a
 // global, install-wide streak of 20; while that streak stands (and the install
 // is past its grace period and no env override forces the feature on) the offer
 // is throttled to one turn in ten rather than paused outright. Accepting an
@@ -24,21 +24,19 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 )
 
-// The backoff constants, recovered from CC 2.1.322: r=20 unused offers in a row
-// arm the global streak, Sgi=10 is the throttle period once armed, and the
-// 14-day grace (CC's _=1209600000ms) keeps a fresh install from throttling at
-// all. CC's f=21 notice sentinel and its kill-switch stub N3t() (always false)
-// are omitted: the former only dedupes a one-time hint this surface does not
-// show, the latter is a no-op.
+// Backoff defaults: twenty unused offers in a row arm the global streak, ten
+// turns is the throttle period once armed, and a 14-day grace period keeps a
+// fresh install from throttling at all. Throttling is silent: there is no
+// separate paused notice or banner.
 const (
 	defaultSuggestionBackoffThreshold = 20
 	defaultSuggestionThrottlePeriod   = 10
 	defaultSuggestionBackoffGrace     = 14 * 24 * time.Hour
 )
 
-// suggestionEnvOverride forces the feature on regardless of the backoff, the
-// way CC's CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true bypasses v7r(). Any other
-// value (including unset) leaves the backoff in force.
+// suggestionEnvOverride forces generation regardless of the backoff when set
+// to "true" (case-insensitive). Any other value, including unset, leaves the
+// backoff in force.
 const suggestionEnvOverride = "FOREBRAIN_ENABLE_PROMPT_SUGGESTION"
 
 // PromptSuggestionFunc predicts the session's next user message. It returns ""
@@ -47,10 +45,10 @@ type PromptSuggestionFunc func(ctx context.Context, sessionID, runID string) (st
 
 // SuggestionBackoffStore is the install-wide persistence the backoff reads and
 // writes: the global unused-offer streak (shared across every session and
-// process, CC's fe().promptSuggestionUnusedStreak) and the install's first-start
-// time (CC's firstStartTime, which the grace period measures against). The turn
-// package owns the algorithm; the store only holds the two facts, so a surface
-// injects a database-backed implementation without the engine importing one.
+// process) and the install's first-start time (which the grace period measures
+// against). The turn package owns the algorithm; the store only holds the two
+// facts, so a surface injects a database-backed implementation without the
+// engine importing one.
 // A nil store leaves the streak at zero — the backoff never arms.
 type SuggestionBackoffStore interface {
 	// Streak is the persisted global unused-offer streak (0 when none).
@@ -107,8 +105,8 @@ func (s *Service) SetPromptSuggestions(cfg PromptSuggestionConfig) {
 
 // SetPromptSuggestionsEnabled moves the features gate of an installed suggester
 // without replacing it: replacing would drop the session counters on every
-// config sync. Re-enabling is CC's bgi config-toggle path — it clears the global
-// streak and every session's unused count, so a re-enable is a fresh start.
+// config sync. Re-enabling clears the global streak and every session's unused
+// count, so a re-enable is a fresh start.
 func (s *Service) SetPromptSuggestionsEnabled(enabled bool) {
 	if s == nil || s.suggestions == nil {
 		return
@@ -162,13 +160,13 @@ type suggester struct {
 type suggestionState struct {
 	// current is the ghost text waiting to be drawn; lastOffered survives a
 	// dismissal or a Tab-accept so the next submit can still be matched against
-	// it (CC keeps its suggestion object until the next submit reads it).
+	// it.
 	current     string
 	lastOffered string
-	// unusedInARow is CC's session le.unusedInARow: ignores since the last accept.
+	// unusedInARow counts consecutive ignored offers since the last accept.
 	unusedInARow int
-	// eligibleTurns is CC's session le.eligibleTurns: turns counted while the
-	// backoff is active, which the throttle period divides.
+	// eligibleTurns counts turns observed while the backoff is active, which
+	// the throttle period divides.
 	eligibleTurns int
 	dismissed     bool
 	// gen invalidates in-flight generations: any turn boundary or dismissal
@@ -221,9 +219,9 @@ func (g *suggester) suppressed(req TurnRequest) bool {
 	return !g.cfg.Enabled || req.Unattended || req.BatchInput != nil || req.ParentRunID != "" || !g.accepts(req.Origin)
 }
 
-// backoffActiveLocked is CC's v7r(): the global streak has reached the threshold,
-// no env override forces the feature on, and the install is past its grace
-// period. Caller holds g.mu.
+// backoffActiveLocked reports whether throttling is in force: the global streak
+// has reached the threshold, no env override forces the feature on, and the
+// install is past its grace period. Caller holds g.mu.
 func (g *suggester) backoffActiveLocked() bool {
 	if g.cfg.Backoff == nil || g.cfg.Backoff.Streak() < g.cfg.backoffThreshold {
 		return false
@@ -239,7 +237,7 @@ func (g *suggester) backoffActiveLocked() bool {
 	return true
 }
 
-// clearGlobalStreakLocked is CC's m(): a non-zero global streak is reset to zero
+// clearGlobalStreakLocked resets a non-zero persisted global streak to zero
 // (the resume path an accept or a re-enable takes). Caller holds g.mu.
 func (g *suggester) clearGlobalStreakLocked() {
 	if g.cfg.Backoff != nil && g.cfg.Backoff.Streak() != 0 {
@@ -247,8 +245,8 @@ func (g *suggester) clearGlobalStreakLocked() {
 	}
 }
 
-// recordOutcomeLocked is CC's pvn(accepted): an accept clears the session count
-// and the global streak; an ignore grows the session count and, at the
+// recordOutcomeLocked records one offer's outcome: an accept clears the session
+// count and the global streak; an ignore grows the session count and, at the
 // threshold, persists the global streak and starts the session count afresh.
 // Caller holds g.mu.
 func (g *suggester) recordOutcomeLocked(st *suggestionState, accepted bool) {
@@ -271,7 +269,7 @@ func (g *suggester) recordOutcomeLocked(st *suggestionState, accepted bool) {
 
 // turnStarting clears the offer and records whether the previous one was used:
 // submitting exactly the suggested text is an acceptance, anything else an
-// ignore (CC's onSubmit pvn). The outcome only counts when an offer was actually
+// ignore. The outcome only counts when an offer was actually
 // made — a turn with no preceding suggestion records nothing.
 func (g *suggester) turnStarting(ctx context.Context, req TurnRequest) {
 	if g == nil {
@@ -293,7 +291,7 @@ func (g *suggester) turnStarting(ctx context.Context, req TurnRequest) {
 
 // turnEnded generates a prediction asynchronously after a completed or failed
 // turn. Waiting and cancelled turns never reach here. While the backoff is
-// active the offer is throttled to one turn in throttlePeriod (CC's Bzo gate):
+// active the offer is throttled to one turn in throttlePeriod:
 // eligibleTurns counts the turns since the backoff armed, and only a multiple of
 // the period generates.
 func (g *suggester) turnEnded(ctx context.Context, req TurnRequest, runID string) {
@@ -353,8 +351,8 @@ func (g *suggester) turnEnded(ctx context.Context, req TurnRequest, runID string
 	}()
 }
 
-// Accept records a Tab/Right/End take of the offer into the draft (CC's
-// onTabOnEmpty pvn(true)): the session count and the global streak clear and the
+// Accept records a Tab/Right/End take of the offer into the draft: the session
+// count and the global streak clear and the
 // next turn is eligible again, so taking an offer resumes every-turn generation
 // at once. The ghost itself stays until the surface fills the draft; the submit
 // that follows still matches lastOffered.

@@ -6,6 +6,8 @@ package qoqo
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -119,6 +121,7 @@ func TestStaticListingCarriesTheLiveDisplayNames(t *testing.T) {
 		"gmodel":        "GLM-5.3",
 		"gfmodel":       "GLM-5.3-Flash",
 		"kmodel_latest": "Kimi-K3.1-Pro",
+		"kmodel":        "Kimi-K3.2-Flash",
 		"dmodel":        "DeepSeek-V4-Pro",
 		"dfmodel":       "DeepSeek-Flash",
 		"mmodel":        "MiniMax-M3.1-Flash",
@@ -172,6 +175,7 @@ func TestThinkingLevelsOfTheStaticListing(t *testing.T) {
 		{key: "cmodel", want: "low,medium,high,xhigh,max", def: "high"},
 		{key: "qmodel_latest", want: "low,high,xhigh", def: "high", off: true},
 		{key: "qmodel_38max", want: "low,medium,xhigh", def: "medium", off: true},
+		{key: "kmodel", want: "low,medium,high,xhigh,max", def: "high"},
 		{key: "mmodel_latest", want: "low,medium,high,xhigh,max", def: "xhigh"},
 		{key: "jmodel", want: "low,medium,high,xhigh,max", def: "xhigh", off: true},
 		{key: "dfmodel", want: "low,high,max", def: "high", off: true},
@@ -315,6 +319,107 @@ func TestFetchModelsFallsBackToStaticWhenGatewayFails(t *testing.T) {
 	}
 	if len(records) != len(staticQoQoModels()) {
 		t.Fatalf("records = %d, want the static fallback", len(records))
+	}
+}
+
+// A fresh process installs the last cached live listing at init when one is
+// readable, so a model only the live listing knows keeps its display name in
+// the footer before Offers ever runs; with no cache it installs static.
+func TestStartupModelListReadsCacheBeforeStatic(t *testing.T) {
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	home := t.TempDir()
+	if got := startupModelList(home); len(got) != len(staticQoQoModels()) {
+		t.Fatalf("no-cache startup list = %d models, want the static %d", len(got), len(staticQoQoModels()))
+	}
+
+	cached := []qoderModelRecord{
+		{Key: "kmodel", DisplayName: "Kimi-K3.2-Flash", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers},
+		{Key: "cache-only", DisplayName: "Cache Only"},
+	}
+	if err := writeModelListCache(home, cached); err != nil {
+		t.Fatalf("write cache: %v", err)
+	}
+	info, err := os.Stat(modelListCachePath(home))
+	if err != nil {
+		t.Fatalf("stat cache: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("cache mode = %o, want 600", perm)
+	}
+	entries, err := os.ReadDir(filepath.Dir(modelListCachePath(home)))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("cache dir entries = %v err=%v, want only the cache file (no temp leftovers)", entries, err)
+	}
+
+	got := startupModelList(home)
+	if len(got) != len(cached) || got[1].Key != "cache-only" {
+		t.Fatalf("startup list = %+v, want the cached listing", got)
+	}
+	installBuiltinModels(got)
+	if name := llm.ListingDisplayName("qoqo", "cache-only"); name != "Cache Only" {
+		t.Fatalf("cached display name after cold start = %q, want %q", name, "Cache Only")
+	}
+}
+
+func TestModelListCacheCorruptFallsBackToStatic(t *testing.T) {
+	for name, body := range map[string]string{
+		"not json":     "{broken",
+		"empty list":   `[]`,
+		"blank key":    `[{"key":"  "}]`,
+		"empty object": `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			path := modelListCachePath(home)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := startupModelList(home); len(got) != len(staticQoQoModels()) {
+				t.Fatalf("corrupt cache (%s) answered %d models, want static fallback %d", body, len(got), len(staticQoQoModels()))
+			}
+		})
+	}
+}
+
+// A successful live fetch persists its listing; a later unreachable proxy
+// answers that cached listing instead of dropping models back to static, and
+// never overwrites the cache with the static fallback.
+func TestFetchModelsCachesLiveListingAndFallsBackToIt(t *testing.T) {
+	t.Setenv("QOQO_STATE", t.TempDir())
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	home := t.TempDir()
+	storedSignIn(t, nil, home)
+
+	liveOnly := `{"app":[{"key":"cache-only","display_name":"Cache Only","is_vl":true,"max_input_tokens":180000}]}`
+	failing := false
+	withGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"proxy down"}`))
+			return
+		}
+		_, _ = w.Write([]byte(EncodePayload([]byte(liveOnly))))
+	}))
+
+	records, err := FetchModels(context.Background(), nil, home)
+	if err != nil || len(records) != 1 || records[0].Key != "cache-only" {
+		t.Fatalf("live fetch = %+v err=%v", records, err)
+	}
+	if got := startupModelList(home); len(got) != 1 || got[0].DisplayName != "Cache Only" {
+		t.Fatalf("startup list after live fetch = %+v, want the cached live model", got)
+	}
+
+	failing = true
+	fallback, err := FetchModels(context.Background(), nil, home)
+	if err != nil || len(fallback) != 1 || fallback[0].Key != "cache-only" {
+		t.Fatalf("failed-proxy fetch = %+v err=%v, want the cached live listing", fallback, err)
+	}
+	after, err := readModelListCache(home)
+	if err != nil || len(after) != 1 || after[0].Key != "cache-only" {
+		t.Fatalf("cache after fallback = %+v err=%v, must stay the last live listing", after, err)
 	}
 }
 

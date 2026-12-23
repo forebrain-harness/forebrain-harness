@@ -249,8 +249,8 @@ func TestSuggestionTabAcceptResumes(t *testing.T) {
 	waitEvent(t, h.events, event.RunEventPromptSuggested)
 }
 
-// TestSuggestionReEnableResumes: the config toggle path (bgi) clears the global
-// streak and the session count, so re-enabling is a fresh start.
+// TestSuggestionReEnableResumes: re-enabling clears the global streak and the
+// session count, so re-enabling is a fresh start.
 func TestSuggestionReEnableResumes(t *testing.T) {
 	h := newSuggHarness(t, []Surface{SurfaceTUI}, true)
 	f := h.withBackoff(t, 20, time.Unix(0, 0))
@@ -265,7 +265,7 @@ func TestSuggestionReEnableResumes(t *testing.T) {
 }
 
 // TestSuggestionEnvOverrideBypassesBackoff: FOREBRAIN_ENABLE_PROMPT_SUGGESTION=true
-// forces the feature on regardless of the streak (CC's env bypass of v7r).
+// forces generation on regardless of the streak.
 func TestSuggestionEnvOverrideBypassesBackoff(t *testing.T) {
 	t.Setenv(suggestionEnvOverride, "true")
 	h := newSuggHarness(t, []Surface{SurfaceTUI}, true)

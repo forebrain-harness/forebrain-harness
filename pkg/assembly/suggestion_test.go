@@ -5,35 +5,45 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 )
 
-// TestSuggestionRejectionMatrix pins the sanitize+filter chain to the same
-// accept/reject decisions the web prototype's filter scene demonstrates, row for
-// row. A rejected prediction is silence, so the reason matters only for tests
-// and telemetry; the composer shows nothing either way.
-func TestSuggestionRejectionMatrix(t *testing.T) {
+// TestSuggestionStructuralFilter pins the post-filter to structural checks
+// only: short inputs of any language, single words and slash commands pass, and
+// tone/wording never causes rejection (tone belongs to SuggestionPrompt).
+func TestSuggestionStructuralFilter(t *testing.T) {
 	cases := []struct {
 		raw  string
 		want string // "" = accept
 	}{
 		{"run the tests", ""},
 		{"跑一下测试", ""},
+		{"跑", ""},
+		{"a", ""},
 		{"yes", ""},
 		{"/compact", ""},
-		{"looks good", "evaluative"},
-		{"谢谢", "evaluative"},
-		{"what should I do next?", ""},
-		{"Let me check the logs", "claude_voice"},
-		{"我来看看", "claude_voice"},
 		{"让我们继续", ""},
-		{"I fixed the bug. Now I will run the tests.", "multiple_sentences"},
-		{"nothing found", "meta_text"},
-		{"(run the tests)", "meta_wrapped"},
+		{"让我看看日志", ""},
+		{"谢谢", ""},
+		{"looks good", ""},
+		{"(run the tests)", ""},
+		{"what should I do next?", ""},
 		{"Suggestion: run the tests", ""},
-		{"api error: 429", "error_message"},
-		{"a", "too_few_words"},
+		{"", "empty"},
+		{"   ", "empty"},
+		{"<silence/>", "silence"},
+		{"  <silence/>  ", "silence"},
+		{"silence", ""},
+		{"run the tests\n- step", "has_formatting"},
+		{"run\r\ntests", "has_formatting"},
+		{"**run tests**", "has_formatting"},
+		{strings.Repeat("a", 99), ""},
+		{strings.Repeat("a", 100), "too_long"},
+		{strings.Repeat("字", 100), "too_long"},
+		{"one two three four five six seven eight nine ten eleven twelve", ""},
+		{"one two three four five six seven eight nine ten eleven twelve thirteen", "too_many_words"},
 	}
 	for _, c := range cases {
 		norm := NormalizeSuggestion(c.raw)
@@ -44,14 +54,68 @@ func TestSuggestionRejectionMatrix(t *testing.T) {
 	}
 }
 
+// TestSuggestionPromptContract pins the properties SuggestionPrompt relies on:
+// English-only instructions and examples (owner rule), provider-neutral text with
+// no vendor/model names, explicit no-tools and no-reversal rules, and the literal
+// silence token wired to exact string equality in SuggestionRejection.
+func TestSuggestionPromptContract(t *testing.T) {
+	for _, r := range SuggestionPrompt {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+			unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			t.Fatalf("SuggestionPrompt carries non-English script rune %q", r)
+		}
+	}
+	low := strings.ToLower(SuggestionPrompt)
+	for _, name := range []string{"claude", "anthropic", "openai", "gpt", "deepseek", "qoder", "gemini", "kimi", "glm"} {
+		if strings.Contains(low, name) {
+			t.Errorf("SuggestionPrompt names vendor/model %q", name)
+		}
+	}
+	for _, want := range []string{
+		"do not call tools",
+		"Never suggest the opposite of what the assistant just recommended",
+		"To stay silent, reply with exactly: " + suggestionSilenceToken,
+	} {
+		if !strings.Contains(SuggestionPrompt, want) {
+			t.Errorf("SuggestionPrompt missing %q", want)
+		}
+	}
+}
+
+// TestSuggestNextStepSilenceTokenAndPlacement checks the two halves of the
+// silence contract: SuggestNextStep appends SuggestionPrompt as a trailing user
+// message (a system message would be hoisted into the top-level system field by
+// some providers, moving the instruction before the cached history), and a
+// model that answers with the silence token produces no ghost.
+func TestSuggestNextStepSilenceTokenAndPlacement(t *testing.T) {
+	for _, reply := range []string{suggestionSilenceToken, "  " + suggestionSilenceToken + "\n"} {
+		var gotInstruction llm.Message
+		svc := Service{ConversationSummary: func(string) ConversationSummarizer {
+			return func(_ context.Context, instruction llm.Message) (*llm.Result, error) {
+				gotInstruction = instruction
+				msg := llm.UserMessage(llm.Text(reply))
+				return &llm.Result{Message: &msg}, nil
+			}
+		}}
+		got, err := svc.SuggestNextStep(context.Background(), "s1")
+		if err != nil || got != "" {
+			t.Fatalf("reply %q: silence should yield empty suggestion got=%q err=%v", reply, got, err)
+		}
+		if gotInstruction.Role != llm.RoleUser || gotInstruction.TextContent() != SuggestionPrompt {
+			t.Fatalf("instruction sent role=%q text=%q, want trailing user SuggestionPrompt", gotInstruction.Role, gotInstruction.TextContent())
+		}
+	}
+}
+
 func TestSuggestionNormalizeStripsWrappers(t *testing.T) {
 	cases := []struct{ raw, want string }{
 		{"Suggestion: run the tests", "run the tests"},
 		{"suggestion： run the tests", "run the tests"},
+		{"Response: run the tests", "run the tests"},
 		{"<suggestion>run the tests</suggestion>", "run the tests"},
-		{"建議：跑一下测试", "跑一下测试"},
 		{"  run the tests  ", "run the tests"},
-		{"(run the tests)", "(run the tests)"}, // wraps are rejected, not rescued
+		{"(run the tests)", "(run the tests)"}, // parentheses are not a tag wrapper
+		{"提案：跑一下测试", "提案：跑一下测试"},               // only English labels are stripped
 	}
 	for _, c := range cases {
 		if got := NormalizeSuggestion(c.raw); got != c.want {
@@ -60,27 +124,9 @@ func TestSuggestionNormalizeStripsWrappers(t *testing.T) {
 	}
 }
 
-func TestSuggestionWordCountCJK(t *testing.T) {
-	// CC's C weights Han at half a word each: five Han characters are ceil(5/2)=3.
-	if got := suggestionWordCount("跑一下测试"); got != 3 {
-		t.Errorf("CJK word count=%d want 3", got)
-	}
-	if got := suggestionWordCount("run the tests"); got != 3 {
-		t.Errorf("latin word count=%d want 3", got)
-	}
-	// A single Han character is ceil(1/2)=1, and the raw CJK count gates it.
-	if got := suggestionWordCount("跑"); got != 1 {
-		t.Errorf("single Han word count=%d want 1", got)
-	}
-	if got := suggestionCJKCount("跑一下测试"); got != 5 {
-		t.Errorf("raw CJK count=%d want 5", got)
-	}
-}
-
 func TestSuggestionShapeFilters(t *testing.T) {
-	long := strings.Repeat("aaaaaaaaaa ", 10) // 110 chars, 10 words: past too_long, under too_many_words
-	if got := SuggestionRejection(long); got != "too_long" {
-		t.Errorf("100 chars rejection=%q want too_long", got)
+	if got := SuggestionRejection(strings.Repeat("a", 100)); got != "too_long" {
+		t.Errorf("100 runes rejection=%q want too_long", got)
 	}
 	if got := SuggestionRejection("one two three four five six seven eight nine ten eleven twelve thirteen"); got != "too_many_words" {
 		t.Errorf("13 words rejection=%q want too_many_words", got)
@@ -88,8 +134,8 @@ func TestSuggestionShapeFilters(t *testing.T) {
 	if got := SuggestionRejection("run the tests\n- step"); got != "has_formatting" {
 		t.Errorf("newline rejection=%q want has_formatting", got)
 	}
-	if got := SuggestionRejection("done"); got != "done" {
-		t.Errorf("done rejection=%q want done", got)
+	if got := SuggestionRejection(suggestionSilenceToken); got != "silence" {
+		t.Errorf("silence rejection=%q want silence", got)
 	}
 	if got := SuggestionRejection(""); got != "empty" {
 		t.Errorf("empty rejection=%q want empty", got)
@@ -97,8 +143,8 @@ func TestSuggestionShapeFilters(t *testing.T) {
 }
 
 // TestSuggestionSuggestNextStep checks the fork wrapper: an acceptable prediction
-// passes through, a rejected one becomes silence, and a missing summarizer or a
-// provider error is handled without offering anything.
+// passes through, a structurally rejected one becomes silence, and a missing
+// summarizer or a provider error is handled without offering anything.
 func TestSuggestionSuggestNextStep(t *testing.T) {
 	msg := llm.UserMessage(llm.Text("run the tests"))
 	svc := Service{ConversationSummary: func(string) ConversationSummarizer {
@@ -111,7 +157,7 @@ func TestSuggestionSuggestNextStep(t *testing.T) {
 		t.Fatalf("acceptable prediction got=%q err=%v", got, err)
 	}
 
-	bad := llm.UserMessage(llm.Text("looks good"))
+	bad := llm.UserMessage(llm.Text("first line\nsecond line"))
 	svc.ConversationSummary = func(string) ConversationSummarizer {
 		return func(context.Context, llm.Message) (*llm.Result, error) {
 			return &llm.Result{Message: &bad}, nil

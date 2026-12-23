@@ -25,9 +25,11 @@ import (
 )
 
 func init() {
-	// The static fallback table keeps capabilities (context windows, effort
-	// levels) available before the first live listing replaces it.
-	installBuiltinModels(staticQoQoModels())
+	// The last cached live listing (or the static table when no cache exists)
+	// keeps capabilities and display names available before the first live
+	// listing replaces it.
+	root, _ := home.Root()
+	installBuiltinModels(startupModelList(root))
 	config.RegisterProviderPlugin(config.BuiltinProvider{
 		ID: "qoqo", Label: "QoQo", LabelZH: "QoQo 号池",
 		Hint:        "Use the credits of your local QoQo card pool",
