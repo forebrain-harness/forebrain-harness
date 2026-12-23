@@ -242,7 +242,7 @@ describe('ConversationTurn (plan 563)', () => {
       { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: 'done', completedNormally: true, blocks: [prose('done')] },
     ])[0]
     const files = mountTurn(turn, { deliverables: [artifact()] })
-    expect(files.get('[data-testid="artifact-list"]').text()).toContain('Delivered')
+    expect(files.get('[data-testid="artifact-list"]').text()).toContain('Ready for you')
     const plan = mountTurn(turn, { deliverables: [artifact({ origin: 'plan', name: 'plan.md' })] })
     expect(plan.get('[data-testid="artifact-list"]').text()).toContain('Plan file')
   })
