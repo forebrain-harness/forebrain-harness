@@ -632,6 +632,27 @@ func TestOpenAIResponsesFailedAttemptCarriesItsUsage(t *testing.T) {
 	}
 }
 
+func TestResponsesStreamErrorClassifiesForNetworkBudget(t *testing.T) {
+	t.Parallel()
+
+	server := newOpenAIResponsesStreamError("error", "server_error", "upstream unavailable")
+	var apiErr *llm.APIError
+	if !errors.As(server, &apiErr) || apiErr == nil {
+		t.Fatalf("stream server error = %T, want *llm.APIError", server)
+	}
+	if apiErr.StatusCode != 0 || apiErr.Code != "server_error" {
+		t.Fatalf("APIError = %+v, want StatusCode 0 and Code server_error", apiErr)
+	}
+	if cause := llm.ClassifyStreamFailure(server, llm.StreamProgressSnapshot{Kind: llm.ProgressOutput}); cause != llm.CauseServerError {
+		t.Fatalf("server_error ClassifyStreamFailure = %q, want CauseServerError", cause)
+	}
+
+	rateLimit := newOpenAIResponsesStreamError("error", "rate_limit_exceeded", "slow down")
+	if cause := llm.ClassifyStreamFailure(rateLimit, llm.StreamProgressSnapshot{Kind: llm.ProgressOutput}); cause == llm.CauseServerError {
+		t.Fatalf("rate_limit_exceeded classified as CauseServerError: %v", rateLimit)
+	}
+}
+
 func TestOpenAIResponsesStreamingReturnsErrorEvent(t *testing.T) {
 	body := strings.Join([]string{
 		"event: error",

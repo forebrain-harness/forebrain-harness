@@ -3,6 +3,7 @@ package anthropic
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	anthropicapi "github.com/anthropics/anthropic-sdk-go"
@@ -32,10 +33,23 @@ func normalizeError(err error) error {
 	}
 	body := apiErr.RawJSON()
 	receivedAt := time.Now()
+	// An SDK error arriving on a 2xx response body came from an SSE `error`
+	// event, not an HTTP status rejection: keep StatusCode 0 and its error
+	// type so the stream-failure layer classifies it as a stream event.
+	status := apiErr.StatusCode
+	typ := ""
+	streamEvent := false
+	if status == http.StatusOK || status == 0 {
+		status = 0
+		typ = strings.TrimSpace(string(apiErr.Type()))
+		streamEvent = true
+	}
 	return &llm.APIError{
-		StatusCode: apiErr.StatusCode,
-		Message:    body,
-		Err:        err,
+		StatusCode:  status,
+		Type:        typ,
+		Message:     body,
+		Err:         err,
+		StreamEvent: streamEvent,
 		RateLimit: llm.ParseRateLimit(
 			apiErr.StatusCode,
 			body,

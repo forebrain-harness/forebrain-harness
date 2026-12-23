@@ -2345,16 +2345,21 @@ function dropOpenStreamedBlocks(blocks: TimelineBlock[]): TimelineBlock[] {
 
 /**
  * Takes back what the dead attempt showed: the blocks still being streamed
- * always go, and when the attempt's finished blocks were all thinking the
- * resend withdraws those too, from the tail inward, stopping at the first
- * block that is neither. That is a resend's discard — a finish keeps what
- * completed.
+ * always go; a finished-thinking resend also drops trailing finished thinking
+ * blocks; a whole-attempt resend (attemptOutput, before any tool call is ready)
+ * also drops trailing finished answer-text blocks. Every walk from the tail
+ * stops at the first block that is not one of the kinds being withdrawn, so
+ * earlier rounds stay. A finish never calls this with the withdrawal flags.
  */
-function dropDeadAttemptBlocks(blocks: TimelineBlock[], finishedThinking: boolean): TimelineBlock[] {
+function dropDeadAttemptBlocks(blocks: TimelineBlock[], finishedThinking: boolean, attemptOutput = false): TimelineBlock[] {
   const kept = dropOpenStreamedBlocks(blocks)
-  if (!finishedThinking) return kept
+  if (!finishedThinking && !attemptOutput) return kept
   const out = [...kept]
-  while (out.length > 0 && out[out.length - 1].kind === 'thinking') {
+  while (out.length > 0) {
+    const tail = out[out.length - 1]!
+    const isThinking = tail.kind === 'thinking'
+    const isAssistant = attemptOutput && tail.kind === 'assistant'
+    if (!isThinking && !isAssistant) break
     out.pop()
   }
   return out
@@ -4988,7 +4993,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
         // drops those blocks too.
         updateSubagent(agentId, (entry) => ({
           ...entry,
-          blocks: dropDeadAttemptBlocks(entry.blocks, payload.dropFinishedThinking === true),
+          blocks: dropDeadAttemptBlocks(entry.blocks, payload.dropFinishedThinking === true, payload.dropAttemptOutput === true),
           retry: payload.cleared ? undefined : transportRetryStatusOf(payload),
         }))
         return true
@@ -6495,14 +6500,30 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
         // the composer's answer — words from earlier rounds of this same
         // turn stay.
         const current = messages.value.find((message) => message.id === assistantMessageId)
-        const dead = (current?.blocks ?? []).find((block) => block.kind === 'assistant' && block.open)
-        if (dead && dead.kind === 'assistant' && dead.text && state.fullAnswer.endsWith(dead.text)) {
-          state.fullAnswer = state.fullAnswer.slice(0, -dead.text.length)
+        const before = current?.blocks ?? []
+        const attemptOutput = payload.dropAttemptOutput === true
+        const after = dropDeadAttemptBlocks(before, payload.dropFinishedThinking === true, attemptOutput)
+        if (attemptOutput) {
+          // The whole dead attempt leaves, finished text blocks included:
+          // strip their deltas from fullAnswer from the tail inward.
+          const kept = new Set(after)
+          for (let i = before.length - 1; i >= 0; i--) {
+            const block = before[i]!
+            if (kept.has(block)) continue
+            if (block.kind === 'assistant' && block.text && state.fullAnswer.endsWith(block.text)) {
+              state.fullAnswer = state.fullAnswer.slice(0, -block.text.length)
+            }
+          }
+        } else {
+          const dead = before.find((block) => block.kind === 'assistant' && block.open)
+          if (dead && dead.kind === 'assistant' && dead.text && state.fullAnswer.endsWith(dead.text)) {
+            state.fullAnswer = state.fullAnswer.slice(0, -dead.text.length)
+          }
         }
         answer.value = state.fullAnswer
         updateMessageById(assistantMessageId, (message) => ({
           ...message,
-          blocks: dropDeadAttemptBlocks(message.blocks ?? [], payload.dropFinishedThinking === true),
+          blocks: after,
         }))
         runtimeStatus.value = payload.cleared
           ? { ...runtimeStatus.value, retry: undefined }

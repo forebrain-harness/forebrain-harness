@@ -167,7 +167,13 @@ func consumeSSEEvent(sink *llm.StreamSink, st *streamState, eventBytes []byte, m
 		return fmt.Errorf("google: decode stream event: %w", err)
 	}
 	if len(event.Error) > 0 && string(event.Error) != "null" {
-		return newAPIError(http.StatusOK, eventBytes, "")
+		err := newAPIError(http.StatusOK, eventBytes, "")
+		if apiErr, ok := err.(*llm.APIError); ok && apiErr != nil {
+			// An error field inside a 2xx SSE event is a stream error event,
+			// not an HTTP status response; keep its reported fields intact.
+			apiErr.StreamEvent = true
+		}
+		return err
 	}
 	if usage := event.UsageMetadata; usage.PromptTokenCount > 0 || usage.CandidatesTokenCount > 0 || usage.ThoughtsTokenCount > 0 {
 		// usageMetadata is cumulative across the stream: each event reports

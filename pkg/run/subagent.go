@@ -1792,6 +1792,7 @@ func EventStreamSink(ctx context.Context, sink event.Sink, runID, sessionID, age
 				AgentID:              agentID,
 				Cleared:              tr.Cleared,
 				DropFinishedThinking: tr.DropFinishedThinking,
+				DropAttemptOutput:    tr.DropAttemptOutput,
 			})
 		},
 		// A line about the response itself — an answer finished from what

@@ -8254,7 +8254,7 @@ func TestClearedTransportRetryWithdrawsTheFinalDeadAttempt(t *testing.T) {
 	// The run.go loop, gate for gate: reduce first, then withdraw.
 	reducer.Reduce(m)
 	if !m.turn.isWithdrawn() && renderer != nil {
-		renderer.WithdrawDeadStreamBlocks(m.AgentID, m.DropFinishedThinking)
+		renderer.WithdrawDeadStreamBlocks(m.AgentID, m.DropFinishedThinking || m.DropAttemptOutput)
 	}
 
 	if len(renderer.vm.blocks) != 1 || renderer.vm.blocks[0].frame.Content != "sealed thought" {
@@ -8262,6 +8262,27 @@ func TestClearedTransportRetryWithdrawsTheFinalDeadAttempt(t *testing.T) {
 	}
 	if tracker.SnapshotActiveRun().Retry.Active() {
 		t.Fatal("the cleared notice left the retry status pending")
+	}
+}
+
+// DropAttemptOutput (with DropFinishedThinking) withdraws finished answer-text
+// frames as well as finished thinking frames, stopping at an earlier tool card
+// so earlier rounds of the turn stay on screen.
+func TestTransportRetryDropAttemptOutputWithdrawsSealedAssistant(t *testing.T) {
+	var reducer Reducer
+	renderer := &Renderer{}
+	renderer.vm.append(Frame{Kind: FrameTool, Title: "shell", Final: true})
+	renderer.vm.append(Frame{Kind: FrameThinking, Content: "dead thought", Final: true})
+	renderer.vm.append(Frame{Kind: FrameAssistant, Content: "sealed partial text", Final: true})
+	renderer.vm.append(Frame{Kind: FrameAssistant, Content: "open partial text"})
+
+	m := TransportRetryMsg{Retry: 1, Total: 3, DropFinishedThinking: true, DropAttemptOutput: true}
+	reducer.Reduce(m)
+	if !m.turn.isWithdrawn() && renderer != nil {
+		renderer.WithdrawDeadStreamBlocks(m.AgentID, m.DropFinishedThinking || m.DropAttemptOutput)
+	}
+	if len(renderer.vm.blocks) != 1 || renderer.vm.blocks[0].frame.Kind != FrameTool {
+		t.Fatalf("view after whole-attempt withdrawal = %+v, want only the earlier tool card", renderer.vm.blocks)
 	}
 }
 

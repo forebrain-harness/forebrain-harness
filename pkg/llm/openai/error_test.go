@@ -15,6 +15,103 @@ import (
 	"github.com/openai/openai-go/option"
 )
 
+func TestNormalizeCompatErrorStreamErrorFrames(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		payload   string
+		wantType  string
+		wantCode  string
+		wantMsg   string
+		wantCause llm.StreamFailureCause
+	}{
+		{
+			name:      "compat pre-processor envelope with raw body in message",
+			payload:   `{"code":"server_error","message":"{\"error\":{\"code\":\"server_error\",\"message\":\"upstream exploded\",\"type\":\"api_error\"}}","type":"api_error"}`,
+			wantType:  "api_error",
+			wantCode:  "server_error",
+			wantMsg:   "upstream exploded",
+			wantCause: llm.CauseServerError,
+		},
+		{
+			name:      "api_error type",
+			payload:   `{"code":"server_error","message":"upstream exploded","type":"api_error"}`,
+			wantType:  "api_error",
+			wantCode:  "server_error",
+			wantMsg:   "upstream exploded",
+			wantCause: llm.CauseServerError,
+		},
+		{
+			name:      "code only server error without type",
+			payload:   `{"code":"server_error","message":"bad gateway mid-stream"}`,
+			wantCode:  "server_error",
+			wantMsg:   "bad gateway mid-stream",
+			wantCause: llm.CauseServerError,
+		},
+		{
+			name:      "upstream error type without status",
+			payload:   `{"code":"upstream_stream_read_error","message":"Upstream response stream was interrupted","type":"upstream_error"}`,
+			wantType:  "upstream_error",
+			wantCode:  "upstream_stream_read_error",
+			wantMsg:   "Upstream response stream was interrupted",
+			wantCause: llm.CauseServerError,
+		},
+		{
+			name:      "non-JSON error payload",
+			payload:   `Bad Gateway: upstream closed connection`,
+			wantMsg:   `Bad Gateway: upstream closed connection`,
+			wantCause: llm.CauseServerError,
+		},
+		{
+			name:      "overloaded error type",
+			payload:   `{"type":"overloaded_error","message":"overloaded"}`,
+			wantType:  "overloaded_error",
+			wantMsg:   "overloaded",
+			wantCause: llm.CauseOverloaded,
+		},
+		{
+			name:      "invalid request type stays out of server budget",
+			payload:   `{"type":"invalid_request_error","code":"bad_param","message":"bad parameter"}`,
+			wantType:  "invalid_request_error",
+			wantCode:  "bad_param",
+			wantMsg:   "bad parameter",
+			wantCause: llm.CauseBadRequest,
+		},
+		{
+			name:      "rate limit type stays out of network budget",
+			payload:   `{"type":"rate_limit_error","message":"too many requests"}`,
+			wantType:  "rate_limit_error",
+			wantMsg:   "too many requests",
+			wantCause: llm.CauseBadRequest,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := errors.New("received error while streaming: " + tt.payload)
+			for _, in := range []error{inner, wrappedErr{inner: inner}} {
+				got := normalizeCompatError(in)
+				var apiErr *llm.APIError
+				if !errors.As(got, &apiErr) || apiErr == nil {
+					t.Fatalf("normalizeCompatError(%T) = %T (%v), want *llm.APIError", in, got, got)
+				}
+				if apiErr.StatusCode != 0 {
+					t.Fatalf("StatusCode = %d, want 0 for an SSE error event (no HTTP error status)", apiErr.StatusCode)
+				}
+				if apiErr.Type != tt.wantType || apiErr.Code != tt.wantCode || apiErr.Message != tt.wantMsg {
+					t.Fatalf("normalized fields = type %q code %q msg %q, want %q/%q/%q", apiErr.Type, apiErr.Code, apiErr.Message, tt.wantType, tt.wantCode, tt.wantMsg)
+				}
+				if cause := llm.ClassifyStreamFailure(got, llm.StreamProgressSnapshot{Kind: llm.ProgressOutput}); cause != tt.wantCause {
+					t.Fatalf("ClassifyStreamFailure = %q, want %q", cause, tt.wantCause)
+				}
+				if !errors.Is(got, inner) {
+					t.Fatalf("original stream error not reachable through Unwrap: %v", got)
+				}
+			}
+		})
+	}
+}
+
 // wrappedErr unwraps to a typed-nil error, reproducing what an SDK error
 // wrapper can surface when errors.As matches the concrete pointer type but
 // leaves the target nil.

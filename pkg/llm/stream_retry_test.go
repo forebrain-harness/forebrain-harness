@@ -632,6 +632,199 @@ func TestThinkingOnlyServerErrorPastTheSilentResendsRetriesAnnounced(t *testing.
 	}
 }
 
+// A server-side failure after answer text started — the case that used to end
+// the turn on "Server error mid-response. The response above may be incomplete."
+// — spends the shared network retry budget and recovers on a fresh stream.
+func TestServerMidResponseRetriesOnTheNetworkBudget(t *testing.T) {
+	tests := []struct {
+		name string
+		fail func(sink *StreamSink) error
+	}{
+		{
+			name: "reasoning then partial answer text",
+			fail: func(sink *StreamSink) error {
+				sink.OnReasoningDelta("thinking")
+				sink.OnReasoningDone()
+				sink.OnDelta("dead partial")
+				return &APIError{Type: "api_error", Message: "provider exploded"}
+			},
+		},
+		{
+			name: "sealed text block then api error",
+			fail: func(sink *StreamSink) error {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+				return &APIError{StatusCode: http.StatusInternalServerError, Message: "upstream 500"}
+			},
+		},
+		{
+			name: "sealed text block then timeout error",
+			fail: func(sink *StreamSink) error {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+				return &APIError{Type: "timeout_error", Message: "upstream timeout"}
+			},
+		},
+		{
+			name: "sealed text block then overloaded error",
+			fail: func(sink *StreamSink) error {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+				return &APIError{StatusCode: 529, Type: "overloaded_error", Message: "overloaded"}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err, inner, rec := runStreamRetry(t, 3,
+				func(ctx context.Context) (*Result, error) {
+					sink := StreamSinkFrom(ctx)
+					return nil, tt.fail(sink)
+				},
+				func(ctx context.Context) (*Result, error) { return okResult("recovered answer") },
+			)
+			if err != nil {
+				t.Fatalf("Execute error = %v, want recovery on the retry", err)
+			}
+			if result == nil || result.Message.TextContent() != "recovered answer" {
+				t.Fatalf("result = %+v, want the retried attempt's answer", result)
+			}
+			if inner.calls != 2 {
+				t.Fatalf("calls = %d, want 2 (failure + one budget retry)", inner.calls)
+			}
+			if inner.nonStreaming[0] || inner.nonStreaming[1] {
+				t.Fatalf("nonStreaming = %v, want budget retries to stay streaming", inner.nonStreaming)
+			}
+			live := rec.live()
+			if len(live) != 1 || live[0].Retry != 1 || live[0].Total != 3 {
+				t.Fatalf("retry notices = %+v, want one announced retry 1/3", live)
+			}
+			if !live[0].DropAttemptOutput || !live[0].DropFinishedThinking {
+				t.Fatalf("retry notice = %+v, want whole-attempt withdrawal flags", live[0])
+			}
+			if inner.progressAtCall[1] != ProgressNothing {
+				t.Fatalf("second attempt progress = %v, want Nothing after reset", inner.progressAtCall[1])
+			}
+		})
+	}
+}
+
+// Spending the budget on mid-response server errors gives up through the
+// standard network-retry exhaustion path after N/N, with no extra silent
+// non-streaming attempts.
+func TestServerMidResponseExhaustsTheNetworkBudget(t *testing.T) {
+	const maxRetries = 3
+	var attempts []func(ctx context.Context) (*Result, error)
+	for range maxRetries + 1 {
+		attempts = append(attempts, func(ctx context.Context) (*Result, error) {
+			streamFire(ctx, func(sink *StreamSink) {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+			})
+			return nil, &APIError{StatusCode: http.StatusBadGateway, Message: "bad gateway"}
+		})
+	}
+	err, inner, rec := runFastStreamRetry(t, maxRetries, attempts...)
+	live := rec.live()
+	if len(live) != maxRetries {
+		t.Fatalf("announced retries = %+v, want %d", live, maxRetries)
+	}
+	for i, tr := range live {
+		if tr.Retry != i+1 || tr.Total != maxRetries {
+			t.Fatalf("announcement %d = %d/%d, want %d/%d", i, tr.Retry, tr.Total, i+1, maxRetries)
+		}
+	}
+	if inner.calls != maxRetries+1 {
+		t.Fatalf("calls = %d, want %d (initial + %d budget retries, no silent fallback)", inner.calls, maxRetries+1, maxRetries)
+	}
+	for i, ns := range inner.nonStreaming {
+		if ns {
+			t.Fatalf("attempt %d went non-streaming (%v), want all budget retries streaming", i, inner.nonStreaming)
+		}
+	}
+	var exhausted *MaxAttemptsExceededError
+	if !errors.As(err, &exhausted) || exhausted.Attempts-1 != maxRetries {
+		t.Fatalf("error = %v, want MaxAttemptsExceededError after %d retries", err, maxRetries)
+	}
+	var withdrewFinal bool
+	for _, tr := range rec.retries {
+		if tr.Cleared && tr.DropAttemptOutput && tr.DropFinishedThinking {
+			withdrewFinal = true
+		}
+	}
+	if !withdrewFinal {
+		t.Fatalf("notices = %+v, want a final withdrawal of the last dead attempt", rec.retries)
+	}
+}
+
+// A zero retry budget never resends a mid-response server error after output.
+func TestServerMidResponseRespectsZeroBudget(t *testing.T) {
+	err, inner, rec := runFastStreamRetry(t, 0, func(ctx context.Context) (*Result, error) {
+		streamFire(ctx, func(sink *StreamSink) {
+			sink.OnDelta("dead partial")
+			sink.OnTextBlockDone()
+		})
+		return nil, &APIError{Type: "api_error", Message: "provider exploded"}
+	})
+	if inner.calls != 1 || len(rec.live()) != 0 {
+		t.Fatalf("calls = %d live = %+v, want one call and no retries at budget 0", inner.calls, rec.live())
+	}
+	if !IsPartialResponse(err) {
+		t.Fatalf("error = %v, want the failure surfaced without resending", err)
+	}
+}
+
+// Once a tool call is ready (let alone dispatched), a whole-request resend
+// could duplicate or drop it: keep the completed part instead.
+func TestServerMidResponseAfterToolCallReadyIsNotResent(t *testing.T) {
+	for _, dispatch := range []bool{false, true} {
+		name := "ready but not dispatched"
+		if dispatch {
+			name = "dispatched"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, err, inner, rec := runStreamRetry(t, 3, func(ctx context.Context) (*Result, error) {
+				streamFire(ctx, func(sink *StreamSink) {
+					sink.OnDelta("text before tool")
+					sink.OnToolCallReady(ToolCall{ID: "call_1", Type: ToolTypeFunction, Function: FunctionCall{Name: "probe", Arguments: "{}"}})
+				})
+				if dispatch {
+					if p := StreamProgressFrom(ctx); p != nil {
+						p.MarkToolDispatched()
+					}
+				}
+				return nil, &APIError{Type: "api_error", Message: "provider exploded"}
+			})
+			if !IsPartialResponse(err) {
+				t.Fatalf("error = %v, want a PartialResponseError", err)
+			}
+			if inner.calls != 1 || len(rec.live()) != 0 {
+				t.Fatalf("calls = %d live notices = %+v, want 1 call and no whole-request resend", inner.calls, rec.live())
+			}
+		})
+	}
+}
+
+// A response that already delivered its terminal message-stop frame is complete;
+// a trailing server error still finishes from it without resending.
+func TestServerErrorAfterMessageStopDoesNotResend(t *testing.T) {
+	_, err, inner, rec := runStreamRetry(t, 3, func(ctx context.Context) (*Result, error) {
+		streamFire(ctx, func(sink *StreamSink) {
+			sink.OnDelta("complete answer")
+			sink.OnTextBlockDone()
+			sink.OnMessageStop()
+		})
+		return nil, &APIError{StatusCode: http.StatusInternalServerError, Message: "late error"}
+	})
+	var partial *PartialResponseError
+	if !errors.As(err, &partial) || !partial.Complete {
+		t.Fatalf("error = %v, want a complete PartialResponseError", err)
+	}
+	if inner.calls != 1 || len(rec.live()) != 0 {
+		t.Fatalf("calls = %d live notices = %+v, want no resend after completion", inner.calls, rec.live())
+	}
+}
+
 // An error that is not the network's is never retried past the table, budget
 // or not: the one non-streaming resend, then the error as it is.
 func TestNonNetworkFailureIsNotRetriedPastTheFallbacks(t *testing.T) {

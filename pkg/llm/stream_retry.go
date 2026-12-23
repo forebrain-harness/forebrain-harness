@@ -1,5 +1,5 @@
 // The streamed-request retry loop: each failure is classified and decided
-// from the request's stream progress the way Claude Code decides it.
+// from the request's stream progress.
 package llm
 
 import (
@@ -10,9 +10,9 @@ import (
 )
 
 // NewStreamRetry is the network retry for streamed model requests. Each
-// failure is classified and decided from the request's StreamProgress the way
-// Claude Code decides it: re-send as a stream, re-send without streaming,
-// finish from what completed, or fail.
+// failure is classified and decided from the request's StreamProgress:
+// re-send as a stream, re-send without streaming, finish from what completed,
+// or fail.
 func NewStreamRetry(maxRetries int, opts ...RetryOption) LLMMiddleware {
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -100,6 +100,30 @@ func resendableAfterFallbacks(d StreamDecision, cause StreamFailureCause, snap S
 	return false
 }
 
+// serverMidResponseOnBudget reports a keep-partial failure that would end on
+// "Server error mid-response. The response above may be incomplete." — a
+// server error, overload or server timeout with visible answer text — before
+// any tool call became ready or dispatched. Before a tool call is ready the
+// streaming tool executor holds nothing and no provisional assistant row was
+// written, so the whole attempt can be withdrawn and re-sent on the shared
+// network retry budget instead of ending the turn on half an answer. Once a
+// tool call is ready, resending the request could run it twice; the caller
+// keeps the completed exchange and continues instead.
+func serverMidResponseOnBudget(d StreamDecision, cause StreamFailureCause, snap StreamProgressSnapshot) bool {
+	if d != DecideKeepPartial || snap.ToolDispatched || snap.ToolCallReady {
+		return false
+	}
+	shown := snap.Kind == ProgressOutput || snap.Kind == ProgressPartialOutput || snap.ToolDispatched
+	if !shown {
+		return false
+	}
+	switch cause {
+	case CauseServerError, CauseOverloaded, CauseTimedOut:
+		return true
+	}
+	return false
+}
+
 func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools []*Tool) (*Result, error) {
 	maxRetries := r.cfg.maxAttempts - 1
 	if maxRetries < 0 {
@@ -182,6 +206,16 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 			r.cfg.notify(notifyCtx, TransportRetry{Total: maxRetries, Cleared: true, DropFinishedThinking: snap.Kind == ProgressThinkingOnly})
 		}
 	}
+	// withdrawAttempt takes back everything one dead attempt showed — finished
+	// and in-flight answer text and thinking alike — before a whole-request
+	// resend or its budget-exhaustion give-up. Both flags travel together so
+	// the reasoning rows already written to the transcript are deleted too.
+	withdrawAttempt := func() {
+		clearPending()
+		if r.cfg.notify != nil {
+			r.cfg.notify(notifyCtx, TransportRetry{Total: maxRetries, Cleared: true, DropFinishedThinking: true, DropAttemptOutput: true})
+		}
+	}
 	warnOnce := func() {
 		// A sink that cannot show the warning does not spend the one
 		// warning this process has.
@@ -252,6 +286,14 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 			}
 			dec = decideStreamFailure(cause, snap, snap.Elapsed >= NonStreamingTimeout, counts, policy)
 		}
+		// Mid-response server trouble before any tool call is ready spends the
+		// shared network budget in announced streaming retries instead of the
+		// table's keep-partial verdict; once the budget runs out it gives up
+		// as a network error rather than ending on half an answer.
+		midResponseRetry := serverMidResponseOnBudget(dec.d, cause, snap)
+		if midResponseRetry {
+			dec = retryOr(counts, policy, failWith(counts))
+		}
 		if silentResend(dec.d, snap, cause) {
 			// Not one of the retries the line counts: the budget gets back
 			// what the table charged, so the announced retries run 1..N with
@@ -272,6 +314,13 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 
 		switch dec.d {
 		case DecideFail:
+			if midResponseRetry && policy.maxRetries > 0 {
+				// The budget is spent. Take back the final dead attempt's
+				// output and end as a network give-up numbered like the retry
+				// lines the user saw, never as an incomplete-answer sentence.
+				withdrawAttempt()
+				return nil, &MaxAttemptsExceededError{Attempts: 1 + retryAnnounceNumber(counts, maxRetries), Err: acct.fail(err)}
+			}
 			if snap.Kind == ProgressOutput || snap.ToolDispatched {
 				// The completed part stays; the notice is the error itself.
 				return finish(&PartialResponseError{Err: err, Progress: snap, Cause: cause, Failed: true})
@@ -319,7 +368,7 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 					}
 				default:
 					// Connection-class: a short fixed wait per thinking-only
-					// retry, the way Claude Code waits between them.
+					// retry.
 					if werr := wait(100 * time.Millisecond * time.Duration(counts.afterThinkingOnly)); werr != nil {
 						return nil, acct.fail(werr)
 					}
@@ -346,10 +395,12 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 						Err:          err,
 						Status:       statusOf(err),
 						NonStreaming: attemptNonStreaming,
-						// Only an announced retry past the silent fallbacks
-						// can follow an attempt that finished thinking; the
-						// resend withdraws that thinking too.
-						DropFinishedThinking: snap.Kind == ProgressThinkingOnly,
+						// A retry past silent fallbacks, or a mid-response
+						// server retry, withdraws the finished thinking it
+						// leaves behind; the latter withdraws the attempt's
+						// answer text blocks as well.
+						DropFinishedThinking: snap.Kind == ProgressThinkingOnly || midResponseRetry,
+						DropAttemptOutput:    midResponseRetry,
 					})
 					pendingRetry.Store(int64(retryNo))
 				}

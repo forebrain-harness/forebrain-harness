@@ -8256,6 +8256,88 @@ describe('useChatStream stream_partial', () => {
     }
   })
 
+  it('a transport_retry with drop_attempt_output withdraws sealed answer blocks and resets fullAnswer', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    try {
+      const stream = useChatStream()
+      const pendingSend = stream.send('hello')
+      const socket = FakeChatWebSocket.instances[0]!
+      socket.open()
+      const sent = JSON.parse(socket.sent[0] ?? '{}') as Record<string, unknown>
+      const runEvent = (type: string, payload: Record<string, unknown>) => socket.message({
+        op: 'run_event',
+        request_id: sent.request_id,
+        data: { type, run_id: 'run-1', session_id: 's1', created_at: '2026-06-14T00:00:00.000Z', payload },
+      })
+
+      runEvent('turn_started', {})
+      runEvent('reasoning_delta', { text: 'dead thought' })
+      runEvent('reasoning_done', {})
+      runEvent('assistant_delta', { text: 'sealed partial ' })
+      runEvent('assistant_done', {})
+      runEvent('assistant_delta', { text: 'open partial' })
+      expect(stream.answer.value).toBe('sealed partial open partial')
+
+      runEvent('transport_retry', {
+        retry: 1, total: 3, wait_ms: 0, error: 'upstream 503',
+        drop_finished_thinking: true, drop_attempt_output: true,
+      })
+      let primary = stream.messages.value[stream.messages.value.length - 1]
+      expect((primary?.blocks ?? []).some((b) => b.kind === 'assistant' || b.kind === 'thinking')).toBe(false)
+      expect(stream.answer.value).toBe('')
+
+      runEvent('transport_retry', { retry: 1, total: 3, cleared: true })
+      runEvent('assistant_delta', { text: 'fresh answer' })
+      runEvent('turn_completed', { text: 'fresh answer' })
+      await pendingSend
+      primary = stream.messages.value[stream.messages.value.length - 1]
+      expect((primary?.blocks ?? []).some((b) => b.kind === 'assistant' && b.text?.includes('partial'))).toBe(false)
+    } finally {
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('a subagent transport_retry with drop_attempt_output withdraws its sealed answer blocks', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    try {
+      const stream = useChatStream()
+      const pendingSend = stream.send('hello')
+      const socket = FakeChatWebSocket.instances[0]!
+      socket.open()
+      const sent = JSON.parse(socket.sent[0] ?? '{}') as Record<string, unknown>
+      const runEvent = (type: string, payload: Record<string, unknown>) => socket.message({
+        op: 'run_event',
+        request_id: sent.request_id,
+        data: { type, run_id: 'run-1', session_id: 's1', created_at: '2026-06-14T00:00:00.000Z', payload },
+      })
+
+      runEvent('turn_started', {})
+      runEvent('subagent_spawned', {
+        agent_id: 'task-explore-1', agent_type: 'explore', task_id: 'task-explore-1',
+        title: 'Trace callers', task: 'find the callers', execution_id: 'exec-1',
+      })
+      runEvent('assistant_delta', { agent_id: 'task-explore-1', text: 'sub sealed partial ' })
+      runEvent('assistant_done', { agent_id: 'task-explore-1' })
+      runEvent('assistant_delta', { agent_id: 'task-explore-1', text: 'sub open partial' })
+      runEvent('transport_retry', {
+        agent_id: 'task-explore-1', retry: 1, total: 3, wait_ms: 0, error: 'upstream 503',
+        drop_finished_thinking: true, drop_attempt_output: true,
+      })
+      const entry = stream.subagents.value.find((row) => row.agentId === 'task-explore-1')
+      expect((entry?.blocks ?? []).some((b) => b.kind === 'assistant' || b.kind === 'thinking')).toBe(false)
+
+      runEvent('subagent_ended', { agent_id: 'task-explore-1', agent_type: 'explore', task_id: 'task-explore-1', status: 'ok', execution_id: 'exec-1' })
+      runEvent('turn_completed', { text: 'done' })
+      await pendingSend
+    } finally {
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
 // The composable holds live network resources — a send socket, a session
 // observer, an in-flight AbortController and two clocks. A view that unmounts
 // keeps no keep-alive route, so ending its scope must close all of them.

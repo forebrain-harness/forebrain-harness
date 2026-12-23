@@ -193,6 +193,11 @@ type APIError struct {
 	// RetryAfter is the wait the provider asked for with Retry-After on any
 	// status, zero when it sent none.
 	RetryAfter time.Duration
+	// StreamEvent marks an error delivered as an event inside an already-open
+	// response stream (an SSE error frame or response.failed) rather than an
+	// HTTP status rejection of the request. Adapters set it at that boundary
+	// and keep StatusCode 0 when the event carries no HTTP error status.
+	StreamEvent bool
 }
 
 func (e *APIError) Error() string {

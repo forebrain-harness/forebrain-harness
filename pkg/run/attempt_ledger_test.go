@@ -104,6 +104,70 @@ func TestLLMAttemptLedgerRecordsRetryThenSuccess(t *testing.T) {
 	}
 }
 
+type midResponseServerRetryLLM struct{ calls int }
+
+func (m *midResponseServerRetryLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	if sink := llm.StreamSinkFrom(ctx); sink != nil {
+		if sink.OnDelta != nil {
+			sink.OnDelta("partial")
+		}
+		if sink.OnTextBlockDone != nil {
+			sink.OnTextBlockDone()
+		}
+	}
+	if m.calls == 1 {
+		return nil, &llm.APIError{StatusCode: 503, Message: "upstream unavailable"}
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("full answer")})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// A mid-response server error retried on the network budget records the same
+// ledger shape as any other budgeted retry: one failed attempt row (with its
+// status and wait) and one settling success row — not an extra row for the
+// withdrawal-only notices.
+func TestLLMAttemptLedgerRecordsMidResponseServerRetry(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	const sid = "ledger-mid-response"
+	if err := state.NewSessionStore(db, "main").Ensure(ctx, sid, sid); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	runs := &state.RunStore{DB: db}
+	rr, err := runs.CreateRun(ctx, sid, "hi")
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+
+	inner := &midResponseServerRetryLLM{}
+	wrapped := wrapNetworkRetryLLM(inner, 3, 0, newLLMAttemptLedger(runs))
+	callCtx := tool.WithRunID(ctx, rr.ID)
+	callCtx = llm.WithStreamSink(callCtx, &llm.StreamSink{OnDelta: func(string) {}, OnTextBlockDone: func() {}})
+	callCtx, _ = llm.WithStreamProgress(callCtx)
+	if _, err := wrapped.Execute(callCtx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	rows, err := runs.ListLLMAttempts(ctx, rr.ID, 0)
+	if err != nil {
+		t.Fatalf("list attempts: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("attempt rows = %d, want 2 (the failed attempt and the success): %+v", len(rows), rows)
+	}
+	if rows[0].Outcome != state.LLMAttemptFailed || rows[0].Status != 503 || rows[0].WaitMs <= 0 {
+		t.Fatalf("failure row = %+v, want status 503 failed with a wait", rows[0])
+	}
+	if rows[1].Outcome != state.LLMAttemptSuccess {
+		t.Fatalf("settled row = %+v, want success", rows[1])
+	}
+}
+
 // ledgerOverloadedLLM refuses the first request with a 503 and answers the
 // resend.
 type ledgerOverloadedLLM struct{ calls int }

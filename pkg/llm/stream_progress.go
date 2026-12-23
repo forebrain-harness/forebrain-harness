@@ -24,6 +24,9 @@ type StreamProgressSnapshot struct {
 	// Complete: the provider's terminal frame arrived (OnMessageStop).
 	Complete       bool
 	ToolDispatched bool
+	// ToolCallReady: at least one tool call's arguments completed, whether or
+	// not a tool started running — a caller's streaming executor may hold it.
+	ToolCallReady bool
 	// Elapsed is the monotonic time since this attempt started.
 	Elapsed time.Duration
 	// Slept is how much longer the wall clock ran than the monotonic clock
@@ -47,6 +50,7 @@ type StreamProgress struct {
 	stopReason       bool
 	complete         bool
 	toolDispatched   bool
+	toolCallReady    bool
 	startedAt        time.Time
 }
 
@@ -63,6 +67,7 @@ func (p *StreamProgress) Snapshot() StreamProgressSnapshot {
 		StopReasonReceived: p.stopReason,
 		Complete:           p.complete,
 		ToolDispatched:     p.toolDispatched,
+		ToolCallReady:      p.toolCallReady,
 		Elapsed:            elapsed,
 		Slept:              slept,
 	}
@@ -92,6 +97,7 @@ func (p *StreamProgress) Reset() {
 	p.stopReason = false
 	p.complete = false
 	p.toolDispatched = false
+	p.toolCallReady = false
 	p.startedAt = time.Now()
 }
 
@@ -150,6 +156,7 @@ func (p *StreamProgress) noteToolCallReady() {
 	p.anyEvent = true
 	p.anyBlockFinished = true
 	p.anyOutputShown = true
+	p.toolCallReady = true
 	p.mu.Unlock()
 }
 

@@ -224,6 +224,7 @@ func TestRequestLevelDecision(t *testing.T) {
 		{name: "401 with the budget spent fails", err: &APIError{StatusCode: http.StatusUnauthorized}, snap: nothing, counts: streamRetryCounts{retries: 10}, ok: true, want: failWith(streamRetryCounts{retries: 10})},
 		{name: "429 passes to the rate-limit recovery", err: &APIError{StatusCode: http.StatusTooManyRequests}, snap: nothing, pass: true, ok: true},
 		{name: "context-length 400 passes to compaction", err: &APIError{StatusCode: http.StatusBadRequest, Code: "context_length_exceeded"}, snap: nothing, pass: true, ok: true},
+		{name: "status-less context-length stream error passes to compaction", err: &APIError{Code: "context_length_exceeded", Message: "context window exceeded"}, snap: nothing, pass: true, ok: true},
 		{name: "413 passes to compaction", err: &APIError{StatusCode: http.StatusRequestEntityTooLarge}, snap: nothing, pass: true, ok: true},
 		{name: "400 passes untouched", err: &APIError{StatusCode: http.StatusBadRequest}, snap: nothing, pass: true, ok: true},
 		{name: "dns failure passes untouched", err: nxdomain, snap: nothing, pass: true, ok: true},

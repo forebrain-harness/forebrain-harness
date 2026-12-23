@@ -36,6 +36,46 @@ func TestNormalizeErrorMapsStatusWithoutRenderingText(t *testing.T) {
 	}
 }
 
+func TestNormalizeErrorStreamEventClassifiesForNetworkBudget(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		body      string
+		wantType  string
+		wantCause llm.StreamFailureCause
+	}{
+		{body: `{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`, wantType: "api_error", wantCause: llm.CauseServerError},
+		{body: `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, wantType: "overloaded_error", wantCause: llm.CauseOverloaded},
+		{body: `{"type":"error","error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`, wantType: "rate_limit_error", wantCause: llm.CauseBadRequest},
+		{body: `{"type":"error","error":{"type":"invalid_request_error","message":"bad request shape"}}`, wantType: "invalid_request_error", wantCause: llm.CauseBadRequest},
+	}
+	for _, tt := range tests {
+		req, err := http.NewRequest(http.MethodPost, "https://api.example.com/v1/messages", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := &anthropicapi.Error{
+			StatusCode: http.StatusOK, // HTTP 200 stream carrying an error event
+			Request:    req,
+			Response:   &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: req},
+		}
+		if err := in.UnmarshalJSON([]byte(tt.body)); err != nil {
+			t.Fatalf("UnmarshalJSON: %v", err)
+		}
+		got := normalizeError(in)
+		var apiErr *llm.APIError
+		if !errors.As(got, &apiErr) || apiErr == nil {
+			t.Fatalf("normalizeError = %T, want *llm.APIError", got)
+		}
+		if apiErr.StatusCode != 0 || apiErr.Type != tt.wantType {
+			t.Fatalf("normalized status/type = %d/%q, want 0/%q", apiErr.StatusCode, apiErr.Type, tt.wantType)
+		}
+		if cause := llm.ClassifyStreamFailure(got, llm.StreamProgressSnapshot{Kind: llm.ProgressOutput}); cause != tt.wantCause {
+			t.Fatalf("ClassifyStreamFailure(%s) = %q, want %q", tt.body, cause, tt.wantCause)
+		}
+	}
+}
+
 func TestNormalizeErrorLeavesForeignErrorsAlone(t *testing.T) {
 	t.Parallel()
 

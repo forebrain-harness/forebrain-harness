@@ -1959,15 +1959,27 @@ func newOpenAIResponsesStreamError(eventType, code, message string) error {
 	}
 	code = strings.TrimSpace(code)
 	message = strings.TrimSpace(message)
+	var inner error
 	switch {
 	case code != "" && message != "":
-		return fmt.Errorf("openai responses stream %s (%s): %s", eventType, code, message)
+		inner = fmt.Errorf("openai responses stream %s (%s): %s", eventType, code, message)
 	case message != "":
-		return fmt.Errorf("openai responses stream %s: %s", eventType, message)
+		inner = fmt.Errorf("openai responses stream %s: %s", eventType, message)
 	case code != "":
-		return fmt.Errorf("openai responses stream %s (%s)", eventType, code)
+		inner = fmt.Errorf("openai responses stream %s (%s)", eventType, code)
 	default:
-		return fmt.Errorf("openai responses stream %s", eventType)
+		inner = fmt.Errorf("openai responses stream %s", eventType)
+	}
+	// An error or response.failed event inside a stream is a stream event, not
+	// an HTTP status rejection: carry its classifiers on APIError so the retry
+	// and recovery layers above can tell server trouble from client refusals.
+	return &llm.APIError{
+		StatusCode:  0,
+		Code:        code,
+		Type:        code,
+		Message:     message,
+		Err:         inner,
+		StreamEvent: true,
 	}
 }
 

@@ -8656,6 +8656,112 @@ func TestSubagentTransportRetryIsPublishedAndRetried(t *testing.T) {
 	}
 }
 
+// TestSubagentServerMidResponseSpendsNetworkRetryBudget pins the subagent half
+// of the mid-response server-error rule: the error that used to fail a child
+// with "Server error mid-response. The response above may be incomplete."
+// spends network_retry_max on the shared chain, publishes its retry cards
+// under the child's roster key, and recovers or gives up as a network retry.
+func TestSubagentServerMidResponseSpendsNetworkRetryBudget(t *testing.T) {
+	t.Run("recovers on the first budget retry", func(t *testing.T) {
+		probe := &streamProbe{}
+		const convID = "conv-sub-server-retry"
+		store, runID := newProgressStore(t, convID)
+		st := toolpkg.NewState(t.TempDir())
+		childCtx := subagentRunContext(context.Background(), nil, probe, runID, convID, agent.HistoryEntry{TaskID: "task-search-1"})
+		childCtx = llm.WithAgentSessionID(toolpkg.WithRunID(childCtx, runID), convID)
+
+		inner := &streamFailLLM{attempts: []func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error){
+			func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+				sink.OnReasoningDelta("child thought")
+				sink.OnReasoningDone()
+				sink.OnDelta("child partial")
+				return nil, &llm.APIError{Type: "api_error", Message: "child upstream error"}
+			},
+			func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+				sink.OnDelta("child full answer")
+				msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("child full answer")})
+				return &llm.Result{Message: &msg}, nil
+			},
+		}}
+		w := wrapToolOrchestrationLLMWithProgress(wrapNetworkRetryLLM(inner, 2, 0), st, "", store, func(context.Context) string { return "child-model" })
+		res, err := w.Execute(childCtx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+		if err != nil {
+			t.Fatalf("subagent Execute: %v, want recovery on network budget", err)
+		}
+		if res == nil || res.Message == nil || res.Message.TextContent() != "child full answer" {
+			t.Fatalf("subagent result = %+v, want recovered answer", res)
+		}
+		if inner.calls != 2 {
+			t.Fatalf("provider calls = %d, want 2", inner.calls)
+		}
+		var live []event.TransportRetryPayload
+		var cleared int
+		for _, tr := range probe.transportRetry {
+			if tr.AgentID != "task-search-1" {
+				t.Fatalf("transport_retry agent = %q, want the child's roster key", tr.AgentID)
+			}
+			if tr.Cleared {
+				cleared++
+			} else {
+				live = append(live, tr)
+			}
+		}
+		if len(live) != 1 || live[0].Retry != 1 || live[0].Total != 2 || cleared == 0 {
+			t.Fatalf("subagent transport_retry events = %+v, want retry 1/2 and Cleared", probe.transportRetry)
+		}
+		if !live[0].DropAttemptOutput || !live[0].DropFinishedThinking {
+			t.Fatalf("subagent retry payload = %+v, want whole-attempt withdrawal flags on the wire", live[0])
+		}
+	})
+
+	t.Run("exhausts budget as a network give-up", func(t *testing.T) {
+		probe := &streamProbe{}
+		const convID = "conv-sub-server-cap"
+		store, runID := newProgressStore(t, convID)
+		st := toolpkg.NewState(t.TempDir())
+		childCtx := subagentRunContext(context.Background(), nil, probe, runID, convID, agent.HistoryEntry{TaskID: "task-search-2"})
+		childCtx = llm.WithAgentSessionID(toolpkg.WithRunID(childCtx, runID), convID)
+
+		inner := &streamFailLLM{attempts: []func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error){
+			func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+				return nil, &llm.APIError{StatusCode: 503, Message: "unavailable"}
+			},
+			func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+				return nil, &llm.APIError{StatusCode: 503, Message: "unavailable"}
+			},
+			func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+				sink.OnDelta("dead partial")
+				sink.OnTextBlockDone()
+				return nil, &llm.APIError{StatusCode: 503, Message: "unavailable"}
+			},
+		}}
+		w := wrapToolOrchestrationLLMWithProgress(wrapNetworkRetryLLM(inner, 2, 0), st, "", store, func(context.Context) string { return "child-model" })
+		_, err := w.Execute(childCtx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+		if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+			t.Fatalf("subagent error = %v, want network give-up after 2 retries", err)
+		}
+		if inner.calls != 3 {
+			t.Fatalf("provider calls = %d, want 3 (1 + 2 budget retries)", inner.calls)
+		}
+		var live []event.TransportRetryPayload
+		for _, tr := range probe.transportRetry {
+			if !tr.Cleared {
+				live = append(live, tr)
+			}
+			if tr.AgentID != "task-search-2" {
+				t.Fatalf("transport_retry agent = %q, want the child's roster key", tr.AgentID)
+			}
+		}
+		if len(live) != 2 || live[0].Retry != 1 || live[1].Retry != 2 || live[0].Total != 2 {
+			t.Fatalf("announced subagent retries = %+v, want 1/2 and 2/2", live)
+		}
+	})
+}
+
 // TestLiveSubagentsListsTheRunningOnes pins the peer listing's subagent half
 // (plan 195 §3.3): the conversations's channels with an execution in flight,
 // each with the roster key and the title its task carries, in a stable key

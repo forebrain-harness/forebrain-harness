@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -580,6 +581,169 @@ func TestNetworkRetryRetriesA504SSEEnvelopeFailure(t *testing.T) {
 	}
 	if got := llm.HTTPStatusOf(err); got != http.StatusGatewayTimeout {
 		t.Fatalf("HTTPStatusOf(err) = %d, want 504", got)
+	}
+}
+
+// Provider error frames inside an already-open SSE stream (HTTP 200, then an
+// error event) must spend the shared network_retry_max budget on the product
+// chain — never give up on the first frame with a raw error or partial response.
+func TestStreamErrorFramesSpendNetworkBudgetEndToEnd(t *testing.T) {
+	t.Run("chat completions error frame", func(t *testing.T) {
+		failedBody := strings.Join([]string{
+			`data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking"},"finish_reason":null}]}`,
+			`data: {"id":"2","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"dead partial answer"},"finish_reason":null}]}`,
+			`data: {"error":{"code":"server_error","message":"upstream exploded","type":"api_error"}}`,
+			"",
+		}, "\n\n") + "\n"
+		okBody := strings.Join([]string{
+			`data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"complete answer"},"finish_reason":null}]}`,
+			`data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+			"",
+		}, "\n\n") + "\n"
+
+		runSSEErrorFrameBudget(t, failedBody, okBody, func(baseURL string) llm.LLM {
+			return openai.NewCompatLLMWithTransport("sk-test", baseURL+"/v1", "gpt-test", 0, 64, "", []byte(`{"stream":true}`), nil)
+		})
+	})
+
+	t.Run("responses error event", func(t *testing.T) {
+		failedBody := strings.Join([]string{
+			`data: {"type":"response.reasoning_summary_text.done","item_id":"rs_1","summary_index":0,"text":"thinking","sequence_number":1}`,
+			`data: {"type":"response.output_text.delta","delta":"dead partial answer","sequence_number":2}`,
+			"event: error\n" + `data: {"type":"error","code":"server_error","message":"upstream unavailable","param":null,"sequence_number":3}`,
+		}, "\n\n") + "\n\n"
+		okBody := strings.Join([]string{
+			`data: {"type":"response.output_text.delta","delta":"complete answer","sequence_number":1}`,
+			`data: {"type":"response.completed","response":{"id":"resp_test","object":"response","status":"completed","model":"gpt-test","output":[],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+		}, "\n\n") + "\n\n"
+
+		runSSEErrorFrameBudget(t, failedBody, okBody, func(baseURL string) llm.LLM {
+			return openai.NewResponsesLLMWithWebSearch("sk-test", baseURL+"/v1", "gpt-test", 64, nil, "", nil)
+		})
+	})
+}
+
+func runSSEErrorFrameBudget(t *testing.T, failedBody, okBody string, clientFor func(string) llm.LLM) {
+	t.Helper()
+	requests := 0
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests++
+		bodies = append(bodies, string(body))
+		out := okBody
+		if requests == 1 {
+			out = failedBody
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, out)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	const sid = "stream-sse-error-budget"
+	store, runID := newProgressStore(t, sid)
+	st := tool.NewState(t.TempDir())
+	var notices []llm.ResponseNotice
+	var retries []llm.TransportRetry
+	baseSink := &llm.StreamSink{
+		OnDelta:          func(string) {},
+		OnReasoningDelta: func(string) {},
+		OnReasoningDone:  func() {},
+		OnTextBlockDone:  func() {},
+		OnTransportRetry: func(tr llm.TransportRetry) { retries = append(retries, tr) },
+		OnResponseNotice: func(n llm.ResponseNotice) { notices = append(notices, n) },
+	}
+	wrapped := wrapToolOrchestrationLLMWithProgress(
+		WrapRecoverableLLM(clientFor(srv.URL), nil, &CompactChainDeps{}, 3, 0),
+		st, "", store, func(context.Context) string { return "gpt-test" },
+	)
+	ctx := llm.WithStreamSink(llm.WithAgentSessionID(tool.WithRunID(context.Background(), runID), sid), baseSink)
+	res, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err != nil {
+		t.Fatalf("Execute failed instead of spending network budget: %v (partial=%v, requests=%d)", err, llm.IsPartialResponse(err), requests)
+	}
+	if res == nil || res.Message.TextContent() != "complete answer" {
+		t.Fatalf("result = %+v, want the recovered answer", res)
+	}
+	if requests != 2 {
+		t.Fatalf("HTTP requests = %d, want 2", requests)
+	}
+	for i, body := range bodies {
+		if !strings.Contains(body, `"stream":true`) {
+			t.Fatalf("request %d body = %s, want streaming on every budget attempt", i+1, body)
+		}
+	}
+	var live []llm.TransportRetry
+	for _, tr := range retries {
+		if !tr.Cleared {
+			live = append(live, tr)
+		}
+	}
+	if len(live) != 1 || live[0].Retry != 1 || live[0].Total != 3 || !live[0].DropAttemptOutput {
+		t.Fatalf("retry notices = %+v, want one announced 1/3 carrying DropAttemptOutput", retries)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("notices = %+v, want none on recovery", notices)
+	}
+	rows, listErr := store.ListAllMessages(context.Background(), sid, 0)
+	if listErr != nil {
+		t.Fatalf("list rows: %v", listErr)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Content, "dead partial answer") {
+			t.Fatalf("dead attempt's text reached transcript: %+v", row)
+		}
+	}
+}
+
+// Always failing with an SSE error frame after partial output spends exactly
+// network_retry_max announced streaming retries and gives up as a network error.
+func TestStreamErrorFrameExhaustsNetworkBudgetEndToEnd(t *testing.T) {
+	failedBody := strings.Join([]string{
+		`data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking"},"finish_reason":null}]}`,
+		`data: {"id":"2","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"dead partial"},"finish_reason":null}]}`,
+		`data: {"error":{"code":"server_error","message":"upstream exploded","type":"api_error"}}`,
+		"",
+	}, "\n\n") + "\n"
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, failedBody)
+	}))
+	defer srv.Close()
+
+	client := openai.NewCompatLLMWithTransport("sk-test", srv.URL+"/v1", "gpt-test", 0, 64, "", []byte(`{"stream":true}`), nil)
+	wrapped := wrapNetworkRetryLLM(client, 2, 0)
+	var live []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnDelta:          func(string) {},
+		OnReasoningDelta: func(string) {},
+		OnReasoningDone:  func() {},
+		OnTextBlockDone:  func() {},
+		OnTransportRetry: func(tr llm.TransportRetry) {
+			if !tr.Cleared {
+				live = append(live, tr)
+			}
+		},
+	})
+	ctx, _ = llm.WithStreamProgress(ctx)
+	_, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("error = %v, want network give-up after 2 retries", err)
+	}
+	if requests != 3 {
+		t.Fatalf("HTTP requests = %d, want 3 (1 initial + 2 budget retries)", requests)
+	}
+	if len(live) != 2 || live[0].Retry != 1 || live[1].Retry != 2 || live[0].Total != 2 {
+		t.Fatalf("announced retries = %+v, want 1/2 and 2/2", live)
 	}
 }
 

@@ -921,6 +921,9 @@ type TransportRetryPayload struct {
 	// DropFinishedThinking: the resend also withdraws the thinking blocks the
 	// dead attempt finished.
 	DropFinishedThinking bool `json:"drop_finished_thinking,omitempty"`
+	// DropAttemptOutput: the resend or give-up also withdraws the dead attempt's
+	// finished answer-text blocks (sent before any tool call is ready).
+	DropAttemptOutput bool `json:"drop_attempt_output,omitempty"`
 }
 
 // ResponseNoticePayload mirrors llm.ResponseNotice on the wire. Kind is the

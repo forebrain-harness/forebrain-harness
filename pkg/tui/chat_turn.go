@@ -671,7 +671,7 @@ func (s *ChatSession) prepareTUIAgentBase(sessionID string, agBase context.Conte
 		// a no-op.
 		OnTransportRetry: func(tr llm.TransportRetry) {
 			accum.Reset()
-			s.notifyUIForSession(sessionID, TransportRetryMsg{turn: foreground, Retry: tr.Retry, Total: tr.Total, Wait: tr.Wait, Err: tr.Err, Status: tr.Status, Cleared: tr.Cleared, DropFinishedThinking: tr.DropFinishedThinking})
+			s.notifyUIForSession(sessionID, TransportRetryMsg{turn: foreground, Retry: tr.Retry, Total: tr.Total, Wait: tr.Wait, Err: tr.Err, Status: tr.Status, Cleared: tr.Cleared, DropFinishedThinking: tr.DropFinishedThinking, DropAttemptOutput: tr.DropAttemptOutput})
 		},
 		// A line about the response itself — the answer the run finished from
 		// what completed, a stream retried without streaming — is a fact of

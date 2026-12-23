@@ -106,13 +106,18 @@ type TransportRetry struct {
 	// already made by the predicate.
 	Status int
 	// Cleared marks the end of a retry: the retried request started producing
-	// output, or the retry loop returned (success, exhaustion or cancel). Only
-	// Retry and Total are set on it.
+	// output, or the retry loop returned (success, exhaustion or cancel).
+	// Withdrawal flags accompany it when the loop also takes back blocks the
+	// final attempt left behind.
 	Cleared bool
 	// DropFinishedThinking: also withdraw the thinking blocks the dead attempt
-	// finished. A resend only ever follows an attempt whose finished blocks
-	// are all thinking, and Claude Code withdraws them with the unfinished one.
+	// finished, not only the blocks still being streamed.
 	DropFinishedThinking bool
+	// DropAttemptOutput: the resend (or exhaustion give-up) withdraws all
+	// answer-text and thinking blocks of the dead attempt, finished ones
+	// included. It is set only for a resend that precedes any ready or
+	// dispatched tool call; DropFinishedThinking is set with it.
+	DropAttemptOutput bool
 	// NonStreaming marks that the attempt this failure came from was sent
 	// without streaming (the one-shot fallback plan 156 allows, or a retry
 	// chain running under a non-streaming request). Informational only: the

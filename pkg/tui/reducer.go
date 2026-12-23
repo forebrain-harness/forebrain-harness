@@ -6559,13 +6559,16 @@ func (r *Renderer) withdrawSubmission(turn *foregroundTurn) {
 // blocks of the stream that just died on the network: the dead attempt's
 // half-streamed words are withdrawn — the retry re-sends the whole request
 // and its first delta starts its own block — while blocks that already
-// finished (Final) stay, sealed as history. finishedThinking also withdraws
-// those finished thinking blocks: a resend only ever follows an attempt whose
-// finished blocks are all thinking, and they leave with the unfinished one. A
-// zero-output death holds no live blocks and is a no-op. run.go calls this
-// from its TransportRetryMsg branch on every notice, Cleared included — at
-// exhaustion the final dead attempt only ever gets the Cleared one.
-func (r *Renderer) WithdrawDeadStreamBlocks(agentID string, finishedThinking bool) {
+// finished (Final) stay, sealed as history. When finishedBlocks is true
+// (DropFinishedThinking, or DropAttemptOutput for a whole-attempt resend or
+// give-up before any tool call is ready) finished thinking blocks also leave,
+// and trailing Final assistant blocks of the dead attempt leave with them.
+// The walk always stops at the first other kind of frame (a tool card, a user
+// block), so earlier rounds stay. A zero-output death holds no live blocks and
+// is a no-op. run.go calls this from its TransportRetryMsg branch on every
+// notice, Cleared included — at exhaustion the final dead attempt only ever
+// gets the Cleared one.
+func (r *Renderer) WithdrawDeadStreamBlocks(agentID string, finishedBlocks bool) {
 	if r == nil {
 		return
 	}
@@ -6585,7 +6588,7 @@ func (r *Renderer) WithdrawDeadStreamBlocks(agentID string, finishedThinking boo
 		if f.Kind != FrameAssistant && f.Kind != FrameThinking {
 			break
 		}
-		if f.Final && !finishedThinking {
+		if f.Final && !finishedBlocks {
 			break
 		}
 		vm.blocks[n-1] = nil

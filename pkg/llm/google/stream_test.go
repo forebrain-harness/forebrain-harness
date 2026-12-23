@@ -646,3 +646,32 @@ func TestGoogleUnaryHandsOverCarryBeforeReplay(t *testing.T) {
 		t.Fatalf("ready = %+v, want the weather call", rec.ready)
 	}
 }
+
+func TestConsumeSSEEventStreamErrorClassifiesByFailureKind(t *testing.T) {
+	tests := []struct {
+		body      string
+		wantCause llm.StreamFailureCause
+	}{
+		{body: `{"error":{"code":500,"status":"INTERNAL","message":"upstream broke"}}`, wantCause: llm.CauseServerError},
+		{body: `{"error":{"message":"backend hiccup"}}`, wantCause: llm.CauseServerError},
+		{body: `{"error":{"status":"UNAVAILABLE","message":"service unavailable"}}`, wantCause: llm.CauseServerError},
+		{body: `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota exhausted"}}`, wantCause: llm.CauseBadRequest},
+		{body: `{"error":{"status":"INVALID_ARGUMENT","message":"bad field"}}`, wantCause: llm.CauseBadRequest},
+	}
+	for _, tt := range tests {
+		err := consumeSSEEvent(nil, &streamState{}, []byte(tt.body), "gemini-test")
+		if err == nil {
+			t.Fatalf("%s: expected error", tt.body)
+		}
+		var apiErr *llm.APIError
+		if !errors.As(err, &apiErr) || apiErr == nil {
+			t.Fatalf("%s: error = %T, want *llm.APIError", tt.body, err)
+		}
+		if apiErr.StatusCode != http.StatusOK {
+			t.Fatalf("%s: StatusCode = %d, want 200 kept", tt.body, apiErr.StatusCode)
+		}
+		if got := llm.ClassifyStreamFailure(err, llm.StreamProgressSnapshot{Kind: llm.ProgressOutput}); got != tt.wantCause {
+			t.Fatalf("%s: ClassifyStreamFailure = %q, want %q", tt.body, got, tt.wantCause)
+		}
+	}
+}

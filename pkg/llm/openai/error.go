@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -77,6 +79,9 @@ func normalizeCompatError(err error) error {
 			RateLimit:  llm.ParseRateLimit(respErr.StatusCode, respErr.Message, "", receivedAt),
 		}
 	}
+	if streamErr, ok := compatStreamEventAPIError(err); ok {
+		return streamErr
+	}
 	return err
 }
 
@@ -100,4 +105,79 @@ func compatProviderErrorCode(rawJSON string) string {
 		return ""
 	}
 	return code
+}
+
+// sseStreamErrorPrefix is the fixed template openai-go's SSE decoder formats
+// an {"error":...} event with (fmt.Errorf("received error while streaming: %s",
+// errorValue)), which drops the structured fields into plain text.
+const sseStreamErrorPrefix = "received error while streaming: "
+
+// compatStreamEventAPIError turns an SDK SSE error-frame string back into a
+// typed stream-event APIError so retry/recovery layers classify it like the
+// provider error event it is, instead of an untyped CauseUnknown. Code, Type
+// and Message are read from the frame's error object; Code keeps string codes
+// only, matching normalizeCompatError's rule.
+func compatStreamEventAPIError(err error) (*llm.APIError, bool) {
+	var frame string
+	for cur := err; cur != nil; {
+		// A typed-nil SDK error in the chain must never have Error/Unwrap called.
+		rv := reflect.ValueOf(cur)
+		if rv.Kind() == reflect.Pointer && rv.IsNil() {
+			break
+		}
+		if s := cur.Error(); strings.HasPrefix(s, sseStreamErrorPrefix) {
+			frame = strings.TrimSpace(strings.TrimPrefix(s, sseStreamErrorPrefix))
+			break
+		}
+		cur = errors.Unwrap(cur)
+	}
+	if frame == "" {
+		return nil, false
+	}
+	var payload struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal([]byte(frame), &payload) // non-JSON frame keeps raw frame as message
+	typ := strings.TrimSpace(payload.Type)
+	msg := strings.TrimSpace(payload.Message)
+	if msg == "" {
+		msg = frame
+	} else {
+		msg = streamEventInnerMessage(msg)
+	}
+	return &llm.APIError{
+		StatusCode:  0,
+		Type:        typ,
+		Code:        compatProviderErrorCode(frame),
+		Message:     msg,
+		Err:         err,
+		StreamEvent: true,
+	}, true
+}
+
+// streamEventInnerMessage unwraps the raw request body that the compat
+// pre-processor (normalizeOpenAIProviderErrorForSDK) placed inside the frame's
+// message field, so Message carries the human sentence rather than raw JSON.
+func streamEventInnerMessage(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if !strings.HasPrefix(trimmed, "{") {
+		return msg
+	}
+	var nested struct {
+		Message string `json:"message"`
+		Error   struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &nested); err != nil {
+		return msg
+	}
+	if inner := strings.TrimSpace(nested.Message); inner != "" {
+		return inner
+	}
+	if inner := strings.TrimSpace(nested.Error.Message); inner != "" {
+		return inner
+	}
+	return msg
 }

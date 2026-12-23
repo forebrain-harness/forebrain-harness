@@ -1,5 +1,5 @@
 // Stream-failure classification and the resend/finish decision table,
-// transplanted line by line from Claude Code's stream failure handling.
+// Stream failure classification and retry decision table.
 package llm
 
 import (
@@ -59,6 +59,21 @@ func ClassifyStreamFailure(err error, snap StreamProgressSnapshot) StreamFailure
 		return CauseMalformed
 	}
 	if isAPI {
+		// An error event delivered inside an open stream without an HTTP error
+		// status is server/stream trouble (a resend can clear it), unless it
+		// names a client-shape, auth or rate-limit refusal — or context overflow,
+		// which compaction above owns.
+		if aerr.StreamEvent && aerr.StatusCode < 400 && !IsExceeded(err) {
+			switch typ {
+			case "invalid_request_error", "invalid_argument", "rate_limit_error", "rate_limit_exceeded", "resource_exhausted", "authentication_error", "unauthenticated", "permission_error", "permission_denied":
+				return CauseBadRequest
+			default:
+				if aerr.Code == "rate_limit_error" || aerr.Code == "rate_limit_exceeded" {
+					return CauseBadRequest
+				}
+				return CauseServerError
+			}
+		}
 		return CauseBadRequest
 	}
 	return CauseUnknown
@@ -176,7 +191,7 @@ func sleptThroughRetry(c streamRetryCounts, p streamRetryPolicy, fallback stream
 	return retryOr(c, p, fallback)
 }
 
-// decideStreamFailure is Claude Code's stream-failure table.
+// decideStreamFailure is the stream-failure decision table.
 func decideStreamFailure(cause StreamFailureCause, snap StreamProgressSnapshot, outlasted bool, c streamRetryCounts, p streamRetryPolicy) streamDecision {
 	stop := snap.StopReasonReceived
 	q := withoutStreaming(c, p) // the fallback, from the counts on entry
@@ -297,6 +312,14 @@ func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryC
 	if !nxdomain && !certFailed && APIErrorIsBlankModelOutput(err) {
 		return streamDecision{}, true, true
 	}
+	if !nxdomain && !certFailed && IsExceeded(err) {
+		// Context-length overflow is recovered by compaction above this layer,
+		// whatever status carries it (400 or 413) and even with no HTTP status
+		// (an SSE error frame inside a 200 stream). DNS/cert failures are excluded
+		// first: IsExceeded reads err.Error(), and a bare x509.HostnameError's
+		// Error() dereferences a nil certificate.
+		return streamDecision{}, true, true
+	}
 	if status < 400 && !nxdomain && !certFailed {
 		return streamDecision{}, false, false
 	}
@@ -307,12 +330,6 @@ func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryC
 	case status == 429:
 		// Rate limits and usage caps keep their own recovery (the turn's
 		// auto-continue and Retry-After backoff), not the network budget.
-		return streamDecision{}, true, true
-	case !nxdomain && !certFailed && IsExceeded(err):
-		// Context-length overflow is recovered by compaction above this layer,
-		// whatever status carries it (400 or 413). DNS/cert failures are excluded
-		// first: IsExceeded reads err.Error(), and a bare x509.HostnameError's
-		// Error() dereferences a nil certificate.
 		return streamDecision{}, true, true
 	case status == 400:
 		// A 400 is the provider rejecting the request's shape; its recovery is

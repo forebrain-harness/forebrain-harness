@@ -143,6 +143,9 @@ type TransportRetryMsg struct {
 	// DropFinishedThinking: the resend also withdraws the thinking blocks the
 	// dead attempt finished, not only the block still being streamed.
 	DropFinishedThinking bool
+	// DropAttemptOutput: the resend or give-up also withdraws finished
+	// answer-text blocks of the dead attempt.
+	DropAttemptOutput bool
 }
 
 // ResponseNoticeMsg is one line about the response itself — an answer the run
@@ -1038,6 +1041,7 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 				Status:               p.Status,
 				Cleared:              p.Cleared,
 				DropFinishedThinking: p.DropFinishedThinking,
+				DropAttemptOutput:    p.DropAttemptOutput,
 			})
 		}
 	case event.RunEventResponseNotice:

@@ -114,6 +114,26 @@ func TestStreamProgressMarkToolDispatchedBlocksResend(t *testing.T) {
 	}
 }
 
+func TestStreamProgressToolCallReadyFlag(t *testing.T) {
+	ctx, progress := WithStreamProgress(WithStreamSink(context.Background(), progressTestSink()))
+	sink := StreamSinkFrom(ctx)
+	if snap := progress.Snapshot(); snap.ToolCallReady {
+		t.Fatal("fresh progress reported ToolCallReady")
+	}
+	sink.OnToolCallReady(ToolCall{ID: "call_1"})
+	snap := progress.Snapshot()
+	if !snap.ToolCallReady {
+		t.Fatal("OnToolCallReady did not set ToolCallReady")
+	}
+	if snap.ToolDispatched {
+		t.Fatal("OnToolCallReady alone must not mark ToolDispatched")
+	}
+	progress.Reset()
+	if snap := progress.Snapshot(); snap.ToolCallReady {
+		t.Fatal("Reset left ToolCallReady set")
+	}
+}
+
 func TestStreamProgressResendSafeByKind(t *testing.T) {
 	tests := []struct {
 		kind StreamProgressKind

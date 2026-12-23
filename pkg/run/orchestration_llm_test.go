@@ -116,6 +116,60 @@ func overflowTestHistory(pairs int) []llm.Message {
 	return msgs
 }
 
+// A typed stream error event carrying context_length_exceeded must go straight
+// to compaction even when network_retry_max > 0 — never burn a silent
+// non-streaming fallback or network retry on it.
+func TestTypedStreamOverflowPassesToCompactionWithoutNetworkBudget(t *testing.T) {
+	llm.ResetObservedForTest()
+	history := overflowTestHistory(40)
+	limit := llm.EstimateMessages(history) / 3
+	var calls int
+	var nonStreaming int
+	inner := llmExecFunc(func(ctx context.Context, msgs []llm.Message, tools []*llm.Tool) (*llm.Result, error) {
+		calls++
+		if llm.NonStreamingRequestFrom(ctx) {
+			nonStreaming++
+		}
+		if llm.EstimateRequestTokens(llm.DefaultEstimator(), msgs, tools) > limit {
+			return nil, &llm.APIError{
+				StatusCode: 0,
+				Type:       "invalid_request_error",
+				Code:       "context_length_exceeded",
+				Message:    "Your input exceeds the context window of this model.",
+			}
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("answered")})
+		return &llm.Result{Message: &msg}, nil
+	})
+	compacted := 0
+	deps := &CompactChainDeps{
+		ActiveModel: func(context.Context) (string, string) { return "openai", "gpt-5.1-codex" },
+		TryCompact: func(_ context.Context, msgs []llm.Message, _ []*llm.Tool, _ bool, _ int) ([]llm.Message, bool, error) {
+			compacted++
+			return []llm.Message{
+				llm.SystemMessage("system prompt"),
+				msgs[len(msgs)-1],
+			}, true, nil
+		},
+	}
+	wrapped := WrapRecoverableLLM(inner, nil, deps, 3, 0)
+	ctx := toolpkg.WithRunID(context.Background(), "run-typed-overflow")
+	ctx = withCompactionAdoptionSink(ctx, &compactionAdoptionSink{})
+	res, err := wrapped.Execute(ctx, history, nil)
+	if err != nil || res == nil || res.Message.TextContent() != "answered" {
+		t.Fatalf("Execute = (%+v, %v), want recovered answer", res, err)
+	}
+	if compacted != 1 || calls != 2 || nonStreaming != 0 {
+		t.Fatalf("compacted=%d calls=%d nonStreaming=%d, want 1 compaction, 2 streaming calls, 0 silent non-streaming fallbacks", compacted, calls, nonStreaming)
+	}
+}
+
+type llmExecFunc func(context.Context, []llm.Message, []*llm.Tool) (*llm.Result, error)
+
+func (f llmExecFunc) Execute(ctx context.Context, m []llm.Message, t []*llm.Tool) (*llm.Result, error) {
+	return f(ctx, m, t)
+}
+
 // TestStreamingOverflowRecoversAndContinues is the regression test for the
 // reported bug: a context_length_exceeded arriving mid-run must compact and let
 // the turn continue, not surface the provider error and end the turn.
@@ -11303,6 +11357,11 @@ func (m *streamFailLLM) Execute(ctx context.Context, messages []llm.Message, too
 // foreground sink, and runs one turn.
 func runStreamFailure(t *testing.T, sid string, attempts ...func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error)) (*llm.Result, error, *streamFailLLM, []llm.ResponseNotice, *state.SessionStore) {
 	t.Helper()
+	return runStreamFailureWithMax(t, sid, 3, attempts...)
+}
+
+func runStreamFailureWithMax(t *testing.T, sid string, maxRetries int, attempts ...func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error)) (*llm.Result, error, *streamFailLLM, []llm.ResponseNotice, *state.SessionStore) {
+	t.Helper()
 	ctx := context.Background()
 	store, runID := newProgressStore(t, sid)
 	st := toolpkg.NewState(t.TempDir())
@@ -11320,7 +11379,7 @@ func runStreamFailure(t *testing.T, sid string, attempts ...func(ctx context.Con
 		OnResponseNotice: func(n llm.ResponseNotice) { notices = append(notices, n) },
 	}
 	inner := &streamFailLLM{attempts: attempts}
-	w := wrapToolOrchestrationLLMWithProgress(wrapNetworkRetryLLM(inner, 3, 0), st, "", store, func(context.Context) string { return "gpt-main" })
+	w := wrapToolOrchestrationLLMWithProgress(wrapNetworkRetryLLM(inner, maxRetries, 0), st, "", store, func(context.Context) string { return "gpt-main" })
 	execCtx := llm.WithStreamSink(
 		llm.WithAgentSessionID(toolpkg.WithRunID(ctx, runID), sid),
 		base,
@@ -11516,32 +11575,125 @@ func TestStalledStreamUsesTheStallSentence(t *testing.T) {
 	}
 }
 
-// A server error after output keeps the completed part and ends on the
-// server-error sentence.
-func TestServerErrorAfterOutputKeepsPartial(t *testing.T) {
-	_, err, inner, _, store := runStreamFailure(t, "streamfail-server-error", func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
-		sink.OnDelta("the partial answer")
-		sink.OnTextBlockDone()
-		return nil, &llm.APIError{StatusCode: 0, Type: "api_error", Message: "provider exploded"}
-	})
-	if err == nil || err.Error() != "Server error mid-response. The response above may be incomplete." {
-		t.Fatalf("turn error = %v, want the server-error sentence", err)
+// A server error after a finished text block but before any tool call is ready
+// also spends the network retry budget rather than keeping the fragment.
+func TestServerErrorAfterSealedTextRetriesOnNetworkBudget(t *testing.T) {
+	res, err, inner, _, store := runStreamFailure(t, "streamfail-server-error",
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnDelta("the partial answer")
+			sink.OnTextBlockDone()
+			return nil, &llm.APIError{StatusCode: 0, Type: "api_error", Message: "provider exploded"}
+		},
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("the whole answer")})
+			return &llm.Result{Message: &msg}, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("execute: %v, want retry recovery", err)
 	}
-	if inner.calls != 1 {
-		t.Fatalf("model calls = %d, want 1", inner.calls)
+	if inner.calls != 2 {
+		t.Fatalf("model calls = %d, want 2", inner.calls)
+	}
+	if res == nil || res.Message.TextContent() != "the whole answer" {
+		t.Fatalf("result = %+v, want the retried answer", res)
 	}
 	rows, listErr := store.ListAllMessages(context.Background(), "streamfail-server-error", 0)
 	if listErr != nil {
 		t.Fatalf("list rows: %v", listErr)
 	}
-	kept := false
 	for _, row := range rows {
 		if row.Role == llm.RoleAssistant && strings.Contains(row.Content, "the partial answer") {
-			kept = true
+			t.Fatalf("the withdrawn fragment reached the transcript: %+v", row)
 		}
 	}
-	if !kept {
-		t.Fatalf("the completed block did not reach the transcript: %+v", rows)
+}
+
+// A mid-response server error (the one that used to end the turn with
+// "Server error mid-response. The response above may be incomplete.") retries
+// on the network budget: the dead attempt's partial text and finished reasoning
+// rows leave the transcript, and only the recovered answer is persisted.
+func TestServerMidResponseRetriesOnNetworkBudgetInTurn(t *testing.T) {
+	res, err, inner, notices, store := runStreamFailure(t, "streamfail-server-budget-retry",
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnReasoningDelta("dead thought")
+			sink.OnReasoningDone()
+			sink.OnDelta("dead partial answer")
+			return nil, &llm.APIError{StatusCode: 0, Type: "api_error", Message: "provider exploded"}
+		},
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnReasoningDelta("live thought")
+			sink.OnReasoningDone()
+			sink.OnDelta("full answer")
+			msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("full answer")})
+			return &llm.Result{Message: &msg}, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("execute: %v, want network budget recovery", err)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "full answer" {
+		t.Fatalf("result = %+v, want the recovered answer", res)
+	}
+	if inner.calls != 2 || inner.nonStreamingC != 0 {
+		t.Fatalf("calls = %d nonStreaming = %d, want 2 streaming calls", inner.calls, inner.nonStreamingC)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("notices = %+v, want no incomplete notice for a recovered response", notices)
+	}
+	rows, listErr := store.ListAllMessages(context.Background(), "streamfail-server-budget-retry", 0)
+	if listErr != nil {
+		t.Fatalf("list rows: %v", listErr)
+	}
+	var reasoning []string
+	for _, row := range rows {
+		if strings.Contains(row.Content, "dead partial answer") {
+			t.Fatalf("dead attempt's partial answer reached transcript: %+v", row)
+		}
+		if row.Role == "reasoning" {
+			reasoning = append(reasoning, row.Content)
+		}
+	}
+	if len(reasoning) != 1 || !strings.Contains(reasoning[0], "live thought") {
+		t.Fatalf("reasoning rows = %v, want only the recovered attempt's thought", reasoning)
+	}
+}
+
+// When the provider keeps failing mid-response, the turn spends exactly
+// network_retry_max announced retries and ends on the standard network give-up
+// error — never on "Server error mid-response" — leaving no dead partial rows.
+func TestServerMidResponseBudgetExhaustionEndsAsNetworkGiveUp(t *testing.T) {
+	fail := func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+		sink.OnReasoningDelta("dead thought")
+		sink.OnReasoningDone()
+		sink.OnDelta("dead partial")
+		sink.OnTextBlockDone()
+		return nil, &llm.APIError{StatusCode: 502, Message: "bad gateway"}
+	}
+	res, err, inner, notices, store := runStreamFailureWithMax(t, "streamfail-server-budget-cap", 2, fail, fail, fail)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("turn error = %v, want network error gave up after 2 retries", err)
+	}
+	if strings.Contains(err.Error(), "Server error mid-response") {
+		t.Fatalf("turn error still surfaced the mid-response sentence: %v", err)
+	}
+	if res != nil {
+		t.Fatalf("result = %+v, want nil on budget exhaustion", res)
+	}
+	if inner.calls != 3 || inner.nonStreamingC != 0 {
+		t.Fatalf("calls = %d nonStreaming = %d, want 1 + 2 retries and no silent fallback", inner.calls, inner.nonStreamingC)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("notices = %+v, want no incomplete notice on budget exhaustion", notices)
+	}
+	rows, listErr := store.ListAllMessages(context.Background(), "streamfail-server-budget-cap", 0)
+	if listErr != nil {
+		t.Fatalf("list rows: %v", listErr)
+	}
+	for _, row := range rows {
+		if row.Role == "reasoning" || strings.Contains(row.Content, "dead partial") || strings.Contains(row.Content, "dead thought") {
+			t.Fatalf("dead attempt's output reached transcript after give-up: %+v", row)
+		}
 	}
 }
 
