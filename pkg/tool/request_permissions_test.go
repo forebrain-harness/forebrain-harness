@@ -363,9 +363,67 @@ func mustReadFile(t *testing.T, path string) string {
 	return string(b)
 }
 
+func TestValidateApprovalUpdateForActionScopesCommandMemoryToSession(t *testing.T) {
+	payload := `{"command":"npm --prefix editors/vscode run test:integration","sandbox_permissions":"require_escalated"}`
+	update, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
+		Rules: []safety.PermissionRuleValue{{
+			ToolName: "Bash", CommandPrefix: []string{"npm", "--prefix", "editors/vscode"}, BypassSandbox: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("session command rule must validate: %v", err)
+	}
+	if update.Destination != safety.DestinationSession || update.SessionID != "s1" || len(update.Rules) != 1 ||
+		!slices.Equal(update.Rules[0].CommandPrefix, []string{"npm", "--prefix", "editors/vscode"}) || !update.Rules[0].BypassSandbox {
+		t.Fatalf("normalized session update = %+v", update)
+	}
+	// An approval decision must not write command memory into agent-writable local settings.
+	if _, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
+		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Rules: []safety.PermissionRuleValue{{
+			ToolName: "Bash", CommandPrefix: []string{"npm", "--prefix", "editors/vscode"}, BypassSandbox: true,
+		}},
+	}); err == nil {
+		t.Fatal("command approval memory must be refused on localSettings")
+	}
+}
+
+func TestValidateApprovalUpdateForActionPersistsCommandMemoryToOperatorRules(t *testing.T) {
+	payload := `{"command":"npm --prefix editors/vscode run test:integration","sandbox_permissions":"require_escalated"}`
+	update, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
+		Type: safety.UpdateAddRules, Destination: safety.DestinationOperatorRules, Behavior: safety.BehaviorAllow,
+		Rules: []safety.PermissionRuleValue{{
+			ToolName: "Bash", CommandPrefix: []string{"npm", "--prefix", "editors/vscode"}, BypassSandbox: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("operator command rule must validate: %v", err)
+	}
+	if update.Destination != safety.DestinationOperatorRules || update.SessionID != "" || len(update.Rules) != 1 ||
+		!slices.Equal(update.Rules[0].CommandPrefix, []string{"npm", "--prefix", "editors/vscode"}) ||
+		!update.Rules[0].BypassSandbox || update.Rules[0].SessionID != "" {
+		t.Fatalf("normalized operator update = %+v", update)
+	}
+	// Non-Bash approvals and scoped permission payloads cannot write operator rules.
+	if _, err := ValidateApprovalUpdateForAction("web_fetch", `{"url":"https://example.com"}`, "s1", safety.PermissionUpdate{
+		Type: safety.UpdateAddRules, Destination: safety.DestinationOperatorRules, Behavior: safety.BehaviorAllow,
+		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", Command: "npm test", BypassSandbox: true}},
+	}); err == nil {
+		t.Fatal("non-command approvals must not write operator command rules")
+	}
+	// Unproposed prefix or missing bypass bit is refused.
+	if _, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
+		Type: safety.UpdateAddRules, Destination: safety.DestinationOperatorRules, Behavior: safety.BehaviorAllow,
+		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", CommandPrefix: []string{"npm"}}},
+	}); err == nil {
+		t.Fatal("unproposed operator command rule must be rejected")
+	}
+}
+
 func TestValidateApprovalUpdateForActionRejectsWideningRule(t *testing.T) {
 	_, err := ValidateApprovalUpdateForAction("shell", `{"command":"git status","session_id":"s1"}`, "s1", safety.PermissionUpdate{
-		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
 		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", RuleContent: "git:*", BypassSandbox: true}},
 	})
 	if err == nil {
@@ -383,43 +441,44 @@ func TestValidateApprovalUpdateForActionRejectsLegacyExitPlanModeUpdate(t *testi
 	}
 }
 
-// A command whose clauses yield no prefix at all persists as itself, carrying
-// the sandbox bypass it was remembered for.
-func TestValidateApprovalUpdateForActionPersistsTheExactCommand(t *testing.T) {
+// A command whose clauses yield no prefix at all is remembered as itself in
+// the session, carrying the sandbox bypass it was remembered for.
+func TestValidateApprovalUpdateForActionRemembersTheExactCommandInSession(t *testing.T) {
 	command := "gofmt -w internal/a.go && rm -rf /tmp/x"
 	payload := `{"command":"gofmt -w internal/a.go && rm -rf /tmp/x"}`
 	update, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
-		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
 		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", Command: command, BypassSandbox: true}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(update.Rules) != 1 || update.Rules[0].Command != command ||
+	if update.Destination != safety.DestinationSession || update.SessionID != "s1" ||
+		len(update.Rules) != 1 || update.Rules[0].Command != command ||
 		update.Rules[0].RuleContent != "" || len(update.Rules[0].CommandPrefix) != 0 ||
 		!update.Rules[0].BypassSandbox {
 		t.Fatalf("normalized update = %+v", update)
 	}
 }
 
-// A compound command where one clause does yield a prefix persists as one rule
-// per clause, which is what the engine needs to allow the command again: it
-// requires every clause to match a rule of its own, so a single rule naming one
-// of them would leave the prompt returning on the next call.
-func TestValidateApprovalUpdateForActionPersistsOneRulePerClause(t *testing.T) {
+// A compound command where one clause does yield a prefix is remembered as one
+// rule per clause in the session, which is what the engine needs to allow the
+// command again: it requires every clause to match a rule of its own, so a
+// single rule naming one of them would leave the prompt returning on the next call.
+func TestValidateApprovalUpdateForActionRemembersOneRulePerClauseInSession(t *testing.T) {
 	payload := `{"command":"gofmt -w internal/a.go && go mod tidy"}`
 	want := []safety.PermissionRuleValue{
 		{ToolName: "Bash", Command: "gofmt -w internal/a.go", BypassSandbox: true},
 		{ToolName: "Bash", CommandPrefix: []string{"go", "mod"}, BypassSandbox: true},
 	}
 	update, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
-		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
 		Rules: want,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(update.Rules) != len(want) {
+	if update.Destination != safety.DestinationSession || update.SessionID != "s1" || len(update.Rules) != len(want) {
 		t.Fatalf("normalized update = %+v", update)
 	}
 	for i, rule := range update.Rules {
@@ -435,7 +494,7 @@ func TestValidateApprovalUpdateForActionPersistsOneRulePerClause(t *testing.T) {
 func TestValidateApprovalUpdateForActionRejectsAnUnproposedRuleSet(t *testing.T) {
 	payload := `{"command":"gofmt -w internal/a.go && go mod tidy"}`
 	_, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
-		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
 		Rules: []safety.PermissionRuleValue{
 			{ToolName: "Bash", Command: "gofmt -w internal/a.go", BypassSandbox: true},
 			{ToolName: "Bash", CommandPrefix: []string{"go"}, BypassSandbox: true},
@@ -457,7 +516,7 @@ func TestValidateApprovalUpdateForActionRejectsWideningTheExactCommand(t *testin
 		{ToolName: "Bash", RuleContent: "gofmt -w internal/a.go && go mod tidy"},
 	} {
 		if _, err := ValidateApprovalUpdateForAction("shell", payload, "s1", safety.PermissionUpdate{
-			Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings,
+			Type: safety.UpdateAddRules, Destination: safety.DestinationSession,
 			Behavior: safety.BehaviorAllow, Rules: []safety.PermissionRuleValue{rule},
 		}); err == nil {
 			t.Fatalf("expected %+v to be rejected", rule)
@@ -466,11 +525,11 @@ func TestValidateApprovalUpdateForActionRejectsWideningTheExactCommand(t *testin
 }
 
 // A command whose exact form the rule parser would read as a wildcard proposes
-// no persistent rule at all, so none can be submitted for it either.
+// no exact-content rule at all, so none can be submitted for it either.
 func TestValidateApprovalUpdateForActionRefusesUnproposedCommandRule(t *testing.T) {
 	command := "cp /tmp/scratch/* /tmp/dest && chmod -R 755 /tmp/dest"
 	if _, err := ValidateApprovalUpdateForAction("shell", `{"command":`+quoteJSON(command)+`}`, "s1", safety.PermissionUpdate{
-		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
 		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", RuleContent: command, BypassSandbox: true}},
 	}); err == nil {
 		t.Fatal("expected a command with no proposed rule to be rejected")

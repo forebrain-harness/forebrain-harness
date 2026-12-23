@@ -139,25 +139,19 @@ func buildRuleDecisionToDestination(req turn.ToolApprovalRequest, dst safety.Per
 	if dst == "" {
 		dst = safety.DestinationLocalSettings
 	}
+	if strings.EqualFold(safety.CanonicalToolName(toolName), "Bash") {
+		update, err := safety.BuildCommandApprovalUpdate(safety.BuildToolApprovalSuggestion(toolName, req.ToolInputJSON), nil)
+		if err != nil {
+			return turn.ToolApprovalDecision{}, err
+		}
+		return turn.ToolApprovalDecision{Approved: true, Update: &update}, nil
+	}
 	rule := strings.TrimSpace(selectRuleContent(req, dst))
 	if toolName == "" || rule == "" {
 		return turn.ToolApprovalDecision{}, fmt.Errorf("missing permission rule suggestion")
 	}
 	permissionRule := safety.PermissionRuleValue{
 		ToolName: toolName, RuleContent: rule, BypassSandbox: req.BypassSandbox,
-	}
-	// A persistent command rule is a token prefix when one could be derived
-	// from the command, and the command itself otherwise. Both are typed
-	// fields: keeping the command in rule_content would hand it back to the
-	// pattern parser, which reads a glob in it as a wildcard and would grant
-	// every command that glob happens to match.
-	if strings.EqualFold(safety.CanonicalToolName(toolName), "Bash") && dst != safety.DestinationSession {
-		if prefix := safety.CommandPrefixFromRuleContent(rule); len(prefix) > 0 {
-			permissionRule.CommandPrefix = prefix
-		} else {
-			permissionRule.Command = rule
-		}
-		permissionRule.RuleContent = ""
 	}
 	return turn.ToolApprovalDecision{
 		Approved: true,
@@ -461,10 +455,21 @@ func approvalConfirmationText(req turn.ToolApprovalRequest, decision turn.ToolAp
 			return "", false
 		}
 		prefixes := safety.CommandApprovalRulePrefixes(update.Rules)
-		if len(prefixes) == 0 {
-			return "You approved forebrain to always run " + command, true
+		suffix := " every time this session"
+		if update.Destination != safety.DestinationSession {
+			suffix = ""
 		}
-		return "You approved forebrain to always run " + command + " or its " + strings.Join(prefixes, ", ") + " variants", true
+		if len(prefixes) == 0 {
+			if suffix == "" {
+				return "You approved forebrain to always run " + command, true
+			}
+			return "You approved forebrain to run " + command + suffix, true
+		}
+		variants := " or its " + strings.Join(prefixes, ", ") + " variants"
+		if suffix == "" {
+			return "You approved forebrain to always run " + command + variants, true
+		}
+		return "You approved forebrain to run " + command + variants + suffix, true
 	}
 	// Which field the rule uses is what it grants, so the sentence reads it
 	// rather than re-deriving the answer from the command.

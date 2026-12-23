@@ -2974,7 +2974,7 @@ func TestCompleteSurfaceToolApprovalDecisionAppliesPermissionUpdate(t *testing.T
 		Approved: true,
 		Update: &safety.PermissionUpdate{
 			Type:        safety.UpdateAddRules,
-			Destination: safety.DestinationLocalSettings,
+			Destination: safety.DestinationSession,
 			Behavior:    safety.BehaviorAllow,
 			Rules: []safety.PermissionRuleValue{{
 				ToolName:      "Bash",
@@ -2994,20 +2994,23 @@ func TestCompleteSurfaceToolApprovalDecisionAppliesPermissionUpdate(t *testing.T
 	if got.Status != state.ActionApproved {
 		t.Fatalf("expected approved action, got %s", got.Status)
 	}
-	if d := runner.EvaluatePermission("Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.BypassSandbox {
-		t.Fatalf("expected current runner to trust the approved command without widening it, got %+v", d)
+	if d := runner.EvaluatePermissionForSession("s1", "Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || d.Matched == nil || !d.BypassSandbox {
+		t.Fatalf("expected current session to trust the approved command with sandbox bypass, got %+v", d)
 	}
-	if d := runner.EvaluatePermission("Bash", "npm run test"); d.Matched != nil || d.BypassSandbox {
+	if d := runner.EvaluatePermissionForSession("other-session", "Bash", "go test ./..."); d.Matched != nil {
+		t.Fatalf("session command memory leaked to another session: %+v", d)
+	}
+	if d := runner.EvaluatePermissionForSession("s1", "Bash", "npm run test"); d.Matched != nil {
 		t.Fatalf("approval widened to a different command: %+v", d)
 	}
-	if d := runner.EvaluatePermission("Bash", "git status"); d.Matched != nil {
-		t.Fatalf("unrelated command unexpectedly matched the persisted rule: %+v", d)
+	if d := runner.EvaluatePermissionForSession("s1", "Bash", "git status"); d.Matched != nil {
+		t.Fatalf("unrelated command unexpectedly matched the session rule: %+v", d)
 	}
 
-	// Persisted approvals live under the active agent's workspace root, so one
-	// primary agent's grants are never evaluated for another.
-	if _, err := os.Stat(filepath.Join(home, "workspace", "state", "permissions", "local_settings.json")); err != nil {
-		t.Fatalf("expected persisted local settings file: %v", err)
+	// Command memory stays in memory for this session: local settings are an
+	// agent-writable file and never hold a sandbox-widening command rule.
+	if _, err := os.Stat(filepath.Join(home, "workspace", "state", "permissions", "local_settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected no local settings file for command memory, err=%v", err)
 	}
 }
 
@@ -3466,7 +3469,7 @@ func TestBuildSurfaceToolApprovalRequestIncludesShellSuggestions(t *testing.T) {
 	if req.PrefixRuleContent != "npm run build:*" {
 		t.Fatalf("unexpected prefix rule: %+v", req)
 	}
-	if len(req.DestinationOptions) == 0 || req.SuggestedDestination != safety.DestinationLocalSettings {
+	if len(req.DestinationOptions) != 1 || req.DestinationOptions[0] != safety.DestinationOperatorRules || req.SuggestedDestination != safety.DestinationOperatorRules {
 		t.Fatalf("unexpected destination metadata: %+v", req)
 	}
 }
@@ -3512,7 +3515,7 @@ func TestBuildSurfaceToolApprovalRequestOffersExactCommandForCompoundCommands(t 
 		req.AvailableDecisions[1].Decision != safety.DecisionAcceptAndRemember {
 		t.Fatalf("available decisions = %#v", req.AvailableDecisions)
 	}
-	if req.SuggestedDestination != safety.DestinationLocalSettings || len(req.DestinationOptions) != 1 {
+	if req.SuggestedDestination != safety.DestinationOperatorRules || len(req.DestinationOptions) != 1 || req.DestinationOptions[0] != safety.DestinationOperatorRules {
 		t.Fatalf("unexpected destination metadata: %+v", req)
 	}
 }
@@ -3756,10 +3759,10 @@ func TestSurfaceApprovalSinkAllowPrefixBuildsUpdateAndAppliesIt(t *testing.T) {
 		t.Fatalf("surface did not receive the service-proposed decisions: %#v", req.AvailableDecisions)
 	}
 
-	// The surface builds the persistent-rule decision itself; go through that
+	// The surface builds the command-memory decision itself; go through that
 	// production path rather than a parallel one, so this test fails if the
 	// approval a user grants stops producing the rule it promises.
-	decision, err := buildRuleDecisionToDestination(*req, safety.DestinationLocalSettings)
+	decision, err := buildRuleDecisionToDestination(*req, safety.DestinationOperatorRules)
 	if err != nil {
 		t.Fatalf("buildRuleDecisionToDestination error: %v", err)
 	}
@@ -3767,7 +3770,7 @@ func TestSurfaceApprovalSinkAllowPrefixBuildsUpdateAndAppliesIt(t *testing.T) {
 		t.Fatalf("expected structured approval with update, got %+v", decision)
 	}
 	if decision.Update.Type != safety.UpdateAddRules ||
-		decision.Update.Destination != safety.DestinationLocalSettings ||
+		decision.Update.Destination != safety.DestinationOperatorRules ||
 		decision.Update.Behavior != safety.BehaviorAllow {
 		t.Fatalf("unexpected permission update: %+v", decision.Update)
 	}
@@ -3782,10 +3785,13 @@ func TestSurfaceApprovalSinkAllowPrefixBuildsUpdateAndAppliesIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("completeSurfaceToolApprovalDecision error: %v", err)
 	}
-	if d := runner.EvaluatePermission("Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.BypassSandbox {
-		t.Fatalf("expected approved command to be trusted without widening, got %+v", d)
+	if d := runner.EvaluatePermissionForSession("s1", "Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || d.Matched == nil || !d.BypassSandbox {
+		t.Fatalf("expected approved command to be trusted with sandbox bypass, got %+v", d)
 	}
-	if d := runner.EvaluatePermission("Bash", "npm run test"); d.Matched != nil || d.BypassSandbox {
+	if d := runner.EvaluatePermissionForSession("s2", "Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
+		t.Fatalf("expected persisted command rule to cover another conversation too, got %+v", d)
+	}
+	if d := runner.EvaluatePermissionForSession("s1", "Bash", "npm run test"); d.Matched != nil {
 		t.Fatalf("approval widened to a different command: %+v", d)
 	}
 }

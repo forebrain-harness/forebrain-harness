@@ -155,9 +155,8 @@ type overlayChoice struct {
 	ruleContent string
 	isPlanDeny  bool
 	// feedbackInput marks the "No" row: selecting it opens the feedback
-	// editor rather than deciding, the way Claude Code's own No row is an
-	// input field — empty Enter refuses without words, written Enter refuses
-	// with them (plan 129).
+	// editor rather than deciding — empty Enter refuses without words,
+	// written Enter refuses with them (plan 129).
 	feedbackInput bool
 	isPlanReview  bool
 	isHandOff     bool
@@ -276,20 +275,22 @@ func buildProposedOverlayChoices(req turn.ToolApprovalRequest) []overlayChoice {
 		case safety.DecisionAcceptAndRemember:
 			label := "Yes, and don't ask again for this tool"
 			host := strings.TrimSpace(strings.TrimPrefix(ruleContent, "domain:"))
+			dst := safety.DestinationLocalSettings
 			switch {
 			case approvalIsBash(req):
 				label = rememberCommandLabel(option.CommandScope)
+				dst = safety.DestinationOperatorRules
 			case host != "" && host != strings.TrimSpace(ruleContent):
 				label = fmt.Sprintf("Yes, and don't ask again for `%s`", host)
 			}
 			choices = append(choices, overlayChoice{
-				label: label, dst: safety.DestinationLocalSettings, ruleContent: ruleContent,
+				label: label, dst: dst, ruleContent: ruleContent,
 				commandRules: append([]safety.PermissionRuleValue(nil), option.CommandRules...),
 			})
 		case safety.DecisionAcceptWithExecPolicyAmendment:
 			if len(option.ExecPolicyAmendment) > 0 {
 				choices = append(choices, overlayChoice{
-					label: rememberCommandLabel(option.CommandScope), dst: safety.DestinationLocalSettings,
+					label: rememberCommandLabel(option.CommandScope), dst: safety.DestinationOperatorRules,
 					commandPrefix: append(safety.ExecPolicyAmendment(nil), option.ExecPolicyAmendment...),
 				})
 			}
@@ -307,9 +308,9 @@ func buildProposedOverlayChoices(req turn.ToolApprovalRequest) []overlayChoice {
 			}
 			choices = append(choices, overlayChoice{label: label, denyOnce: true})
 		case safety.DecisionCancel:
-			// The No row is the input field Claude Code's is (plan 129): the
-			// label says no, the placeholder says the words are optional, and
-			// selecting the row opens the editor instead of deciding.
+			// The No row is an input field (plan 129): the label says no,
+			// the placeholder says the words are optional, and selecting
+			// the row opens the editor instead of deciding.
 			choices = append(choices, overlayChoice{label: "No", cancel: true, feedbackInput: true})
 		}
 	}
@@ -1875,25 +1876,20 @@ func (o *approvalOverlay) commit() turn.ToolApprovalDecision {
 	if choice.cancel {
 		return turn.ToolApprovalDecision{Cancelled: true}
 	}
-	if len(choice.commandPrefix) > 0 {
-		return turn.ToolApprovalDecision{Approved: true, Update: &safety.PermissionUpdate{
-			Type:        safety.UpdateAddRules,
-			Destination: safety.DestinationLocalSettings,
-			Behavior:    safety.BehaviorAllow,
-			Rules: []safety.PermissionRuleValue{{
-				ToolName:      "Bash",
-				CommandPrefix: append([]string(nil), choice.commandPrefix...),
-				BypassSandbox: true,
-			}},
-		}}
-	}
-	if len(choice.commandRules) > 0 {
-		return turn.ToolApprovalDecision{Approved: true, Update: &safety.PermissionUpdate{
-			Type:        safety.UpdateAddRules,
-			Destination: safety.DestinationLocalSettings,
-			Behavior:    safety.BehaviorAllow,
-			Rules:       append([]safety.PermissionRuleValue(nil), choice.commandRules...),
-		}}
+	if len(choice.commandPrefix) > 0 || len(choice.commandRules) > 0 {
+		// Build the update through the same engine constructor every other
+		// surface goes through, never a TUI-specific rule literal.
+		suggestion := safety.BuildToolApprovalSuggestion(approvalToolName(o.req), o.req.ToolInputJSON)
+		var amendment safety.ExecPolicyAmendment
+		if len(choice.commandPrefix) > 0 {
+			amendment = safety.ExecPolicyAmendment(choice.commandPrefix)
+		}
+		update, err := safety.BuildCommandApprovalUpdate(suggestion, amendment)
+		if err != nil {
+			_, _ = fmt.Fprintf(o.out, "\r\nApproval rule could not be built: %v\r\nCancelled — no rule persisted.\r\n", err)
+			return turn.ToolApprovalDecision{Cancelled: true}
+		}
+		return turn.ToolApprovalDecision{Approved: true, Update: &update}
 	}
 	if strings.EqualFold(strings.TrimSpace(approvalToolName(o.req)), "apply_patch") {
 		var payload struct {
@@ -3560,7 +3556,7 @@ func (o *questionOverlay) commitCurrent() (turn.ToolApprovalDecision, bool) {
 	}
 
 	if o.cursor == o.chatIdx() {
-		// Claude Code's "Chat about this": refused with the clarify instruction,
+		// Clarify instead of cancel ("Chat about this"): refused with the clarify instruction,
 		// not cancelled — the turn carries on and the model asks what the person
 		// wants to clarify. What they answered so far rides along: this is the
 		// last the model hears of the form.

@@ -1,35 +1,42 @@
 <template>
-  <!-- What the decision turns on, as the waiting call's panel (prototype
-       .tool-b .facts / .memo, :596-700): the facts as lines, one per line for
-       a set; a memory note as the document it is, its own scroll and a fading
-       bottom edge; a patch's files one row each, then one representative hunk
-       in the one diff panel every card shares. -->
-  <button
-    v-if="requester && canOpenAgent"
-    type="button"
-    class="gate-requester block max-w-full truncate text-left text-xs text-[var(--forebrain-text-2)] hover:text-[var(--forebrain-brand-1)] disabled:pointer-events-none"
-    :disabled="!action.agentId"
-    @click="action.agentId && emit('open-agent', action.agentId)"
-  >{{ requester }}</button>
-  <div v-else-if="requester" class="gate-requester truncate text-xs text-[var(--forebrain-text-2)]">{{ requester }}</div>
-  <div v-if="gate.facts.facts.length" class="facts" :class="{ rows: gate.facts.facts.length > 1 }">
-    <div v-for="(fact, index) in gate.facts.facts" :key="`${action.id}-fact-${index}`" data-testid="approval-gate-fact">{{ fact }}</div>
+  <!-- What the decision turns on, inside one padded panel: the model's reason
+       leads in the primary text ink, the remaining fact lines follow in the
+       secondary ink, and a patch/note keeps the diff and scroll panels every
+       card shares. Renders nothing when the family has no facts to show. -->
+  <div v-if="hasContent" class="gate-facts-panel">
+    <button
+      v-if="requester && canOpenAgent"
+      type="button"
+      class="gate-requester block max-w-full truncate text-left text-xs text-[var(--forebrain-text-2)] hover:text-[var(--forebrain-brand-1)] disabled:pointer-events-none"
+      :disabled="!action.agentId"
+      @click="action.agentId && emit('open-agent', action.agentId)"
+    >{{ requester }}</button>
+    <div v-else-if="requester" class="gate-requester truncate text-xs text-[var(--forebrain-text-2)]">{{ requester }}</div>
+    <div v-if="gate.facts.facts.length" class="facts">
+      <div
+        v-for="(fact, index) in gate.facts.facts"
+        :key="`${action.id}-fact-${index}`"
+        class="fact"
+        :class="{ 'fact-rationale': gate.facts.rationale !== undefined && index === 0 && fact === gate.facts.rationale }"
+        data-testid="approval-gate-fact"
+      >{{ fact }}</div>
+    </div>
+    <!-- A note bound for memory is a document: prose size, its own scroll. -->
+    <div v-if="gate.facts.bodyMarkdown" class="memo" data-testid="approval-gate-body">
+      <MessageResponse :content="gate.facts.bodyMarkdown" />
+    </div>
+    <FileChangeList v-if="gate.facts.patchFiles?.length" :files="gate.facts.patchFiles" />
+    <DiffBlock v-if="diffRows.length" :rows="diffRows" :max-height="240" data-testid="approval-gate-diff" />
   </div>
-  <!-- A note bound for memory is a document: prose size, its own scroll. -->
-  <div v-if="gate.facts.bodyMarkdown" class="memo" data-testid="approval-gate-body">
-    <MessageResponse :content="gate.facts.bodyMarkdown" />
-  </div>
-  <FileChangeList v-if="gate.facts.patchFiles?.length" :files="gate.facts.patchFiles" />
-  <DiffBlock v-if="diffRows.length" :rows="diffRows" :max-height="240" data-testid="approval-gate-diff" />
 </template>
 
 <script setup lang="ts">
 /**
- * The facts panel of a waiting call's card (plan 138): what the decision
- * turns on, moved out of the retired end-of-thread gate card onto the call it
- * belongs to. The facts and their shapes come from approvalGates; the diff is
- * the one row component every card shares (DiffBlock), so an approval's
- * preview reads exactly like the settled call's diff would.
+ * The facts panel of a waiting call's card: what the decision turns on, kept
+ * inside one padded container so no line ever touches the card's border. The
+ * facts and their shapes come from approvalGates; the diff is the one row
+ * component every card shares (DiffBlock), so an approval's preview reads
+ * exactly like the settled call's diff would.
  */
 import { computed } from 'vue'
 import { MessageResponse } from '@repo/elements/message'
@@ -54,26 +61,41 @@ const emit = defineEmits<{ (e: 'open-agent', agentId: string): void }>()
 // Forty rows is the most one approval asks anyone to read; past that the diff
 // scrolls inside its panel instead of growing the card.
 const diffRows = computed(() => (props.gate.facts.diff ?? []).slice(0, 40))
+
+const hasContent = computed(() => Boolean(
+  props.requester ||
+  props.gate.facts.facts.length ||
+  props.gate.facts.bodyMarkdown ||
+  props.gate.facts.patchFiles?.length ||
+  diffRows.value.length,
+))
 </script>
 
 <style scoped>
-/* The prototype's .tool-b .facts (:596-597, :695-697): 12.5px, the second
-   text colour, anywhere-wrapping so a long identifier breaks instead of
-   being cut; a set is one line per row, 2px apart. */
+.gate-facts-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  background: var(--forebrain-page-bg);
+}
+
+/* The prototype's fact voice (12.5px, secondary ink, anywhere-wrapping so a
+   long identifier breaks instead of being cut); the model's own reason leads. */
 .facts {
+  display: grid;
+  gap: 4px;
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--forebrain-text-2);
   overflow-wrap: anywhere;
 }
 
-.facts.rows {
-  display: grid;
-  gap: 2px;
+.fact-rationale {
+  color: var(--forebrain-text);
 }
 
-/* A note bound for memory: prose size, its own scroll, a fading bottom edge
-   (prototype .tool-b .memo, :699-700). */
+/* A note bound for memory: prose size, its own scroll, a fading bottom edge. */
 .memo {
   border-left: 2px solid var(--forebrain-divider-strong);
   padding: 1px 0 1px 12px;

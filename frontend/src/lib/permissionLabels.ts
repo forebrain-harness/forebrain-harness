@@ -12,6 +12,8 @@ export function permissionSourceLabel(source?: string): string {
   switch (source) {
     case 'localSettings':
       return t('permissions.source.localSettings')
+    case 'operatorRules':
+      return t('permissions.source.operatorRules')
     case 'projectSettings':
       return t('permissions.source.projectSettings')
     case 'session':

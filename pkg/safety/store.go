@@ -638,6 +638,7 @@ func (s *Store) rulesByBehaviorInPriorityForSession(behavior PermissionBehavior,
 // fall back on; forebrain has neither, so the agent's own grant wins here.
 var sourcePriority = []PermissionSource{
 	SourceSession,
+	SourceOperatorRules,
 	SourceLocalSettings,
 	SourceProjectSettings,
 }
@@ -646,6 +647,8 @@ func sourceFromDestination(dst PermissionDestination) PermissionSource {
 	switch normalizeDestination(dst) {
 	case DestinationSession:
 		return SourceSession
+	case DestinationOperatorRules:
+		return SourceOperatorRules
 	case DestinationLocalSettings:
 		return SourceLocalSettings
 	case DestinationProjectSettings:
@@ -733,7 +736,7 @@ func normalizeBehavior(b PermissionBehavior) PermissionBehavior {
 
 func normalizeSource(s PermissionSource) PermissionSource {
 	switch s {
-	case SourceProjectSettings, SourceLocalSettings, SourceSession:
+	case SourceProjectSettings, SourceLocalSettings, SourceOperatorRules, SourceSession:
 		return s
 	default:
 		return ""
@@ -742,7 +745,7 @@ func normalizeSource(s PermissionSource) PermissionSource {
 
 func normalizeDestination(d PermissionDestination) PermissionDestination {
 	switch d {
-	case DestinationSession, DestinationLocalSettings, DestinationProjectSettings:
+	case DestinationSession, DestinationLocalSettings, DestinationProjectSettings, DestinationOperatorRules:
 		return d
 	default:
 		return ""

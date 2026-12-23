@@ -1,93 +1,92 @@
 <template>
-  <!-- The question and its answers, closing the waiting card on a tinted footer
-       (prototype .gate-ask / .gate-acts / .gate-fb, :676-691): the question
-       first, the engine's own decisions in its own order, and — for the cancel
-       family — the refusal's words field under the verdict that opened it. The
-       shell is the library's confirmation, as every gate's has been; it decides
-       when the request is on screen, this card supplies the rest. -->
-  <Confirmation
-    state="approval-requested"
-    :approval="{ id: action.id }"
+  <!-- The question and its answers closing a waiting card: one calm surface,
+       one left axis for the question and its choices, and the refusal set
+       apart at the end of the row. Plain semantic markup — a grid or alert
+       wrapper's columns/line-clamp must never squeeze the choices. -->
+  <div
     class="gate-ask"
+    role="group"
+    :aria-label="gate.question"
     :data-testid="`approval-gate-${gate.facts.family}`"
   >
-    <ConfirmationRequest>
-      <ConfirmationTitle class="q">{{ gate.question }}</ConfirmationTitle>
-      <ConfirmationActions class="gate-acts">
-        <template v-for="(option, index) in options" :key="`${action.id}-${option.decision}-${index}`">
-          <!-- The allowing answers: the first is the primary one. -->
-          <ConfirmationAction
-            v-if="isAllow(option)"
-            class="gate-btn"
-            :class="isPrimary(option, index) ? 'gate-btn-pri' : ''"
-            :disabled="submitting"
-            :data-testid="`pending-decision-${option.decision}`"
-            @click="allow(option)"
-          >{{ decisionLabel(option) }}</ConfirmationAction>
-          <!-- decline: the turn goes on without the grant, so it acts at once. -->
-          <ConfirmationAction
-            v-else-if="option.decision === 'decline'"
-            class="gate-btn"
-            :disabled="submitting"
-            :data-testid="`pending-decision-${option.decision}`"
-            @click="submit(option)"
-          >{{ decisionLabel(option) }}</ConfirmationAction>
-          <!-- cancel: the refusal, in its family's own verb. A toggle that
-               opens the words field — written, it refuses this one call and
-               the turn carries on; empty, or Esc, it refuses and stops. -->
-          <ConfirmationAction
-            v-else-if="option.decision === 'cancel'"
-            class="gate-btn"
-            :class="refusalOpen ? 'gate-btn-on' : ''"
-            :disabled="submitting"
-            :aria-expanded="refusalOpen"
-            :data-testid="`pending-decision-${option.decision}`"
-            @click="toggleRefusal"
-          >{{ decisionLabel(option) }}</ConfirmationAction>
-        </template>
-      </ConfirmationActions>
-      <div v-if="refusalOpen" class="gate-fb" data-testid="gate-feedback">
-        <input
-          :ref="bindField"
-          v-model="words"
-          class="gate-fb-input"
-          type="text"
-          autocomplete="off"
-          :disabled="submitting"
-          :aria-label="t('chat.refuseWordsPlaceholder')"
-          :placeholder="t('chat.refuseWordsPlaceholder')"
-          data-testid="gate-feedback-input"
-          @keydown.enter.prevent="sendRefusal"
-          @keydown.esc.stop.prevent="refuseAndStop(action)"
-        />
+    <div v-if="!hideQuestion" class="gate-head">
+      <span class="gate-dot" aria-hidden="true" />
+      <p class="q">{{ gate.question }}</p>
+    </div>
+    <div class="gate-acts">
+      <template v-for="(option, index) in options" :key="`${action.id}-${option.decision}-${index}`">
+        <!-- The allowing answers: the first is the primary one. -->
         <button
+          v-if="isAllow(option)"
           type="button"
-          class="gate-btn gate-btn-pri gate-fb-send"
+          class="gate-btn"
+          :class="isPrimary(option, index) ? 'gate-btn-pri' : 'gate-btn-secondary'"
           :disabled="submitting"
-          v-tip:top="sendTip"
-          data-testid="gate-feedback-send"
-          @click="sendRefusal"
-        >{{ sendLabel }}</button>
-      </div>
-      <div v-if="error" class="gate-error" role="alert">{{ error }}</div>
-    </ConfirmationRequest>
-  </Confirmation>
+          :data-testid="`pending-decision-${option.decision}`"
+          @click="allow(option)"
+        >{{ decisionLabel(option) }}</button>
+        <!-- decline: the turn goes on without the grant, so it acts at once. -->
+        <button
+          v-else-if="option.decision === 'decline'"
+          type="button"
+          class="gate-btn gate-btn-refuse"
+          :disabled="submitting"
+          :data-testid="`pending-decision-${option.decision}`"
+          @click="submit(option)"
+        >{{ decisionLabel(option) }}</button>
+        <!-- cancel: a toggle that opens the refusal's words field — written,
+             it refuses this one call and the turn carries on; empty, or Esc,
+             it refuses and stops. -->
+        <button
+          v-else-if="option.decision === 'cancel'"
+          type="button"
+          class="gate-btn gate-btn-refuse"
+          :class="refusalOpen ? 'gate-btn-on' : ''"
+          :disabled="submitting"
+          :aria-expanded="refusalOpen"
+          :data-testid="`pending-decision-${option.decision}`"
+          @click="toggleRefusal"
+        >{{ decisionLabel(option) }}</button>
+      </template>
+    </div>
+    <div v-if="refusalOpen" class="gate-fb" data-testid="gate-feedback">
+      <input
+        :ref="bindField"
+        v-model="words"
+        class="gate-fb-input"
+        type="text"
+        autocomplete="off"
+        :disabled="submitting"
+        :aria-label="t('chat.refuseWordsPlaceholder')"
+        :placeholder="t('chat.refuseWordsPlaceholder')"
+        data-testid="gate-feedback-input"
+        @keydown.enter.prevent="sendRefusal"
+        @keydown.esc.stop.prevent="refuseAndStop(action)"
+      />
+      <button
+        type="button"
+        class="gate-btn gate-btn-pri gate-fb-send"
+        :disabled="submitting"
+        v-tip:top="sendTip"
+        data-testid="gate-feedback-send"
+        @click="sendRefusal"
+      >{{ sendLabel }}</button>
+    </div>
+    <div v-if="error" class="gate-error" role="alert">{{ error }}</div>
+  </div>
 </template>
 
 <script setup lang="ts">
 /**
- * The one component that answers a waiting call (plan 138): the facts sit in
- * the card's panel above (ToolGateFacts), and this footer holds the question
- * and the decision. The refusal follows the engine's decision for the family —
- * `cancel` opens the words field (Claude Code's "No" row: written, refuse this
- * one call and the turn carries on; empty, or Esc, refuse and stop the turn),
- * `decline` is a plain button that acts at once — so a new family only has to
- * offer one of the two and the footer picks the right interaction by itself.
+ * The one component that answers a waiting call: the facts sit in the card's
+ * panel above (ToolGateFacts), and this panel holds the question and the
+ * decision. The refusal follows the engine's decision for the family —
+ * `cancel` opens the words field (written, refuse this one call and the turn
+ * carries on; empty, or Esc, refuse and stop the turn), `decline` is a plain
+ * button that acts at once — so a new family only has to offer one of the two
+ * and the panel picks the right interaction by itself.
  */
 import { computed, nextTick, ref } from 'vue'
-import {
-  Confirmation, ConfirmationAction, ConfirmationActions, ConfirmationRequest, ConfirmationTitle,
-} from '@repo/elements/confirmation'
 import { approvalGateOf } from '@/lib/approvalGates'
 import type { ApprovalDecisionOption } from '@/lib/approvalSuggestions'
 import type { ActionRow } from '@/composables/usePendingActions'
@@ -110,7 +109,9 @@ const props = withDefaults(defineProps<{
   submitting?: boolean
   /** The last failed decision's error, when one landed. */
   error?: string
-}>(), { submitting: false, error: '' })
+  /** A surrounding frame already printed the question in its head. */
+  hideQuestion?: boolean
+}>(), { submitting: false, error: '', hideQuestion: false })
 
 const gate = computed(() => approvalGateOf(props.action))
 
@@ -147,7 +148,7 @@ function allow(option: ApprovalDecisionOption) {
 }
 
 /** The send names what it will do — written, send the words; empty, refuse and
- *  stop the turn — so no sentence explains it (prototype :4082-4086). */
+ *  stop the turn — so no sentence explains it. */
 const sendLabel = computed(() => (words.value.trim() ? t('chat.refuseSend') : t('chat.refuseAndStop')))
 const sendTip = computed(() => (words.value.trim() ? t('chat.refuseSendTipWords') : t('chat.refuseSendTipStop')))
 
@@ -162,104 +163,162 @@ function sendRefusal() {
 </script>
 
 <style scoped>
-/* The prototype's .gate-ask (:676-677): a grid 9px apart on the brand's tint,
-   its own top edge against the facts panel above it. The confirmation shell's
-   own frame, gap and radius step aside for it. */
+/* Neutral stepped surface between the facts above and the page below: the
+   brand border stays on the outer waiting card's frame, so nothing paints a
+   second blue slab inside it. --gate-pri-ink gives the accent fill readable
+   ink in both themes (dark schemes pair pastel fills with dark ink). */
 .gate-ask {
-  display: grid;
-  gap: 9px;
-  padding: 10px 12px 11px;
-  background: var(--forebrain-brand-soft);
-  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 12px 14px 13px;
+  background: var(--forebrain-bg-alt);
+  border-top: 1px solid var(--forebrain-divider);
   border-radius: 0;
-  border-top: 1px solid var(--forebrain-brand-border);
 }
 
-.gate-ask :deep(.q) {
+/* Low-specificity defaults so the dark override below always wins, whatever
+   order Vite emits the two rules in. */
+:where(.gate-ask) {
+  --gate-pri-ink: #FFFFFF;
+}
+
+:global(html.dark .gate-ask) {
+  --gate-pri-ink: #10151F;
+}
+
+.gate-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gate-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--forebrain-warning);
+}
+
+.q {
+  flex: 1;
+  min-width: 0;
   margin: 0;
+  font-family: var(--forebrain-ui-font);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.5;
   color: var(--forebrain-text);
+  overflow-wrap: anywhere;
 }
 
-/* The prototype's .gate-acts (:679-681): left-aligned, wrapping, 6px apart —
-   not the confirmation's own right-aligned row. */
+/* Left-aligned, wrapping choice row: allows lead on the left, the refusal
+   stands apart at the right so a stray click never lands on No. */
 .gate-acts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-start;
-  align-self: stretch;
+  gap: 8px;
   width: 100%;
-  gap: 6px;
 }
 
-/* The prototype's .btn.sm (:179): 26px, 9px of side padding, 12px type. */
 .gate-btn {
+  appearance: none;
   flex: none;
-  height: 26px;
-  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 28px;
+  margin: 0;
+  padding: 0 11px;
   border-radius: 6px;
   border: 1px solid var(--forebrain-divider-strong);
-  background: var(--forebrain-page-bg);
+  background: var(--forebrain-surface);
   color: var(--forebrain-text);
+  font-family: var(--forebrain-ui-font);
   font-size: 12px;
   font-weight: 500;
-  box-shadow: none;
+  line-height: 1;
   white-space: nowrap;
+  box-shadow: none;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.gate-btn:hover {
-  background: var(--forebrain-bg-alt);
+.gate-btn:hover:not(:disabled) {
+  background: var(--forebrain-button-alt-hover-bg);
+  border-color: var(--forebrain-muted-text);
+  color: var(--forebrain-text);
+}
+
+.gate-btn:focus-visible {
+  outline: 2px solid var(--forebrain-brand-1);
+  outline-offset: 2px;
 }
 
 .gate-btn:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: default;
 }
 
-/* The family's own yes (prototype .btn.pri). */
+/* The once-only yes (prototype .btn.pri), in the scheme's own accent. */
 .gate-btn-pri {
   border-color: var(--forebrain-brand-1);
   background: var(--forebrain-brand-1);
-  color: #f5ffff;
+  color: var(--gate-pri-ink);
 }
 
-.gate-btn-pri:hover {
-  background: var(--forebrain-brand-hover, var(--forebrain-brand-1));
-  border-color: var(--forebrain-brand-hover, var(--forebrain-brand-1));
+.gate-btn-pri:hover:not(:disabled) {
+  background: var(--forebrain-brand-hover);
+  border-color: var(--forebrain-brand-hover);
+  color: var(--gate-pri-ink);
 }
 
-/* The refusal's pressed state (prototype .app .gate-acts .btn.on, :681): the
-   page's own white, the brand's border and word, an inner keyline. */
-.gate-btn-on {
-  background: var(--forebrain-page-bg);
-  border-color: var(--forebrain-brand-1);
-  color: var(--forebrain-brand-1);
-  box-shadow: inset 0 0 0 1px var(--forebrain-brand-1);
+.gate-btn-refuse {
+  margin-left: auto;
+  background: transparent;
+  border-color: transparent;
+  color: var(--forebrain-muted-text);
 }
 
-/* The refusal's words field (prototype .gate-fb, :685-691): a 28px input, its
-   own frame, and the send standing apart at 6px. */
+.gate-btn-refuse:hover:not(:disabled) {
+  background: var(--forebrain-danger-soft);
+  border-color: var(--forebrain-danger-border);
+  color: var(--forebrain-danger);
+}
+
+.gate-btn-refuse.gate-btn-on,
+.gate-btn-refuse.gate-btn-on:hover:not(:disabled) {
+  background: var(--forebrain-danger-soft);
+  border-color: var(--forebrain-danger-border);
+  color: var(--forebrain-danger);
+}
+
+/* Refusal words: the field gets a full row to itself so a sentence fits, and
+   its send sits on the right edge below it. */
 .gate-fb {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  gap: 8px;
+  padding-top: 2px;
 }
 
 .gate-fb-input {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  height: 28px;
   box-sizing: border-box;
+  height: 32px;
   border: 1px solid var(--forebrain-divider-strong);
   border-radius: 6px;
-  padding: 0 9px;
-  background: var(--forebrain-page-bg);
-  font: inherit;
+  padding: 0 10px;
+  background: var(--forebrain-input-bg);
+  font-family: var(--forebrain-ui-font);
   font-size: 12.5px;
+  line-height: 1.4;
   color: var(--forebrain-text);
 }
 
@@ -268,12 +327,29 @@ function sendRefusal() {
 }
 
 .gate-fb-input:focus-visible {
-  outline: 2px solid var(--forebrain-brand-1);
-  outline-offset: 1px;
+  outline: none;
+  border-color: var(--forebrain-brand-1);
+  box-shadow: 0 0 0 3px var(--forebrain-ring-soft);
+}
+
+.gate-fb-send {
+  justify-self: end;
+  height: 30px;
+  padding: 0 13px;
 }
 
 .gate-error {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--forebrain-danger-soft);
   font-size: 12px;
+  line-height: 1.5;
   color: var(--forebrain-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gate-btn {
+    transition: none;
+  }
 }
 </style>

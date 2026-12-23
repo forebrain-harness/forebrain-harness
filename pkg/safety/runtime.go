@@ -2,6 +2,7 @@
 package safety
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -207,6 +209,8 @@ func (rt *Runtime) ApplyUpdate(update PermissionUpdate, cfg *appcfg.Root, paths 
 		refreshSandboxAvailability(rt.store, cfg)
 	case UpdateAddRules, UpdateReplaceRules, UpdateRemoveRules:
 		switch update.Destination {
+		case DestinationOperatorRules:
+			rt.applyOperatorRulesUpdateLocked(update, paths)
 		case DestinationLocalSettings, DestinationProjectSettings:
 			rt.persistDestinationLocked(update.Destination, paths)
 		}
@@ -249,6 +253,17 @@ func destinationPath(dst PermissionDestination, paths Paths) (string, bool) {
 			return "", false
 		}
 		return filepath.Join(root, "state", "permissions", "local_settings.json"), true
+	case DestinationOperatorRules:
+		home := strings.TrimSpace(paths.Home)
+		if home == "" {
+			return "", false
+		}
+		ws := strings.TrimSpace(paths.WorkspaceRoot)
+		if ws == "" {
+			ws = filepath.Join(home, "workspace")
+		}
+		sum := sha256.Sum256([]byte(filepath.Clean(ws)))
+		return filepath.Join(OperatorRulesDir(home), fmt.Sprintf("%x.json", sum[:8])), true
 	case DestinationProjectSettings:
 		root := trustedProjectRoot(paths)
 		if root == "" {
@@ -258,6 +273,13 @@ func destinationPath(dst PermissionDestination, paths Paths) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// OperatorRulesDir is the directory under FOREBRAIN_HOME holding persistent
+// operator-approved rule files, outside every agent's WorkspaceRoot. Agent
+// file tools and sandboxed shell commands are never allowed to write into it.
+func OperatorRulesDir(home string) string {
+	return filepath.Join(strings.TrimSpace(home), "state", "permissions", "operator")
 }
 
 // ProjectSettingsPath answers where a project's permission rules live for
@@ -320,6 +342,8 @@ func sourceForPersistentDestination(dst PermissionDestination) PermissionSource 
 	switch dst {
 	case DestinationLocalSettings:
 		return SourceLocalSettings
+	case DestinationOperatorRules:
+		return SourceOperatorRules
 	case DestinationProjectSettings:
 		return SourceProjectSettings
 	default:
@@ -365,6 +389,7 @@ func (rt *Runtime) LoadFromDisk(cfg *appcfg.Root, paths Paths) {
 	destinations := []PermissionDestination{
 		DestinationLocalSettings,
 		DestinationProjectSettings,
+		DestinationOperatorRules,
 	}
 	for _, dst := range destinations {
 		src := sourceForPersistentDestination(dst)
@@ -456,6 +481,89 @@ func (rt *Runtime) persistDestinationLocked(dst PermissionDestination, paths Pat
 		return
 	}
 	_ = atomicWritePermissionFile(path, append(raw, '\n'))
+}
+
+// applyOperatorRulesUpdateLocked merges update with the destination's current
+// file on disk before writing, so two runners or processes adding rules for
+// the same agent never overwrite each other's entries. Disk is written
+// atomically first; on success the in-memory store is replaced with the exact
+// merged rule set. An unreadable existing file is never overwritten.
+func (rt *Runtime) applyOperatorRulesUpdateLocked(update PermissionUpdate, paths Paths) {
+	path, ok := destinationPath(update.Destination, paths)
+	if !ok {
+		return
+	}
+	merged := map[PermissionBehavior][]PermissionRuleValue{
+		BehaviorAllow: {}, BehaviorDeny: {}, BehaviorAsk: {},
+	}
+	fileData, readable := readPermissionSettingsFile(path)
+	if !readable {
+		slog.Warn("operator rules file unreadable; refusing to overwrite", "path", path)
+		return
+	}
+	for b, rules := range fileData.Rules {
+		for _, r := range rules {
+			r = normalizeRule(r)
+			r.SessionID = ""
+			if r.ToolName != "" {
+				merged[b], _ = appendOrMergeRule(merged[b], r)
+			}
+		}
+	}
+	b := normalizeBehavior(update.Behavior)
+	if b == "" {
+		return
+	}
+	switch update.Type {
+	case UpdateAddRules:
+		for _, r := range update.Rules {
+			r = normalizeRule(r)
+			r.SessionID = ""
+			if r.ToolName != "" {
+				merged[b], _ = appendOrMergeRule(merged[b], r)
+			}
+		}
+	case UpdateReplaceRules:
+		next := make([]PermissionRuleValue, 0, len(update.Rules))
+		for _, r := range update.Rules {
+			r = normalizeRule(r)
+			r.SessionID = ""
+			if r.ToolName != "" {
+				next, _ = appendOrMergeRule(next, r)
+			}
+		}
+		merged[b] = next
+	case UpdateRemoveRules:
+		toDelete := make([]PermissionRuleValue, 0, len(update.Rules))
+		for _, r := range update.Rules {
+			r = normalizeRule(r)
+			r.SessionID = ""
+			if r.ToolName != "" {
+				toDelete = append(toDelete, r)
+			}
+		}
+		next := make([]PermissionRuleValue, 0, len(merged[b]))
+		for _, cur := range merged[b] {
+			if !containsRule(toDelete, cur) {
+				next = append(next, cur)
+			}
+		}
+		merged[b] = next
+	default:
+		return
+	}
+	raw, err := json.MarshalIndent(permissionSettingsFile{Rules: merged, UpdatedAt: time.Now().Unix()}, "", "  ")
+	if err != nil {
+		slog.Error("marshal operator rules", "err", err)
+		return
+	}
+	if err := atomicWritePermissionFile(path, append(raw, '\n')); err != nil {
+		slog.Error("persist operator rules", "path", path, "err", err)
+		return
+	}
+	for _, behavior := range []PermissionBehavior{BehaviorAllow, BehaviorDeny, BehaviorAsk} {
+		rt.store.ReplaceRules(SourceOperatorRules, behavior, merged[behavior])
+	}
 }
 
 func atomicWritePermissionFile(target string, content []byte) error {
@@ -1052,6 +1160,40 @@ func CommandApprovalScopeFor(rules []PermissionRuleValue) CommandApprovalScope {
 // proposedExecPolicyAmendment answers a different question — whether a prefix
 // could be derived at all — and says yes for commands whose proposal is the
 // command itself.
+// BuildCommandApprovalUpdate is the single engine-owned update a remembered
+// Bash command approval produces, shared by TUI, web/gateway and VS Code (every
+// one of them ends in ApprovalService -> ApplyPermissionUpdate). Rules come
+// from ProposedCommandApprovalRules with bypass_sandbox, and land in
+// DestinationOperatorRules — protected files under FOREBRAIN_HOME — never in
+// agent-writable localSettings.
+func BuildCommandApprovalUpdate(suggestion ToolApprovalSuggestion, amendment ExecPolicyAmendment) (PermissionUpdate, error) {
+	if strings.TrimSpace(suggestion.PermissionToolName) == "" || !strings.EqualFold(CanonicalToolName(suggestion.PermissionToolName), "Bash") {
+		return PermissionUpdate{}, fmt.Errorf("command approval update requires a Bash suggestion")
+	}
+	if suggestion.OneShotOnly {
+		return PermissionUpdate{}, fmt.Errorf("this approval can only be granted once")
+	}
+	if len(amendment) > 0 {
+		if !slices.Equal(amendment, ProposedCommandPrefixAmendment(suggestion)) {
+			return PermissionUpdate{}, fmt.Errorf("exec policy amendment does not match the proposed command prefix")
+		}
+		return PermissionUpdate{
+			Type: UpdateAddRules, Destination: DestinationOperatorRules, Behavior: BehaviorAllow,
+			Rules: []PermissionRuleValue{{
+				ToolName: suggestion.PermissionToolName, CommandPrefix: append([]string(nil), amendment...), BypassSandbox: true,
+			}},
+		}, nil
+	}
+	rules, ok := ProposedCommandApprovalRules(suggestion)
+	if !ok {
+		return PermissionUpdate{}, fmt.Errorf("no persistent approval amendment was proposed")
+	}
+	return PermissionUpdate{
+		Type: UpdateAddRules, Destination: DestinationOperatorRules, Behavior: BehaviorAllow,
+		Rules: rules,
+	}, nil
+}
+
 func ProposedCommandPrefixAmendment(suggestion ToolApprovalSuggestion) ExecPolicyAmendment {
 	rules, ok := ProposedCommandApprovalRules(suggestion)
 	if !ok || len(rules) != 1 || len(rules[0].CommandPrefix) == 0 {

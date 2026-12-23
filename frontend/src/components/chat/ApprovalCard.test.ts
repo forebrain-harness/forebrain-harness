@@ -93,6 +93,8 @@ describe('ApprovalCard', () => {
     // The frame's head is the gate's own question; the facts and the decisions
     // are the ones the gated cards carry.
     expect(frame.find('.gate-fallback-head').text()).toBe('Fetch this page?')
+    // The question is printed once in the head, never repeated in the footer.
+    expect(frame.find('.gate-ask .q').exists()).toBe(false)
     expect(frame.findAll('[data-testid^="pending-decision-"]').map((b) => b.text())).toEqual([
       'Fetch the page',
       "Don't ask again for example.com",
@@ -203,8 +205,8 @@ describe('ApprovalCard', () => {
     {
       id: 'act-shell-danger', kind: 'shell',
       payload: { command: 'rm -rf build/ && go build ./...', approval_reason: 'dangerous_shell_syntax', force_tool_approval: true, dangerous_rule: 'forced_rm' },
-      decisions: ['accept', 'accept_and_remember', 'cancel'],
-      question: '要运行这条命令吗？', facts: ['强制删除文件（rm -f），引擎把这类命令列为危险命令'], buttons: ['运行', '以后都不再问', '不要运行'],
+      decisions: ['accept', { accept_and_remember: { command_scope: { kind: 'command' } } }, 'cancel'],
+      question: '要运行这条命令吗？', facts: ['强制删除文件（rm -f），引擎把这类命令列为危险命令'], buttons: ['运行', '允许，这类问题不再问', '不要运行'],
     },
     {
       id: 'act-shell-unknown', kind: 'shell',
@@ -219,8 +221,8 @@ describe('ApprovalCard', () => {
         sandbox_denial_reason: 'write outside project roots', force_tool_approval: true,
         justification: 'This command was blocked: write outside project roots. Allow it to run with full access?',
       },
-      decisions: ['accept', 'accept_for_session', 'cancel'],
-      question: '这条命令被拦下了，要以完全访问运行吗？', facts: ['这条命令被拦下了', 'write outside project roots'], buttons: ['以完全访问运行', '这类命令不再问', '不要运行'],
+      decisions: ['accept', { accept_with_execpolicy_amendment: { execpolicy_amendment: ['cp'], command_scope: { kind: 'prefix', prefixes: ['cp'] } } }, 'cancel'],
+      question: '这条命令被拦下了，要以完全访问运行吗？', facts: ['这条命令被拦下了', 'write outside project roots'], buttons: ['本次允许', '允许，这类问题不再问', '不要运行'],
     },
     {
       id: 'act-sandbox-scoped', kind: 'shell',
@@ -231,7 +233,7 @@ describe('ApprovalCard', () => {
         justification: 'This command was blocked from writing to /tmp/out. Allow it to write only there?',
       },
       decisions: ['accept', 'accept_for_session', 'cancel'],
-      question: '这条命令被拦下了，允许它写 /tmp/out 并重试吗？', facts: ['可写 /tmp/out'], buttons: ['允许写入', '这类命令不再问', '不要运行'],
+      question: '这条命令被拦下了，允许它写 /tmp/out 并重试吗？', facts: ['可写 /tmp/out'], buttons: ['允许写入', '允许，这类问题不再问', '不要运行'],
     },
     {
       id: 'act-permissions', kind: 'request_permissions',

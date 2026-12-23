@@ -38,7 +38,7 @@
     <!-- A head-only card (a delivery) has no output area at all: the fold, the
          chevron and this panel are the body's, and the turn's delivery group
          is where its files are listed and opened. -->
-    <ToolContent v-if="!headOnly" class="tool-card-body">
+    <ToolContent v-if="!headOnly" class="tool-card-body" :class="{ 'tool-card-body--gated': isWaiting && gateFooter }">
       <!-- While the call waits on the reader, what the decision turns on is
            the panel (plan 138): the gate's facts replace the result the call
            has not produced yet. -->
@@ -476,8 +476,8 @@ const gateFooter = computed(() => {
 })
 
 /**
- * A question the reader declined: the card lists what was asked (Claude Code's
- * declined ask), so it is not the ordinary refusal sentence.
+ * A question the reader declined: the card lists what was asked, so it is
+ * not the ordinary refusal sentence.
  */
 const isDeclinedAsk = computed(() => toolName.value === 'user_interaction' && toolStatus.value === 'denied')
 
@@ -1073,6 +1073,13 @@ function onImageClick(event: MouseEvent) {
   border-right: 1px solid var(--forebrain-divider);
   border-bottom: 1px solid var(--forebrain-divider);
   border-radius: 0 0 8px 8px;
+  overflow: hidden;
+}
+
+/* The gate footer draws its own single top hairline; keeping the facts
+   panel's bottom border too would double that seam into a 2px rule. */
+.tool-card--waiting :deep(.tool-card-body--gated) {
+  border-bottom: 0;
 }
 
 /* The waiting frame is the one place a thread asks for a hand, so it is the

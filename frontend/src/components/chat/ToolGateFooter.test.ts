@@ -82,6 +82,21 @@ describe('ToolGateFooter', () => {
     const { wrapper } = mountFooter(shellAction())
     await flushPromises()
 
+    // Structure: semantic group, one question on its own line, native buttons
+    // in one wrapping choice row with a single primary and a separate refusal —
+    // never inside the library Alert's 0_1fr grid that squeezed buttons into a
+    // 0px column.
+    const root = wrapper.get('[role="group"]')
+    expect(root.attributes('aria-label')).toBe('要运行这条命令吗？')
+    expect(wrapper.find('.gate-ask .q').text()).toBe('要运行这条命令吗？')
+    const acts = wrapper.get('.gate-acts')
+    expect(acts.element.children.length).toBe(2)
+    const buttons = acts.findAll('button')
+    expect(buttons.map((b) => b.classes())).toEqual([
+      expect.arrayContaining(['gate-btn', 'gate-btn-pri']),
+      expect.arrayContaining(['gate-btn', 'gate-btn-refuse']),
+    ])
+
     // The refusal keeps its family's own verb, and is a toggle.
     const refusal = wrapper.get('[data-testid="pending-decision-cancel"]')
     expect(refusal.text()).toBe('不要运行')

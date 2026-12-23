@@ -583,7 +583,7 @@ func (s *Server) handlePermissionUpdate(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		runner.ApplyPermissionUpdate(u)
-	case safety.DestinationLocalSettings:
+	case safety.DestinationLocalSettings, safety.DestinationOperatorRules:
 		switch u.Type {
 		case safety.UpdateAddRules, safety.UpdateReplaceRules, safety.UpdateRemoveRules:
 		default:

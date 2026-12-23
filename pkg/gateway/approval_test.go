@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -765,7 +766,7 @@ func TestApprovalWSDataIncludesPermissionSuggestion(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected destination options payload: %#v", raw["destination_options"])
 	}
-	if len(opts) != 1 || opts[0] != safety.DestinationLocalSettings {
+	if len(opts) != 1 || opts[0] != safety.DestinationOperatorRules {
 		t.Fatalf("unexpected destination options: %#v", opts)
 	}
 }
@@ -840,10 +841,11 @@ func TestApprovalWSDataRestrictsPromptMCPToOneShot(t *testing.T) {
 }
 
 func TestGatewayExecPolicyDecisionOnlyAppliesProposedAmendment(t *testing.T) {
-	runner := &run.Runner{Deps: &run.Deps{Home: t.TempDir()}}
+	home := t.TempDir()
+	runner := &run.Runner{Deps: &run.Deps{Home: home}}
 	s := &Server{Runner: runner}
 	payload, _ := json.Marshal(map[string]any{"command": "go test ./...", "session_id": "s1"})
-	action := &state.Action{Kind: "shell", PayloadJSON: string(payload)}
+	action := &state.Action{SessionID: "s1", Kind: "shell", PayloadJSON: string(payload)}
 
 	if err := s.applyGatewayApprovalDecision(action, "accept_with_execpolicy_amendment", safety.ExecPolicyAmendment{"go"}); err == nil {
 		t.Fatal("expected a widened amendment to be rejected")
@@ -851,9 +853,21 @@ func TestGatewayExecPolicyDecisionOnlyAppliesProposedAmendment(t *testing.T) {
 	if err := s.applyGatewayApprovalDecision(action, "accept_with_execpolicy_amendment", safety.ExecPolicyAmendment{"go", "test"}); err != nil {
 		t.Fatal(err)
 	}
-	decision := runner.EvaluatePermission("Bash", "go test ./pkg/tui -run TestX")
-	if decision.Behavior != safety.BehaviorAllow || decision.BypassSandbox || decision.Matched == nil {
-		t.Fatalf("expected the persisted proposed amendment to allow without widening, got %+v", decision)
+	decision := runner.EvaluatePermissionForSession("s1", "Bash", "go test ./pkg/tui -run TestX")
+	if decision.Behavior != safety.BehaviorAllow || !decision.BypassSandbox || decision.Matched == nil || decision.Matched.Source != safety.SourceOperatorRules {
+		t.Fatalf("expected the remembered operator amendment to allow and bypass the sandbox, got %+v", decision)
+	}
+	if other := runner.EvaluatePermissionForSession("s2", "Bash", "go test ./pkg/tui -run TestX"); other.Behavior != safety.BehaviorAllow || !other.BypassSandbox {
+		t.Fatalf("persisted command rule must cover other conversations of this agent: %+v", other)
+	}
+	// A brand-new permission runtime (app-server restart) reloads from disk.
+	rt := safety.NewRuntime()
+	rt.LoadFromDisk(runner.Config(), safety.Paths{Home: home, WorkspaceRoot: filepath.Join(home, "workspace")})
+	if after := rt.Evaluate("post-restart", "Bash", "go test ./pkg/tui -run TestX", runner.Config(), false); after.Behavior != safety.BehaviorAllow || !after.BypassSandbox {
+		t.Fatalf("after restart command memory was lost: %+v", after)
+	}
+	if _, err := os.Stat(filepath.Join(home, "workspace", "state", "permissions", "local_settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("command memory must not be persisted to local settings: err=%v", err)
 	}
 }
 
@@ -921,27 +935,33 @@ func TestApprovalWSDataOffersExactCommandWhenNoPrefixDerivable(t *testing.T) {
 		t.Fatalf("command_scope=%#v", body["command_scope"])
 	}
 	options, ok := raw["destination_options"].([]safety.PermissionDestination)
-	if !ok || len(options) != 1 || options[0] != safety.DestinationLocalSettings {
+	if !ok || len(options) != 1 || options[0] != safety.DestinationOperatorRules {
 		t.Fatalf("destination_options=%#v", raw["destination_options"])
 	}
 }
 
-func TestGatewayRememberDecisionPersistsTheExactCommand(t *testing.T) {
+func TestGatewayRememberDecisionRemembersTheExactCommandInSession(t *testing.T) {
 	runner := &run.Runner{Deps: &run.Deps{Home: t.TempDir()}}
 	s := &Server{Runner: runner}
 	command := "gofmt -w internal/a.go && go mod tidy"
 	payload, _ := json.Marshal(map[string]any{"command": command, "session_id": "s1"})
-	action := &state.Action{Kind: "shell", PayloadJSON: string(payload)}
+	action := &state.Action{SessionID: "s1", Kind: "shell", PayloadJSON: string(payload)}
 
 	if err := s.applyGatewayApprovalDecision(action, "accept_and_remember", nil); err != nil {
 		t.Fatal(err)
 	}
-	decision := runner.EvaluatePermission("Bash", command)
-	if decision.Behavior != safety.BehaviorAllow || decision.BypassSandbox || decision.Matched == nil {
-		t.Fatalf("remembered command was not applied: %+v", decision)
+	decision := runner.EvaluatePermissionForSession("s1", "Bash", command)
+	if decision.Behavior != safety.BehaviorAllow || !decision.BypassSandbox || decision.Matched == nil {
+		t.Fatalf("remembered command was not applied with sandbox bypass: %+v", decision)
 	}
-	if other := runner.EvaluatePermission("Bash", command+" && rm -rf /tmp/x"); other.Matched != nil {
+	if other := runner.EvaluatePermissionForSession("s1", "Bash", "go mod tidy"); other.Behavior != safety.BehaviorAllow || !other.BypassSandbox {
+		t.Fatalf("clause prefix in remembered set was not applied: %+v", other)
+	}
+	if other := runner.EvaluatePermissionForSession("s1", "Bash", command+" && rm -rf /tmp/x"); other.Behavior == safety.BehaviorAllow {
 		t.Fatalf("exact rule leaked to a longer command: %+v", other)
+	}
+	if other := runner.EvaluatePermissionForSession("s2", "Bash", command); other.Behavior != safety.BehaviorAllow || !other.BypassSandbox {
+		t.Fatalf("remembered command must cover other conversations of this agent: %+v", other)
 	}
 }
 
@@ -973,10 +993,10 @@ func TestGatewayRememberDecisionRejectsToolsWithNothingProposed(t *testing.T) {
 	}
 }
 
-// An allow rule that carries no sandbox bypass still produces an escalation
-// prompt. Upgrading it is the point of that prompt, so the choice stays — the
-// persisted local rule allows the command without widening the sandbox, since
-// local settings are agent-writable.
+// A local allow rule without sandbox bypass still produces an escalation
+// prompt. Choosing "don't ask again" on that prompt adds a session rule that
+// lifts the sandbox for this session, while the agent-writable local rule
+// itself still never widens the sandbox.
 func TestGatewayExecPolicyDecisionAllowsUpgradingAMatchedAllowRule(t *testing.T) {
 	runner := &run.Runner{Deps: &run.Deps{Home: t.TempDir()}}
 	runner.ApplyPermissionUpdate(safety.PermissionUpdate{
@@ -986,15 +1006,15 @@ func TestGatewayExecPolicyDecisionAllowsUpgradingAMatchedAllowRule(t *testing.T)
 	})
 	s := &Server{Runner: runner}
 	payload, _ := json.Marshal(map[string]any{"command": "go test ./...", "session_id": "s1"})
-	action := &state.Action{Kind: "shell", PayloadJSON: string(payload)}
+	action := &state.Action{SessionID: "s1", Kind: "shell", PayloadJSON: string(payload)}
 	if err := s.applyGatewayApprovalDecision(
 		action, "accept_with_execpolicy_amendment", safety.ExecPolicyAmendment{"go", "test"},
 	); err != nil {
 		t.Fatal(err)
 	}
-	if decision := runner.EvaluatePermission("Bash", "go test ./..."); decision.Behavior != safety.BehaviorAllow ||
-		decision.Matched == nil || decision.BypassSandbox {
-		t.Fatalf("local rule did not allow the command without widening it: %+v", decision)
+	if decision := runner.EvaluatePermissionForSession("s1", "Bash", "go test ./..."); decision.Behavior != safety.BehaviorAllow ||
+		decision.Matched == nil || !decision.BypassSandbox {
+		t.Fatalf("session rule did not upgrade the local allow with sandbox bypass: %+v", decision)
 	}
 }
 

@@ -81,7 +81,7 @@ func approvalInWords(mode string) string {
 // in force and where they come from.
 func permissionRulesInWords(snapshot safety.Snapshot) string {
 	var groups []string
-	for _, source := range []safety.PermissionSource{safety.SourceProjectSettings, safety.SourceLocalSettings, safety.SourceSession} {
+	for _, source := range []safety.PermissionSource{safety.SourceProjectSettings, safety.SourceLocalSettings, safety.SourceOperatorRules, safety.SourceSession} {
 		byBehavior := snapshot.Rules[source]
 		var counts []string
 		for _, behavior := range []safety.PermissionBehavior{safety.BehaviorAllow, safety.BehaviorDeny, safety.BehaviorAsk} {
@@ -95,6 +95,7 @@ func permissionRulesInWords(snapshot safety.Snapshot) string {
 		where := map[safety.PermissionSource]string{
 			safety.SourceProjectSettings: "from the project's settings",
 			safety.SourceLocalSettings:   "from your local settings",
+			safety.SourceOperatorRules:   "from your saved approvals",
 			safety.SourceSession:         "granted in this session",
 		}[source]
 		groups = append(groups, strings.Join(counts, " and ")+" "+where)
@@ -228,6 +229,8 @@ func permissionSourceName(source safety.PermissionSource) string {
 		return "this session"
 	case safety.SourceLocalSettings:
 		return "your local settings"
+	case safety.SourceOperatorRules:
+		return "your saved approvals"
 	case safety.SourceProjectSettings:
 		return "project settings"
 	default:

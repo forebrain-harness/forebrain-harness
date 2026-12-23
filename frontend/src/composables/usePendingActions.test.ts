@@ -47,13 +47,15 @@ describe('usePendingActions approvalDecisionLabel', () => {
       ['apply_patch', 'accept', '应用'],
       ['apply_patch', 'accept_for_session', '本会话不再问'],
       ['apply_patch', 'cancel', '不要应用'],
-      // Commands: run, remember by scope, with full access.
+      // Commands: run this time, remember by scope, with full access wording.
       ['shell', 'accept', '运行'],
-      ['shell', 'accept_for_session', '这类命令不再问'],
+      ['shell', 'accept_for_session', '允许，这类问题不再问'],
       ['shell', 'accept_and_remember', '以后都不再问'],
-      ['shell', 'accept_with_execpolicy_amendment', '这类命令不再问'],
+      ['shell', 'accept_with_execpolicy_amendment', '允许，这类问题不再问'],
       ['shell', 'cancel', '不要运行'],
-      ['shell_outside_sandbox', 'accept', '以完全访问运行'],
+      ['shell_outside_sandbox', 'accept', '本次允许'],
+      ['shell_outside_sandbox', 'accept_for_session', '允许，这类问题不再问'],
+      ['shell_outside_sandbox', 'accept_with_execpolicy_amendment', '允许，这类问题不再问'],
       ['shell_outside_sandbox', 'cancel', '不要运行'],
       // A permission request.
       ['request_permissions', 'grant_for_turn', '本轮允许'],
@@ -85,6 +87,16 @@ describe('usePendingActions approvalDecisionLabel', () => {
     for (const [family, decision, expected, extra] of table) {
       expect(label(decision, family, extra), `${family}/${decision}`).toBe(expected)
     }
+  })
+
+  it('words a Bash accept_and_remember carrying commandScope with the command-memory copy, not the persistent one', () => {
+    expect(approvalDecisionLabel(
+      { decision: 'accept_and_remember', commandScope: { kind: 'command' } },
+      undefined,
+      facts('shell'),
+    )).toBe('允许，这类问题不再问')
+    // Non-command remember rules (a fetch domain, an MCP tool) still persist.
+    expect(approvalDecisionLabel({ decision: 'accept_and_remember' }, undefined, facts('web_fetch'))).toBe('以后都不再问')
   })
 
   it('keeps the fetch gate\'s shipped copy', () => {
@@ -155,7 +167,8 @@ describe('usePendingActions approvalDecisionLabel', () => {
     setLocale('en')
     expect(label('accept', 'file_write')).toBe('Write')
     expect(label('accept', 'file_write', { removed: 3 })).toBe('Overwrite')
-    expect(label('accept', 'shell_outside_sandbox')).toBe('Run with full access')
+    expect(label('accept', 'shell_outside_sandbox')).toBe('Allow this time')
+    expect(label('accept_with_execpolicy_amendment', 'shell_outside_sandbox')).toBe("Don't ask again for commands like this")
     expect(label('cancel', 'protected_read')).toBe("Don't read")
     expect(label('decline', 'memory_note')).toBe("Don't keep it")
     expect(label('accept', 'skill_publish')).toBe('Publish')
@@ -200,7 +213,7 @@ describe('usePendingActions pendingForStep', () => {
 })
 
 /**
- * 「和它聊聊」is Claude Code's clarify, not a cancel: the ask is refused with the
+ * 「和它聊聊」clarifies rather than cancelling: the ask is refused with the
  * engine's own instruction so the turn carries on. The card posts that decision
  * and nothing else — one request per click.
  */

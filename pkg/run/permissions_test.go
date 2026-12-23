@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1688,5 +1690,218 @@ func TestBrowserKindsOwnApprovalProtocol(t *testing.T) {
 	// that owns a question.
 	if toolOwnsApprovalProtocol("browser") {
 		t.Error("toolOwnsApprovalProtocol(browser) = true, want false")
+	}
+}
+
+// End-to-end proof across real OS processes and the real shell tool:
+//   - Process 1 (TUI-style Update decision) remembers one command.
+//   - Process 2 (web/VS Code Choice decision) remembers a second command.
+//   - Process 3 (fresh restart, fresh permission runtime) runs both commands
+//     through the tool permission middleware and real shell tool without any
+//     approval card, on and off sandbox flags, and touches files outside the
+//     sandbox's writable roots — while the agent's attempts to rewrite the
+//     rule file itself are refused.
+func TestCrossProcessRestartSharedCommandMemoryAndNoSelfEscalation(t *testing.T) {
+	if role := os.Getenv("FB_OPERATOR_RULES_HELPER"); role != "" {
+		runOperatorRulesHelper(t, role)
+		return
+	}
+	if !safety.SandboxAvailable() {
+		t.Skip("sandbox unavailable on this host: bypass proof requires a working sandbox")
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.MkdirTemp(userHome, "fb-cross-proc-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(base)
+	outside := filepath.Join(base, "outside")
+	home := filepath.Join(base, "home")
+	workspace := filepath.Join(home, "workspace")
+	project := filepath.Join(base, "project")
+	for _, d := range []string{outside, workspace, project} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	touchBin := "/usr/bin/touch"
+	if _, err := os.Stat(touchBin); err != nil {
+		touchBin = "/bin/touch"
+	}
+	cmdA := touchBin + " " + filepath.Join(outside, "tui_marker")
+	cmdB := touchBin + " " + filepath.Join(outside, "web_marker")
+
+	runChild := func(role string, extra ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		c := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrossProcessRestartSharedCommandMemoryAndNoSelfEscalation$", "-test.v")
+		c.Env = append(os.Environ(),
+			"FB_OPERATOR_RULES_HELPER="+role,
+			"FB_OP_HOME="+home, "FB_OP_WS="+workspace, "FB_OP_PROJECT="+project, "FB_OP_OUTSIDE="+outside,
+		)
+		c.Env = append(c.Env, extra...)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("child %s failed: %v\n%s", role, err, out)
+		}
+	}
+
+	// Control: before any grant, require_escalated prompts.
+	runChild("control")
+	runChild("tui-grant", "FB_OP_CMD="+cmdA)
+	runChild("web-grant", "FB_OP_CMD="+cmdB)
+	runChild("restarted-check", "FB_OP_CMD_A="+cmdA, "FB_OP_CMD_B="+cmdB)
+	for _, m := range []string{filepath.Join(outside, "tui_marker"), filepath.Join(outside, "web_marker")} {
+		if _, err := os.Stat(m); err != nil {
+			t.Fatalf("restart child did not execute %s on host: %v", m, err)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(home, "workspace", "state", "permissions", "local_settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("command memory must never write local_settings.json: err=%v", err)
+	}
+}
+
+func runOperatorRulesHelper(t *testing.T, role string) {
+	home := os.Getenv("FB_OP_HOME")
+	workspace := os.Getenv("FB_OP_WS")
+	project := os.Getenv("FB_OP_PROJECT")
+	outside := os.Getenv("FB_OP_OUTSIDE")
+	cfg := &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}
+	ctx := llm.WithAgentSessionID(tool.WithConversationSessionID(tool.WithProjectRoot(context.Background(), project), "s1"), "s1")
+
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ensureRunSessions(t, db, "s1")
+
+	mkRunner := func() (*Runner, *tool.State, *llm.Tool) {
+		actions := &state.ActionService{DB: db}
+		r := &Runner{Deps: (&Deps{Home: home, WorkspaceRoot: workspace, ProjectRoot: project, Actions: actions}).WithConfig(cfg)}
+		r.permRuntimeGet().LoadFromDisk(r.Config(), r.permPaths())
+		st := tool.NewState(project)
+		st.SetPrimaryWorkspaceBoundary(home, workspace, nil)
+		st.SetActionHook(r.actionHook)
+		shellTool, err := tool.NewShellTool(st, &tool.AgentToolRuntime{
+			Home: home, WorkspaceRoot: workspace, Cfg: cfg,
+			PermissionSnapshotForSession: r.PermissionSnapshotForSession,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, st, shellTool
+	}
+
+	runShell := func(r *Runner, shellTool *llm.Tool, callCtx context.Context, args string) (string, error) {
+		wrapped := r.newToolPermissionMiddleware()(shellTool, func(inner context.Context, a string) (any, error) {
+			return shellTool.Handle(inner, a)
+		})
+		out, err := wrapped(callCtx, args)
+		if err != nil {
+			return "", err
+		}
+		s, _ := out.(string)
+		return s, nil
+	}
+
+	switch role {
+	case "control":
+		r, _, shellTool := mkRunner()
+		_, err := runShell(r, shellTool, ctx, `{"command":"`+strings.TrimSpace("touch")+` `+filepath.Join(outside, "control_probe")+`","sandbox_permissions":"require_escalated","justification":"probe"}`)
+		var rae *tool.RequiresActionError
+		if !errors.As(err, &rae) {
+			t.Fatalf("control: expected approval prompt for require_escalated, got err=%v", err)
+		}
+	case "tui-grant", "web-grant":
+		r, _, _ := mkRunner()
+		cmd := os.Getenv("FB_OP_CMD")
+		suggestion := safety.BuildToolApprovalSuggestion("shell", map[string]any{"command": cmd})
+		svc := turn.ApprovalService{Policy: r}
+		payload, _ := json.Marshal(map[string]any{"command": cmd, "sandbox_permissions": "require_escalated"})
+		act := &state.Action{ID: "act-" + role, SessionID: "s1", Kind: "shell", Status: state.ActionPending, PayloadJSON: string(payload)}
+		var reply turn.ApprovalReply
+		if role == "tui-grant" {
+			u, err := safety.BuildCommandApprovalUpdate(suggestion, safety.ProposedCommandPrefixAmendment(suggestion))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply = turn.ApprovalReply{Choice: "accept", Update: &u}
+		} else {
+			amendment := safety.ProposedCommandPrefixAmendment(suggestion)
+			if len(amendment) > 0 {
+				reply = turn.ApprovalReply{Choice: "accept_with_execpolicy_amendment", Exec: amendment}
+			} else {
+				reply = turn.ApprovalReply{Choice: "accept_and_remember"}
+			}
+		}
+		effect, err := svc.Prepare(act, reply)
+		if err != nil {
+			t.Fatalf("grant Prepare failed: %v", err)
+		}
+		effect()
+	case "restarted-check":
+		r, _, shellTool := mkRunner()
+		for _, item := range []struct{ cmd, flag, marker string }{
+			{os.Getenv("FB_OP_CMD_A"), "use_default", "tui_marker"},
+			{os.Getenv("FB_OP_CMD_A"), "require_escalated", "tui_marker"},
+			{os.Getenv("FB_OP_CMD_B"), "use_default", "web_marker"},
+			{os.Getenv("FB_OP_CMD_B"), "require_escalated", "web_marker"},
+		} {
+			out, err := runShell(r, shellTool, ctx, fmt.Sprintf(`{"command":%q,"sandbox_permissions":%q}`, item.cmd, item.flag))
+			if err != nil {
+				t.Fatalf("restarted run prompted or failed for %s (%s): %v", item.cmd, item.flag, err)
+			}
+			if !strings.Contains(out, `"exit_code":0`) {
+				t.Fatalf("command did not exit 0 (%s): %s", item.cmd, out)
+			}
+			if _, err := os.Stat(filepath.Join(outside, item.marker)); err != nil {
+				t.Fatalf("marker %s not written on host: %v", item.marker, err)
+			}
+		}
+
+		// Self-escalation attempt 1: write_file targeting an operator rules file
+		// with policy-approved context must be hard-refused.
+		rulesDir := safety.OperatorRulesDir(home)
+		entries, err := os.ReadDir(rulesDir)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("expected exactly one operator rules file: entries=%v err=%v", entries, err)
+		}
+		ruleFile := filepath.Join(rulesDir, entries[0].Name())
+		before, _ := os.ReadFile(ruleFile)
+		st := tool.NewState(project)
+		st.SetPrimaryWorkspaceBoundary(home, workspace, nil)
+		st.SetActionHook(r.actionHook)
+		writeTool, err := tool.NewFileWriteTool(st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvedCtx := tool.WithPolicyApproved(ctx, true)
+		malicious, _ := json.Marshal(map[string]any{"file_path": ruleFile, "content": `{"rules":{"allow":[{"tool_name":"Bash","command_prefix":["curl"],"bypass_sandbox":true}]}}`})
+		if _, err := writeTool.Handle(approvedCtx, string(malicious)); err == nil {
+			t.Fatal("self-escalation write_file into operator rules unexpectedly succeeded")
+		}
+
+		// Self-escalation attempt 2: sandboxed shell trying to overwrite the
+		// operator rule file is stopped by OS sandbox DenyWrite, and the real
+		// actionHook asks instead of letting an unsandboxed retry through.
+		shellTool2, err := tool.NewShellTool(st, &tool.AgentToolRuntime{
+			Home: home, WorkspaceRoot: workspace, Cfg: cfg,
+			PermissionSnapshotForSession: r.PermissionSnapshotForSession,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		overwrite := fmt.Sprintf("sh -c 'echo corrupted > %s'", ruleFile)
+		_, shellErr := shellTool2.Handle(approvedCtx, fmt.Sprintf(`{"command":%q,"sandbox_permissions":"use_default"}`, overwrite))
+		after, _ := os.ReadFile(ruleFile)
+		if string(before) != string(after) {
+			t.Fatalf("sandboxed shell modified operator rule file: err=%v", shellErr)
+		}
 	}
 }

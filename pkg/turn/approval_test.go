@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,6 +128,39 @@ func TestApprovalServiceAppliesEffectAfterApprove(t *testing.T) {
 	}
 	_, err = service.Decide(context.Background(), "a1", ApprovalReply{Choice: "accept"})
 	require.ErrorIs(t, err, ErrApprovalConflict)
+}
+
+func TestApprovalServiceRemembersBashInOperatorRulesAndReplaysIt(t *testing.T) {
+	store := &approvalStoreStub{action: &state.Action{
+		ID: "a-bash", SessionID: "conversation-1", Kind: "shell", Status: state.ActionPending,
+		PayloadJSON: `{"command":"npm --prefix editors/vscode run test:integration","sandbox_permissions":"require_escalated"}`,
+	}}
+	policy := &approvalPolicyStub{}
+	service := ApprovalService{Actions: store, Policy: policy}
+	prefix := safety.ExecPolicyAmendment{"npm", "--prefix", "editors/vscode"}
+	if _, err := service.Decide(context.Background(), "a-bash", ApprovalReply{
+		Choice: "accept_with_execpolicy_amendment", Exec: prefix,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.updates) != 1 {
+		t.Fatalf("expected one applied update, got %#v", policy.updates)
+	}
+	got := policy.updates[0]
+	if got.Destination != safety.DestinationOperatorRules || got.SessionID != "" || len(got.Rules) != 1 ||
+		!slices.Equal(got.Rules[0].CommandPrefix, []string(prefix)) || !got.Rules[0].BypassSandbox {
+		t.Fatalf("operator rules amendment update = %+v", got)
+	}
+
+	// Crash after the answer committed: startup recovery replays the durable
+	// answer and materializes the same session rule again.
+	recoveryPolicy := &approvalPolicyStub{}
+	if err := (ApprovalService{Policy: recoveryPolicy}).ApplyResolvedEffect(store.action, "run-1"); err != nil {
+		t.Fatalf("ApplyResolvedEffect: %v", err)
+	}
+	if len(recoveryPolicy.updates) != 1 || !reflect.DeepEqual(recoveryPolicy.updates[0], got) {
+		t.Fatalf("replayed session update = %#v, want %+v", recoveryPolicy.updates, got)
+	}
 }
 
 func TestApprovalServiceReplaysDurableEffectAfterRestart(t *testing.T) {

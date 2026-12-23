@@ -1115,6 +1115,14 @@ func HookTranscriptPathFromContext(ctx context.Context) string {
 // user rather than a wall, asked by the resolution path before this guard runs:
 // see ProtectedWriteReason.
 func (s *State) GuardWrite(ctx context.Context, absPath string) error {
+	// Operator-approved persistent rules carry effective sandbox bypass, so no
+	// tool may ever write their backing files — hard refusal, never a prompt.
+	if home := s.PrimaryHome(); home != "" {
+		rulesDir := safety.OperatorRulesDir(home)
+		if PathWithinRoot(absPath, rulesDir) {
+			return fmt.Errorf("operator permission rules in %s are managed by forebrain and cannot be written by tools", rulesDir)
+		}
+	}
 	// A subagent dispatched into a worktree works there and nowhere else
 	// (owner 2026-11-10): the isolation is the dispatch contract, so no
 	// approval can widen it. pathWithinWorkspace is the same symlink-resolving

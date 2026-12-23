@@ -569,32 +569,36 @@ func (s ApprovalService) effect(act *state.Action, choice string, reply Approval
 		}
 		return s.rememberEffect(act, payload, suggestion, safety.DestinationSession, nil)
 	case "accept_and_remember":
+		if strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash") {
+			return s.rememberEffect(act, payload, suggestion, safety.DestinationOperatorRules, nil)
+		}
 		return s.rememberEffect(act, payload, suggestion, safety.DestinationLocalSettings, nil)
 	case "accept_with_execpolicy_amendment":
 		if !strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash") || safety.ToolApprovalHasAdditionalPermissions(payload) || len(reply.Exec) == 0 {
 			return nil, fmt.Errorf("exec policy amendment is not available for %q", act.Kind)
 		}
-		return s.rememberEffect(act, payload, suggestion, safety.DestinationLocalSettings, reply.Exec)
+		return s.rememberEffect(act, payload, suggestion, safety.DestinationOperatorRules, reply.Exec)
 	default:
 		return nil, fmt.Errorf("unsupported approval decision %q", choice)
 	}
 }
 
 func (s ApprovalService) updateEffect(act *state.Action, update safety.PermissionUpdate) (func(), error) {
-	normalized, err := tool.ValidateApprovalUpdateForAction(act.Kind, act.PayloadJSON, act.SessionID, update)
+	sessionID := actionSessionID(act)
+	normalized, err := tool.ValidateApprovalUpdateForAction(act.Kind, act.PayloadJSON, sessionID, update)
 	if err != nil {
 		return nil, err
 	}
 	if s.Policy == nil {
 		return nil, fmt.Errorf("permission service is unavailable")
 	}
-	if persistentCommandRule(normalized) {
+	if commandMemoryUpdate(normalized) {
 		payload, err := actionPayload(act)
 		if err != nil {
 			return nil, err
 		}
 		suggestion := safety.BuildToolApprovalSuggestion(act.Kind, payload)
-		if safety.MatchedRuleBlocksRemembering(s.Policy.EvaluatePermissionForSession(act.SessionID, suggestion.PermissionToolName, suggestion.PermissionInput)) {
+		if safety.MatchedRuleBlocksRemembering(s.Policy.EvaluatePermissionForSession(sessionID, suggestion.PermissionToolName, suggestion.PermissionInput)) {
 			return nil, fmt.Errorf("remembering this command is unavailable because an existing policy rule matched")
 		}
 	}
@@ -608,34 +612,31 @@ func (s ApprovalService) rememberEffect(act *state.Action, payload map[string]an
 	if suggestion.OneShotOnly {
 		return nil, fmt.Errorf("this approval can only be granted once")
 	}
+	isBash := strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash")
+	if isBash && destination != safety.DestinationOperatorRules {
+		return nil, fmt.Errorf("command approval memory uses the operator rules destination")
+	}
 	if len(amendment) > 0 && !slices.Equal(amendment, safety.ProposedCommandPrefixAmendment(suggestion)) {
 		return nil, fmt.Errorf("exec policy amendment does not match the proposed command prefix")
 	}
-	if destination == safety.DestinationLocalSettings && !rememberAvailable(s.Policy, act, payload, suggestion) {
+	if (destination == safety.DestinationLocalSettings || isBash) && !rememberAvailable(s.Policy, act, payload, suggestion) {
 		return nil, fmt.Errorf("remembering this approval is not available for %q", act.Kind)
 	}
-	update := safety.PermissionUpdate{Type: safety.UpdateAddRules, Destination: destination, Behavior: safety.BehaviorAllow}
+	sessionID := actionSessionID(act)
+	update := safety.PermissionUpdate{Type: safety.UpdateAddRules, Destination: destination, SessionID: sessionID, Behavior: safety.BehaviorAllow}
 	if strings.EqualFold(strings.TrimSpace(act.Kind), "apply_patch") {
 		for _, path := range resolvedPaths(payload) {
 			update.Rules = append(update.Rules, safety.PermissionRuleValue{ToolName: "apply_patch", RuleContent: path, BypassSandbox: true})
 		}
 	} else {
-		isBash := strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash")
-		switch {
-		case destination == safety.DestinationLocalSettings && isBash && len(amendment) > 0:
-			update.Rules = []safety.PermissionRuleValue{{
-				ToolName: suggestion.PermissionToolName, CommandPrefix: append([]string(nil), amendment...), BypassSandbox: true,
-			}}
-		case destination == safety.DestinationLocalSettings && isBash:
-			// The command is remembered as the rule set its clauses make, so a
-			// surface that sends the bare decision name stores the same grant
-			// the overlay would have submitted rule for rule.
-			rules, ok := safety.ProposedCommandApprovalRules(suggestion)
-			if !ok {
-				return nil, fmt.Errorf("no persistent approval amendment was proposed")
+		if isBash {
+			commandUpdate, err := safety.BuildCommandApprovalUpdate(suggestion, amendment)
+			if err != nil {
+				return nil, err
 			}
-			update.Rules = rules
-		default:
+			update = commandUpdate
+			update.SessionID = sessionID
+		} else {
 			content := suggestion.ExactRuleContent
 			if destination == safety.DestinationLocalSettings && !strings.HasPrefix(strings.ToLower(suggestion.PermissionToolName), "mcp__") {
 				content = suggestion.PrefixRuleContent
@@ -643,7 +644,7 @@ func (s ApprovalService) rememberEffect(act *state.Action, payload map[string]an
 			update.Rules = []safety.PermissionRuleValue{{ToolName: suggestion.PermissionToolName, RuleContent: content}}
 		}
 	}
-	normalized, err := tool.ValidateApprovalUpdateForAction(act.Kind, act.PayloadJSON, act.SessionID, update)
+	normalized, err := tool.ValidateApprovalUpdateForAction(act.Kind, act.PayloadJSON, sessionID, update)
 	if err != nil {
 		return nil, err
 	}
@@ -663,7 +664,7 @@ func rememberAvailable(policy ApprovalPolicy, act *state.Action, payload map[str
 		// remember, so the choice is never offered.
 		return strings.TrimSpace(suggestion.PrefixRuleContent) != ""
 	case "Bash":
-		return !safety.ToolApprovalHasAdditionalPermissions(payload) && !safety.MatchedRuleBlocksRemembering(policy.EvaluatePermissionForSession(act.SessionID, suggestion.PermissionToolName, suggestion.PermissionInput))
+		return !safety.ToolApprovalHasAdditionalPermissions(payload) && !safety.MatchedRuleBlocksRemembering(policy.EvaluatePermissionForSession(actionSessionID(act), suggestion.PermissionToolName, suggestion.PermissionInput))
 	default:
 		return false
 	}
@@ -706,8 +707,24 @@ func ActionSubagent(act *state.Action) (agentID, subagentType string) {
 	return agentID, strings.TrimSpace(payload.SubagentType)
 }
 
-func persistentCommandRule(update safety.PermissionUpdate) bool {
-	return update.Destination == safety.DestinationLocalSettings && len(update.Rules) == 1 && strings.EqualFold(safety.CanonicalToolName(update.Rules[0].ToolName), "Bash")
+func commandMemoryUpdate(update safety.PermissionUpdate) bool {
+	return (update.Destination == safety.DestinationOperatorRules || update.Destination == safety.DestinationSession) &&
+		len(update.Rules) > 0 && strings.EqualFold(safety.CanonicalToolName(update.Rules[0].ToolName), "Bash")
+}
+
+func actionSessionID(act *state.Action) string {
+	if act == nil {
+		return ""
+	}
+	if sessionID := strings.TrimSpace(act.SessionID); sessionID != "" {
+		return sessionID
+	}
+	payload, err := actionPayload(act)
+	if err != nil {
+		return ""
+	}
+	sessionID, _ := payload["session_id"].(string)
+	return strings.TrimSpace(sessionID)
 }
 
 func resolvedPaths(payload map[string]any) []string {
@@ -872,8 +889,8 @@ func setApprovalDestinations(req *ToolApprovalRequest, suggestion safety.ToolApp
 	case strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash") &&
 		!blocked && !safety.ToolApprovalHasAdditionalPermissions(req.ToolInputJSON) &&
 		hasProposedCommandRules(suggestion):
-		req.DestinationOptions = []safety.PermissionDestination{safety.DestinationLocalSettings}
-		req.SuggestedDestination = safety.DestinationLocalSettings
+		req.DestinationOptions = []safety.PermissionDestination{safety.DestinationOperatorRules}
+		req.SuggestedDestination = safety.DestinationOperatorRules
 	case strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "WebFetch") && suggestion.PrefixRuleContent != "":
 		req.DestinationOptions = []safety.PermissionDestination{safety.DestinationLocalSettings}
 		req.SuggestedDestination = safety.DestinationLocalSettings

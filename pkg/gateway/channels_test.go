@@ -383,8 +383,8 @@ func TestHandleActionsEnrichesToolApprovalsWithPermissionSuggestion(t *testing.T
 	require.Equal(t, "npm run build", rows[0].PermissionSuggestion.PermissionInput)
 	require.Equal(t, "npm run build", rows[0].PermissionSuggestion.ExactRuleContent)
 	require.Equal(t, "npm run build:*", rows[0].PermissionSuggestion.PrefixRuleContent)
-	require.Contains(t, rows[0].PermissionSuggestion.DestinationOptions, string(safety.DestinationLocalSettings))
-	require.Equal(t, string(safety.DestinationLocalSettings), rows[0].PermissionSuggestion.SuggestedDest)
+	require.Equal(t, []string{string(safety.DestinationOperatorRules)}, rows[0].PermissionSuggestion.DestinationOptions)
+	require.Equal(t, string(safety.DestinationOperatorRules), rows[0].PermissionSuggestion.SuggestedDest)
 	require.Equal(t, string(safety.ModeOnRequest), rows[0].PermissionSuggestion.PermissionMode)
 }
 

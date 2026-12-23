@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
@@ -790,5 +791,55 @@ func TestToolLogLinesRedactCommandText(t *testing.T) {
 	}
 	if checked < 3 {
 		t.Fatalf("expected at least 3 slog attributes carrying command text, found %d: the scan itself is broken", checked)
+	}
+}
+
+func TestToolsCannotWriteOperatorUserRuleFiles(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := NewState(workspace)
+	st.SetPrimaryWorkspaceBoundary(home, workspace, nil)
+	target := filepath.Join(safety.OperatorRulesDir(home), "rules.json")
+
+	// Even with policy-approved context, no file tool may write an operator rule file.
+	ctx := WithPolicyApproved(context.Background(), true)
+	if err := st.GuardWrite(ctx, target); err == nil {
+		t.Fatal("GuardWrite must refuse operator rule files")
+	}
+	writeTool, err := NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"file_path": target, "content": `{"rules":{"allow":[]}}`})
+	if _, err := writeTool.Handle(ctx, string(args)); err == nil {
+		t.Fatal("write_file must not overwrite operator user rules")
+	}
+	patch := "*** Begin Patch\n*** Add File: " + target + "\n+{}\n*** End Patch\n"
+	ops, err := parseApplyPatch(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyPatchOperations(ctx, st, nil, patch, ops); err == nil {
+		t.Fatal("apply_patch must not write operator user rules")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("operator rule file must never have been created by tools: err=%v", err)
+	}
+
+	// A symlink inside the writable workspace pointing at the operator rule
+	// directory cannot be used to reach around the refusal either.
+	rulesDir := safety.OperatorRulesDir(home)
+	if err := os.MkdirAll(rulesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "rules-link")
+	if err := os.Symlink(rulesDir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GuardWrite(ctx, filepath.Join(link, "rules.json")); err == nil {
+		t.Fatal("GuardWrite must refuse a symlink leading into operator rule files")
 	}
 }

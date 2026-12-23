@@ -351,6 +351,13 @@ func ConvertToRuntimeConfig(sources []SourceSettings, snap Snapshot, cwd, origin
 	for _, p := range protectedWritePaths(cwd, originalCwd) {
 		out.Filesystem.DenyWrite = appendUniquePath(out.Filesystem.DenyWrite, p)
 	}
+	// Operator-approved persistent rules live under FOREBRAIN_HOME outside every
+	// workspace; sandboxed shell commands must never write that directory.
+	for _, src := range sources {
+		if src.Source == SettingsLocal && strings.TrimSpace(src.RootPath) != "" {
+			out.Filesystem.DenyWrite = appendUniquePath(out.Filesystem.DenyWrite, OperatorRulesDir(src.RootPath))
+		}
+	}
 
 	return out
 }

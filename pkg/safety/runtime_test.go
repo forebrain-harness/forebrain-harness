@@ -189,3 +189,73 @@ func TestFullAccessDecisionsMatchYOLOAcrossTrustDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorRulesPersistAndWidenAcrossRuntimeReload(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	project := filepath.Join(home, "project")
+	cfg := &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}
+	paths := Paths{Home: home, WorkspaceRoot: workspace, ProjectRoot: project}
+
+	rt1 := NewRuntime()
+	rt1.ApplyUpdate(PermissionUpdate{
+		Type: UpdateAddRules, Destination: DestinationOperatorRules, Behavior: BehaviorAllow,
+		Rules: []PermissionRuleValue{{ToolName: "Bash", CommandPrefix: []string{"npm", "--prefix", "editors/vscode"}, BypassSandbox: true}},
+	}, cfg, paths)
+
+	// Another runner writing a different rule to the same destination must
+	// merge with what is on disk rather than clobbering the first rule.
+	rtOther := NewRuntime()
+	otherPaths := Paths{Home: home, WorkspaceRoot: workspace, ProjectRoot: project}
+	rtOther.LoadFromDisk(cfg, otherPaths)
+	rtOther.ApplyUpdate(PermissionUpdate{
+		Type: UpdateAddRules, Destination: DestinationOperatorRules, Behavior: BehaviorAllow,
+		Rules: []PermissionRuleValue{{ToolName: "Bash", Command: "gofmt -w a.go", BypassSandbox: true}},
+	}, cfg, otherPaths)
+
+	// A brand-new Runtime (a restarted process) loads from disk with bypass intact.
+	rt2 := NewRuntime()
+	rt2.LoadFromDisk(cfg, paths)
+	d := rt2.Evaluate("any-session", "Bash", "npm --prefix editors/vscode run test:integration", cfg, false)
+	if d.Behavior != BehaviorAllow || !d.BypassSandbox || d.Matched == nil || d.Matched.Source != SourceOperatorRules {
+		t.Fatalf("after restart user rule must allow and bypass sandbox: %+v", d)
+	}
+	if !SnapshotGrantsShellSandboxBypass(rt2.SnapshotForSession("any-session", cfg), "npm --prefix editors/vscode run test:unit") {
+		t.Fatal("snapshot after restart did not grant shell sandbox bypass")
+	}
+	if d2 := rt2.Evaluate("s1", "Bash", "gofmt -w a.go", cfg, false); d2.Behavior != BehaviorAllow || !d2.BypassSandbox {
+		t.Fatalf("concurrent runner write was lost on disk: %+v", d2)
+	}
+	// Scoped to the owning agent's WorkspaceRoot: another agent never loads it.
+	rtB := NewRuntime()
+	rtB.LoadFromDisk(cfg, Paths{Home: home, WorkspaceRoot: filepath.Join(home, "workspaces", "other"), ProjectRoot: project})
+	if other := rtB.Evaluate("s1", "Bash", "npm --prefix editors/vscode run test:integration", cfg, false); other.Matched != nil {
+		t.Fatalf("user rules leaked across primary agents: %+v", other)
+	}
+	// Sandbox shell writes are refused on the whole operator rule directory.
+	rc := ConvertToRuntimeConfig(LocalConfigSources(home, cfg), Snapshot{}, project, project, os.TempDir(), []string{workspace, project})
+	denied := false
+	for _, p := range rc.Filesystem.DenyWrite {
+		if filepath.Clean(p) == filepath.Clean(OperatorRulesDir(home)) {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Fatalf("sandbox DenyWrite must include %s, got %v", OperatorRulesDir(home), rc.Filesystem.DenyWrite)
+	}
+
+	// Removing the rule persists too: after another reload it is gone.
+	rt2.ApplyUpdate(PermissionUpdate{
+		Type: UpdateRemoveRules, Destination: DestinationOperatorRules, Behavior: BehaviorAllow,
+		Rules: []PermissionRuleValue{{ToolName: "Bash", CommandPrefix: []string{"npm", "--prefix", "editors/vscode"}}},
+	}, cfg, paths)
+	rt3 := NewRuntime()
+	rt3.LoadFromDisk(cfg, paths)
+	if after := rt3.Evaluate("any-session", "Bash", "npm --prefix editors/vscode run test:integration", cfg, false); after.Matched != nil {
+		t.Fatalf("removed operator rule came back after reload: %+v", after)
+	}
+	// The untouched second rule is still there.
+	if keep := rt3.Evaluate("s1", "Bash", "gofmt -w a.go", cfg, false); keep.Behavior != BehaviorAllow || !keep.BypassSandbox {
+		t.Fatalf("removing one rule dropped another: %+v", keep)
+	}
+}

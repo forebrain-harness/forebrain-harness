@@ -751,10 +751,11 @@ func TestEngineProjectRulesNarrowButNeverPermit(t *testing.T) {
 }
 
 // The widening whitelist is what every sandbox-facing consumer consults, so it
-// is pinned directly: only the operator's session rules may widen, anything
-// else may only narrow. A source added later must be listed deliberately.
+// is pinned directly: only the operator's session rules and protected operator
+// rule files may widen, anything else may only narrow. A source added later
+// must be listed deliberately.
 func TestMayWidenSandboxIsAWhitelist(t *testing.T) {
-	for _, src := range []PermissionSource{SourceSession} {
+	for _, src := range []PermissionSource{SourceSession, SourceOperatorRules} {
 		if !MayWidenSandbox(src) {
 			t.Errorf("%s should be allowed to widen the sandbox", src)
 		}
@@ -765,8 +766,8 @@ func TestMayWidenSandboxIsAWhitelist(t *testing.T) {
 		}
 	}
 	// Local settings still permit: only the widening is withdrawn from them.
-	if !MayPermit(SourceLocalSettings) || !MayPermit(SourceSession) {
-		t.Error("local settings and session rules must still be able to permit")
+	if !MayPermit(SourceLocalSettings) || !MayPermit(SourceSession) || !MayPermit(SourceOperatorRules) {
+		t.Error("local settings, operator rules and session rules must still be able to permit")
 	}
 }
 

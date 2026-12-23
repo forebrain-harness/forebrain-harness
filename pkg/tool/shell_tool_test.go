@@ -482,10 +482,10 @@ func TestShellToolApprovalAmendmentSurvivesCommandRewrite(t *testing.T) {
 	}
 
 	update := safety.PermissionUpdate{
-		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
+		Type: safety.UpdateAddRules, Destination: safety.DestinationSession, Behavior: safety.BehaviorAllow,
 		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", CommandPrefix: append([]string(nil), amendment...), BypassSandbox: true}},
 	}
-	if _, err := ValidateApprovalUpdateForAction("shell", string(payloadJSON), "", update); err != nil {
+	if _, err := ValidateApprovalUpdateForAction("shell", string(payloadJSON), "s1", update); err != nil {
 		t.Fatalf("amendment proposed by the approval UI must validate against the action payload: %v", err)
 	}
 }
@@ -2417,8 +2417,8 @@ func TestShellTimeoutReportsFailureOnTheCard(t *testing.T) {
 }
 
 // TestShellDefaultTimeoutIsTwoMinutes pins the default raise (plan 323): 10s
-// failed docker/du/build-class commands on their first attempt; 120s matches
-// Claude Code's Bash default. The description must teach the same number.
+// failed docker/du/build-class commands on their first attempt; 120s gives
+// them room to finish. The description must teach the same number.
 func TestShellDefaultTimeoutIsTwoMinutes(t *testing.T) {
 	if defaultShellCommandTimeout != 120*time.Second {
 		t.Fatalf("defaultShellCommandTimeout = %s, want 2m0s", defaultShellCommandTimeout)

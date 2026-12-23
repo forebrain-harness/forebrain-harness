@@ -528,29 +528,39 @@ func ValidateApprovalUpdateForAction(kind, payloadJSON, sessionID string, update
 		return validatePatchSessionUpdate(payload, sessionID, update)
 	}
 
+	isBash := strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash")
 	if update.Destination == safety.DestinationSession {
 		if sessionID == "" {
 			return safety.PermissionUpdate{}, fmt.Errorf("session approval is missing a session id")
+		}
+		if isBash {
+			if safety.ToolApprovalHasAdditionalPermissions(payload) {
+				return safety.PermissionUpdate{}, fmt.Errorf("command memory is not available for scoped permission requests")
+			}
+			return validateCommandRulesForDestination(suggestion, safety.DestinationSession, sessionID, update)
 		}
 		if !strings.HasPrefix(strings.ToLower(suggestion.PermissionToolName), "mcp__") && !safety.ApprovalFileTool(suggestion.PermissionToolName) {
 			return safety.PermissionUpdate{}, fmt.Errorf("session approval is not available for %q", kind)
 		}
 		return validateSingleSuggestedRule(suggestion, sessionID, update, suggestion.ExactRuleContent, false)
 	}
+	if update.Destination == safety.DestinationOperatorRules {
+		if !isBash {
+			return safety.PermissionUpdate{}, fmt.Errorf("operator rules destination is only for command approvals")
+		}
+		if safety.ToolApprovalHasAdditionalPermissions(payload) {
+			return safety.PermissionUpdate{}, fmt.Errorf("command memory is not available for scoped permission requests")
+		}
+		return validateCommandRulesForDestination(suggestion, safety.DestinationOperatorRules, "", update)
+	}
 	if update.Destination != safety.DestinationLocalSettings {
 		return safety.PermissionUpdate{}, fmt.Errorf("persistent approvals use local settings")
 	}
-	// A command persists the server-proposed prefix amendment, or — when no
-	// prefix could be derived from it — the exact command. Both record the
-	// requested sandbox bypass alongside the rule, but local settings live in
-	// a file the agent can write: that bit never widens the sandbox by itself
-	// (safety.MayWidenSandbox lets only the operator's session rules do so).
-	// The remembered command still answers ordinary approvals.
-	if strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash") {
-		if len(safety.ProposedCommandPrefixAmendment(suggestion)) > 0 {
-			return validateCommandPrefixRule(suggestion, update)
-		}
-		return validateCommandRuleSet(suggestion, update)
+	// Command memory goes to protected operator rules, never local settings:
+	// local settings are agent-writable, so their bypass_sandbox bit never lifts
+	// the sandbox (safety.MayWidenSandbox) and remembering there would lie.
+	if isBash {
+		return safety.PermissionUpdate{}, fmt.Errorf("command approval memory is not stored in local settings")
 	}
 	ruleContent := strings.TrimSpace(suggestion.PrefixRuleContent)
 	if strings.HasPrefix(strings.ToLower(suggestion.PermissionToolName), "mcp__") {
@@ -562,11 +572,11 @@ func ValidateApprovalUpdateForAction(kind, payloadJSON, sessionID string, update
 	return validateSingleSuggestedRule(suggestion, "", update, ruleContent, false)
 }
 
-// validateCommandRuleSet accepts exactly the rule set the server proposed for
-// this command and nothing else. The submitted rules are discarded rather than
-// merged: what a surface sends is a choice among the proposals, never a rule
-// of its own, so the stored grant is always one the server derived.
-func validateCommandRuleSet(suggestion safety.ToolApprovalSuggestion, update safety.PermissionUpdate) (safety.PermissionUpdate, error) {
+// validateCommandRulesForDestination validates the proposed rule set for a
+// trusted command-memory destination: in-memory SessionID-scoped rules, or
+// protected on-disk operator rules that persist across restarts. Both carry
+// bypass_sandbox and are never written to localSettings.
+func validateCommandRulesForDestination(suggestion safety.ToolApprovalSuggestion, destination safety.PermissionDestination, sessionID string, update safety.PermissionUpdate) (safety.PermissionUpdate, error) {
 	want, ok := safety.ProposedCommandApprovalRules(suggestion)
 	if !ok {
 		return safety.PermissionUpdate{}, fmt.Errorf("no persistent approval amendment was proposed")
@@ -574,6 +584,7 @@ func validateCommandRuleSet(suggestion safety.ToolApprovalSuggestion, update saf
 	if len(update.Rules) != len(want) {
 		return safety.PermissionUpdate{}, fmt.Errorf("approval update does not match the proposed command rules")
 	}
+	rules := make([]safety.PermissionRuleValue, len(want))
 	for i, rule := range update.Rules {
 		if !strings.EqualFold(strings.TrimSpace(rule.ToolName), strings.TrimSpace(suggestion.PermissionToolName)) ||
 			strings.TrimSpace(rule.RuleContent) != want[i].RuleContent ||
@@ -584,33 +595,13 @@ func validateCommandRuleSet(suggestion safety.ToolApprovalSuggestion, update saf
 		if !rule.BypassSandbox {
 			return safety.PermissionUpdate{}, fmt.Errorf("approval update has invalid sandbox capability")
 		}
+		stored := want[i]
+		stored.SessionID = sessionID
+		rules[i] = stored
 	}
 	return safety.PermissionUpdate{
-		Type: update.Type, Destination: safety.DestinationLocalSettings,
-		Behavior: safety.BehaviorAllow,
-		Rules:    append([]safety.PermissionRuleValue(nil), want...),
-	}, nil
-}
-
-func validateCommandPrefixRule(suggestion safety.ToolApprovalSuggestion, update safety.PermissionUpdate) (safety.PermissionUpdate, error) {
-	if len(update.Rules) != 1 {
-		return safety.PermissionUpdate{}, fmt.Errorf("approval update must contain exactly one rule")
-	}
-	want := safety.ProposedCommandPrefixAmendment(suggestion)
-	rule := update.Rules[0]
-	if !strings.EqualFold(strings.TrimSpace(rule.ToolName), strings.TrimSpace(suggestion.PermissionToolName)) ||
-		strings.TrimSpace(rule.RuleContent) != "" || !slices.Equal(rule.CommandPrefix, want) {
-		return safety.PermissionUpdate{}, fmt.Errorf("approval update does not match the proposed command prefix")
-	}
-	if !rule.BypassSandbox {
-		return safety.PermissionUpdate{}, fmt.Errorf("approval update has invalid sandbox capability")
-	}
-	return safety.PermissionUpdate{
-		Type: update.Type, Destination: safety.DestinationLocalSettings,
-		Behavior: safety.BehaviorAllow,
-		Rules: []safety.PermissionRuleValue{{
-			ToolName: suggestion.PermissionToolName, CommandPrefix: append([]string(nil), want...), BypassSandbox: true,
-		}},
+		Type: update.Type, Destination: destination, SessionID: sessionID,
+		Behavior: safety.BehaviorAllow, Rules: rules,
 	}, nil
 }
 

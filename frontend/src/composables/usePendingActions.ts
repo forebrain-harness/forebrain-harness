@@ -661,7 +661,11 @@ export function usePendingActions(options: {
       case 'accept_for_session':
         return family === 'shell' || family === 'shell_outside_sandbox' ? t('chat.approvalScopeThisCommand')
           : t('chat.approvalScopeThisSession')
-      case 'accept_and_remember': return t('chat.approvalScopeAlways')
+      case 'accept_and_remember':
+        // A command's remember rule names its own scope via commandScope
+        // (the command or its clause prefixes); other remembered targets
+        // (a fetch domain, an MCP tool) keep the standing always wording.
+        return option.commandScope ? t('chat.approvalScopeThisCommand') : t('chat.approvalScopeAlways')
       case 'accept_with_execpolicy_amendment': return t('chat.approvalScopeThisCommand')
       case 'grant_for_turn': return t('chat.approvalYesGrantTurn')
       case 'grant_for_session': return t('chat.approvalYesGrantSession')

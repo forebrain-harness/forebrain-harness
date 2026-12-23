@@ -7551,19 +7551,19 @@ func TestApprovalOverlay_DownArrowThenEnterPersistsSuggestedPrefix(t *testing.T)
 		PermissionToolName:   "Bash",
 		ExactRuleContent:     "go test ./...",
 		PrefixRuleContent:    "go test:*",
-		SuggestedDestination: safety.DestinationLocalSettings,
+		SuggestedDestination: safety.DestinationOperatorRules,
 	}
-	// Down once selects the persistent prefix choice.
+	// Down once selects the remember prefix choice.
 	keys := []byte{0x1b, '[', 'B', '\r'}
 	decision, err := runOverlayWithKeys(t, req, keys)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !decision.Approved || decision.Update == nil {
-		t.Fatalf("expected persistent rule update: %#v", decision)
+		t.Fatalf("expected command memory update: %#v", decision)
 	}
-	if decision.Update.Destination != safety.DestinationLocalSettings {
-		t.Fatalf("expected local settings destination, got %s", decision.Update.Destination)
+	if decision.Update.Destination != safety.DestinationOperatorRules {
+		t.Fatalf("expected operator rules destination, got %s", decision.Update.Destination)
 	}
 	if len(decision.Update.Rules) != 1 || decision.Update.Rules[0].RuleContent != "" ||
 		!slices.Equal(decision.Update.Rules[0].CommandPrefix, []string{"go", "test"}) {
@@ -8091,9 +8091,9 @@ func TestApprovalOverlay_ExactCommandChoicePersistsThatCommandOnly(t *testing.T)
 		t.Fatalf("decision did not persist a rule: %#v", decision)
 	}
 	rule := decision.Update.Rules[0]
-	if decision.Update.Destination != safety.DestinationLocalSettings ||
+	if decision.Update.Destination != safety.DestinationOperatorRules ||
 		rule.Command != command || rule.RuleContent != "" || len(rule.CommandPrefix) != 0 || !rule.BypassSandbox {
-		t.Fatalf("persisted rule = %+v (destination %q)", rule, decision.Update.Destination)
+		t.Fatalf("remembered rule = %+v (destination %q)", rule, decision.Update.Destination)
 	}
 	if msg, ok := approvalConfirmationText(req, decision); !ok || msg != "You approved forebrain to always run "+command {
 		t.Fatalf("confirmation = %q (%v)", msg, ok)
@@ -8325,19 +8325,21 @@ func TestApprovalOverlay_ReadRemembersThePathForTheSession(t *testing.T) {
 
 func TestApprovalOverlay_CommandPolicyChoiceUsesServerProposedPrefix(t *testing.T) {
 	req := turn.ToolApprovalRequest{
-		ToolName:             "Bash",
+		ToolName:             "shell",
 		PermissionToolName:   "Bash",
-		PrefixRuleContent:    "go:*",
-		DestinationOptions:   []safety.PermissionDestination{safety.DestinationLocalSettings},
-		SuggestedDestination: safety.DestinationLocalSettings,
+		ToolInputJSON:        `{"command":"go test ./... -run TestX"}`,
+		ExactRuleContent:     "go test ./... -run TestX",
+		PrefixRuleContent:    "go test:*",
+		DestinationOptions:   []safety.PermissionDestination{safety.DestinationOperatorRules},
+		SuggestedDestination: safety.DestinationOperatorRules,
 		AvailableDecisions: []safety.ApprovalDecisionOption{
 			{Decision: safety.DecisionAccept},
-			{Decision: safety.DecisionAcceptWithExecPolicyAmendment, ExecPolicyAmendment: safety.ExecPolicyAmendment{"go", "test", "./..."}},
+			{Decision: safety.DecisionAcceptWithExecPolicyAmendment, ExecPolicyAmendment: safety.ExecPolicyAmendment{"go", "test"}},
 			{Decision: safety.DecisionCancel},
 		},
 	}
 	choices := buildOverlayChoices(withServiceDecisions(req), 0)
-	if len(choices) != 3 || !slices.Equal(choices[1].commandPrefix, []string{"go", "test", "./..."}) {
+	if len(choices) != 3 || !slices.Equal(choices[1].commandPrefix, []string{"go", "test"}) {
 		t.Fatalf("choices did not preserve the service proposal: %#v", choices)
 	}
 	overlay := &approvalOverlay{out: io.Discard, req: req, options: choices, cursor: 1}
@@ -8345,8 +8347,8 @@ func TestApprovalOverlay_CommandPolicyChoiceUsesServerProposedPrefix(t *testing.
 		t.Fatal("Tab must not commit or edit a command policy amendment")
 	}
 	decision := overlay.commit()
-	if !decision.Approved || decision.Update == nil || len(decision.Update.Rules) != 1 ||
-		!slices.Equal(decision.Update.Rules[0].CommandPrefix, []string{"go", "test", "./..."}) {
+	if !decision.Approved || decision.Update == nil || decision.Update.Destination != safety.DestinationOperatorRules ||
+		len(decision.Update.Rules) != 1 || !slices.Equal(decision.Update.Rules[0].CommandPrefix, []string{"go", "test"}) {
 		t.Fatalf("decision did not preserve the server-proposed prefix: %#v", decision)
 	}
 }
@@ -9985,10 +9987,9 @@ func TestQuestionOverlayChatAboutThisNumberUnique(t *testing.T) {
 	}
 }
 
-// "Chat about this" is Claude Code's clarify, not a cancel: the ask is refused
-// and the turn carries on so the model can ask what the person wants to
-// clarify. The contract was revised in 2026-11 to match Claude Code; the old
-// case here asserted a cancel.
+// "Chat about this" clarifies rather than cancelling: the ask is refused and
+// the turn carries on so the model can ask what the person wants to clarify.
+// The contract was revised in 2026-11; the old case here asserted a cancel.
 func TestQuestionOverlayChatAboutThisRefusesWithClarify(t *testing.T) {
 	o := newTestOverlay(sampleForm())
 	for o.cursor < o.chatIdx() {
@@ -10007,8 +10008,8 @@ func TestQuestionOverlayChatAboutThisRefusesWithClarify(t *testing.T) {
 }
 
 // The declined ask card says the person refused to answer and lists what was
-// asked, the way Claude Code's declined ask reads — never the engine's clarify
-// instruction, and never the empty-body placeholder.
+// asked — never the engine's clarify instruction, and never the empty-body
+// placeholder.
 func TestDeclinedAskCardDrawsTheQuestionsNotTheClarifyText(t *testing.T) {
 	evt := tool.DeniedToolStep("call-1", "user_interaction", map[string]any{"questions": []any{
 		map[string]any{

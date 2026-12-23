@@ -56,6 +56,7 @@
         :refuse-and-stop="refuseAndStop"
         :submitting="!!submitting[a.id]"
         :error="errors[a.id] ?? ''"
+        hide-question
       />
     </div>
     <div v-for="qa in pendingAsk" :key="qa.id" class="rounded-lg border border-[var(--forebrain-divider)] bg-[var(--forebrain-surface)] px-3 py-2 space-y-2" data-testid="pending-question" :data-action-id="qa.id">
@@ -293,17 +294,18 @@ function chatAboutQuestion(actionId: string) {
   border-radius: 10px;
   background: var(--forebrain-page-bg);
   display: grid;
+  overflow: hidden;
 }
 
+/* The head prints the question once; ToolGateFooter below it omits its own
+   question line and draws the single divider above its choices. */
 .gate-fallback-head {
-  padding: 8px 11px;
-  border-bottom: 1px solid var(--forebrain-divider);
+  padding: 10px 14px;
+  background: var(--forebrain-bg-alt);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.5;
   color: var(--forebrain-text);
-}
-
-.gate-fallback > :deep(.gate-ask) {
-  border-radius: 0 0 9px 9px;
+  overflow-wrap: anywhere;
 }
 </style>

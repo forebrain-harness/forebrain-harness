@@ -4844,8 +4844,8 @@ func TestRosterStopIsDisarmedWhenTheRosterLosesFocus(t *testing.T) {
 	}
 }
 
-// Shift+tab cycles the modes instead of toggling one, the way Claude Code's
-// does — in this repository's own words: default → plan mode → full access →
+// Shift+tab cycles the modes instead of toggling one — in this repository's
+// own words: default → plan mode → full access →
 // default. Full access is the stop that changes the conversation's preset, and
 // it changes it the way /permissions does: the session's own row (plan 215
 // §3.6).
@@ -7493,8 +7493,8 @@ func footerShows(r *Renderer, text string) bool {
 	return false
 }
 
-// TestCtrlCExitWaitsForASecondPressWithinTheWindow is Claude Code's exit
-// confirmation: a Ctrl+C with nothing to interrupt or clear only says "Press
+// TestCtrlCExitWaitsForASecondPressWithinTheWindow pins exit confirmation:
+// a Ctrl+C with nothing to interrupt or clear only says "Press
 // Ctrl-C again to exit" in the footer, and quits on a second press within
 // 800ms; a press after the window is a first press again.
 func TestCtrlCExitWaitsForASecondPressWithinTheWindow(t *testing.T) {
@@ -10888,13 +10888,12 @@ func TestCharacterizationApprovalCancel(t *testing.T) {
 	}
 }
 
-// TestCharacterizationApprovalRememberToLocalSettings covers P0-8's "remember
-// to local settings" scenario: approving with a PermissionUpdate that grants
-// the exact escalated shell command persists a local_settings.json rule, and
-// a second, independent turn that issues the identical tool call in the same
-// session runs it directly — no second approval wait — because the grant
-// this run created now covers it.
-func TestCharacterizationApprovalRememberToLocalSettings(t *testing.T) {
+// TestCharacterizationApprovalRememberInSession covers remembering a command
+// for the session: approving with a PermissionUpdate that grants the exact
+// shell command installs a session-scoped rule (never a local_settings.json
+// file), and a second, independent turn that issues the same tool call in the
+// same session runs it directly — no second approval wait.
+func TestCharacterizationApprovalRememberInSession(t *testing.T) {
 	finalMsg := llm.AssistantMessage([]llm.ContentPart{llm.Text("Ran it: hi")})
 	s, sessionID, actionID := newApprovalPendingSession(t, &llm.Result{Message: &finalMsg})
 
@@ -10902,7 +10901,7 @@ func TestCharacterizationApprovalRememberToLocalSettings(t *testing.T) {
 		Approved: true,
 		Update: &safety.PermissionUpdate{
 			Type:        safety.UpdateAddRules,
-			Destination: safety.DestinationLocalSettings,
+			Destination: safety.DestinationSession,
 			Behavior:    safety.BehaviorAllow,
 			Rules: []safety.PermissionRuleValue{{
 				ToolName:      "Bash",
@@ -10917,17 +10916,16 @@ func TestCharacterizationApprovalRememberToLocalSettings(t *testing.T) {
 		t.Fatalf("first run = %+v, want completed", first.Runs)
 	}
 
-	if _, err := os.Stat(filepath.Join(s.home(), "workspace", "state", "permissions", "local_settings.json")); err != nil {
-		t.Fatalf("expected persisted local settings file: %v", err)
+	if _, err := os.Stat(filepath.Join(s.home(), "workspace", "state", "permissions", "local_settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("session command memory must not write local_settings.json: err=%v", err)
 	}
-	if d := s.runner().EvaluatePermission("Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.BypassSandbox {
-		t.Fatalf("runner does not trust the just-granted command: %+v", d)
+	if d := s.runner().EvaluatePermissionForSession(sessionID, "Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || d.Matched == nil || !d.BypassSandbox {
+		t.Fatalf("session does not trust the just-granted command with bypass: %+v", d)
 	}
 
 	// Second, independent turn: same shell call, new sequencedLLM (the first is
-	// exhausted), same session. The persisted local rule covers the ordinary
-	// call, so it must run straight through — no second approval wait. An
-	// explicit escalation still has to ask, which the run tests cover.
+	// exhausted), same session. The session rule covers the call, so it must
+	// run straight through — no second approval wait.
 	toolArgs, err := json.Marshal(map[string]string{
 		"command": "echo hi", "description": "probe again",
 		"sandbox_permissions": "use_default", "justification": "characterization test",
@@ -10967,6 +10965,113 @@ func TestCharacterizationApprovalRememberToLocalSettings(t *testing.T) {
 	}
 	if got.Messages[len(got.Messages)-1].Content != "Ran it again: hi" {
 		t.Fatalf("final message = %q, want the second turn's reply persisted straight through", got.Messages[len(got.Messages)-1].Content)
+	}
+}
+
+// Remembering a command from an escalation card must actually answer the next
+// escalation for that command in this session — not write a local_settings rule
+// whose bypass_sandbox bit MayWidenSandbox ignores.
+func TestRememberShellCommandStopsEscalationReprompt(t *testing.T) {
+	finalMsg := llm.AssistantMessage([]llm.ContentPart{llm.Text("Ran it: hi")})
+	s, sessionID, actionID := newApprovalPendingSession(t, &llm.Result{Message: &finalMsg})
+
+	req, err := s.buildSurfaceToolApprovalRequest(context.Background(), sessionID)
+	if err != nil || req == nil {
+		t.Fatalf("buildSurfaceToolApprovalRequest: req=%v err=%v", req, err)
+	}
+	choices := buildProposedOverlayChoices(*req)
+	rememberIdx := -1
+	for i, choice := range choices {
+		if len(choice.commandPrefix) > 0 || len(choice.commandRules) > 0 {
+			rememberIdx = i
+			break
+		}
+	}
+	if rememberIdx < 0 {
+		t.Fatalf("approval request offered no remember choice: %+v", req.AvailableDecisions)
+	}
+	overlay := &approvalOverlay{req: *req, options: choices, cursor: rememberIdx, out: io.Discard}
+	decision := overlay.commit()
+	if !decision.Approved || decision.Cancelled || decision.Update == nil {
+		t.Fatalf("remember choice did not produce an approval update: %+v", decision)
+	}
+
+	decideApproval(t, s, sessionID, actionID, decision)
+	first := awaitResumedRun(t, s, sessionID)
+	if len(first.Runs) != 1 || first.Runs[0].Status != statepkg.RunStatusDone {
+		t.Fatalf("first run = %+v, want completed", first.Runs)
+	}
+
+	// The grant must live in memory on this session, never in an agent-writable file.
+	if _, err := os.Stat(filepath.Join(s.home(), "workspace", "state", "permissions", "local_settings.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("remembering an escalation must not write local_settings.json: err=%v", err)
+	}
+	if d := s.runner().EvaluatePermissionForSession(sessionID, "Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
+		t.Fatalf("remembered escalation rule must allow and bypass the sandbox in session: %+v", d)
+	}
+	if d := s.runner().EvaluatePermissionForSession("another-session", "Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
+		t.Fatalf("persisted operator rule must cover other conversations of this agent: %+v", d)
+	}
+
+	// Second, independent turn in the same session: the model asks for full
+	// access again with the same command. No approval card may appear.
+	toolArgs, err := json.Marshal(map[string]string{
+		"command": "echo hi", "description": "probe again",
+		"sandbox_permissions": "require_escalated", "justification": "needs full access again",
+	})
+	if err != nil {
+		t.Fatalf("marshal tool args: %v", err)
+	}
+	secondFinal := llm.AssistantMessage([]llm.ContentPart{llm.Text("Ran it again: hi")})
+	restore := runpkg.SetLLMOverrideForTest(&sequencedLLM{results: []*llm.Result{
+		{Message: func() *llm.Message {
+			msg := llm.AssistantMessage(nil, llm.ToolCall{
+				ID: "call-2", Type: llm.ToolTypeFunction,
+				Function: llm.FunctionCall{Name: "shell", Arguments: string(toolArgs)},
+			})
+			return &msg
+		}()},
+		{Message: &secondFinal},
+	}})
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load (second turn): %v", err)
+	}
+	if err := s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+		SessionID: sessionID,
+		UserText:  "run echo hi again outside the sandbox",
+	}); err != nil {
+		t.Fatalf("DispatchSurfaceTurn (second turn, expected no approval needed): %v", err)
+	}
+
+	got := captureCharacterization(t, s, sessionID)
+	if len(got.Waits) != 0 {
+		t.Fatalf("Waits = %+v, want none: remembered escalation still prompted", got.Waits)
+	}
+	if got.Messages[len(got.Messages)-1].Content != "Ran it again: hi" {
+		t.Fatalf("final message = %q, want the second turn's reply persisted straight through", got.Messages[len(got.Messages)-1].Content)
+	}
+
+	// Simulate an app-server / VS Code restart after both turns: a brand-new
+	// Runner with a fresh permission runtime loads from disk and still holds
+	// the rule with real sandbox bypass, without touching local_settings.json.
+	restarted := &runpkg.Runner{Deps: (&runpkg.Deps{
+		Home: s.home(), AgentName: "main", WorkspaceRoot: s.runner().WorkspaceRoot, ProjectRoot: s.runner().ProjectRoot,
+	}).WithConfig(s.runner().Config())}
+	if err := restarted.Load(); err != nil {
+		t.Fatalf("restarted Runner.Load: %v", err)
+	}
+	for _, sid := range []string{sessionID, "post-restart-new-session"} {
+		if d := restarted.EvaluatePermissionForSession(sid, "Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
+			t.Fatalf("after restart rule lost for session %q: %+v", sid, d)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(s.home(), "state", "permissions", "operator"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one operator rules file on disk: entries=%v err=%v", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.home(), "workspace", "state", "permissions", "local_settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("operator command memory must still not touch local_settings.json: err=%v", err)
 	}
 }
 

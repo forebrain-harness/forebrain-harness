@@ -4132,6 +4132,68 @@ const goTestPrefixSettings = `{"rules":{"allow":[
   {"tool_name":"Bash","command_prefix":["go","test"],"bypass_sandbox":true}
 ],"ask":[],"deny":[]}}`
 
+// A command remembered through DestinationOperatorRules must survive a full
+// Runner restart: a brand-new Runner loading from the same FOREBRAIN_HOME must
+// answer actionHook with no pending prompt for require_escalated, in both the
+// original conversation and another conversation of the same agent.
+func TestRememberedCommandSurvivesRunnerRestartWithoutReprompting(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	project := t.TempDir()
+	cfg := &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}
+
+	newLoadedRunner := func(ws string) *Runner {
+		r := &Runner{Deps: (&Deps{Home: home, WorkspaceRoot: ws, ProjectRoot: project}).WithConfig(cfg)}
+		r.permRuntimeGet().LoadFromDisk(r.Config(), r.permPaths())
+		return r
+	}
+	ctx := llm.WithAgentSessionID(context.Background(), "session-1")
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ensureRunSessions(t, db, "session-1", "session-2")
+	actions := &state.ActionService{DB: db}
+
+	r1 := newLoadedRunner(workspace)
+	r1.Deps.Actions = actions
+	r1.ApplyPermissionUpdate(safety.PermissionUpdate{
+		Type: safety.UpdateAddRules, Destination: safety.DestinationOperatorRules, Behavior: safety.BehaviorAllow,
+		Rules: []safety.PermissionRuleValue{{
+			ToolName: "Bash", CommandPrefix: []string{"npm", "--prefix", "editors/vscode"}, BypassSandbox: true,
+		}},
+	})
+
+	payload := map[string]any{
+		"command":             "npm --prefix editors/vscode run test:integration",
+		"sandbox_permissions": "require_escalated",
+		"justification":       "run outside sandbox",
+		"force_tool_approval": true,
+		"approval_reason":     "require_escalated",
+	}
+	if id, pending, err := r1.actionHook(ctx, "shell", payload); err != nil || pending {
+		t.Fatalf("same runner still prompted after remember: id=%q pending=%v err=%v", id, pending, err)
+	}
+
+	// Simulated VS Code / app-server restart: fresh in-memory permission runtime.
+	r2 := newLoadedRunner(workspace)
+	r2.Deps.Actions = actions
+	for _, sessionCtx := range []context.Context{ctx, llm.WithAgentSessionID(context.Background(), "session-2")} {
+		id, pending, err := r2.actionHook(sessionCtx, "shell", payload)
+		if err != nil || pending || id != "" {
+			t.Fatalf("after restart remembered command still prompted: id=%q pending=%v err=%v", id, pending, err)
+		}
+	}
+
+	// Another primary agent (different WorkspaceRoot) must still be asked.
+	rOther := newLoadedRunner(filepath.Join(home, "workspaces", "other"))
+	rOther.Deps.Actions = actions
+	if _, pending, err := rOther.actionHook(ctx, "shell", payload); err != nil || !pending {
+		t.Fatalf("another agent must not inherit this agent's remembered escalation: pending=%v err=%v", pending, err)
+	}
+}
+
 // The sandbox-denied escalation prompt is forced (force_tool_approval), so the
 // only thing that can stop it repeating is a rule from a source allowed to
 // widen the sandbox. The local settings file sits in the agent's own
@@ -4951,7 +5013,7 @@ func (c *captureLLM) Execute(_ context.Context, messages []llm.Message, tools []
 
 // rejectionTextFor keeps an exit_plan_mode refusal's composed guidance
 // verbatim — it is the plan direction the resume composed, not a canned
-// sentence — while every other refusal reads the Claude Code sentence for
+// sentence — while every other refusal reads the standard sentence for
 // the run it belongs to (plan 129).
 func TestRejectionTextForKeepsComposedPlanGuidance(t *testing.T) {
 	composed := turn.ComposeDenyFeedback(nil, "改成先写测试")
