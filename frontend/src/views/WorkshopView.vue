@@ -167,6 +167,7 @@
         :records="runningRoster"
         :loading="rosterLoading"
         :error="rosterError"
+        :streaming="stream.isStreaming.value"
         :overlay="workbenchOverlay"
         :scope="workbenchScope"
         :extra-tabs="extraTabs"

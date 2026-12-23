@@ -377,6 +377,8 @@ CREATE TABLE fb_llm_attempts (
   elapsed_ms BIGINT NOT NULL DEFAULT 0,
   input_tokens BIGINT,
   output_tokens BIGINT,
+  cache_read_tokens BIGINT,
+  cache_creation_tokens BIGINT,
   outcome TEXT NOT NULL,
   created_at_ms BIGINT NOT NULL,
   CHECK (outcome IN ('success', 'failed', 'kept-partial', 'cancelled'))

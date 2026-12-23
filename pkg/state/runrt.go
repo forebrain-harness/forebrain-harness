@@ -281,37 +281,84 @@ WITH RECURSIVE descendants(id) AS (
 UPDATE fb_runs SET status=$2, updated_at=$3
 WHERE id IN (SELECT id FROM descendants) AND (status=$4 OR status=$5)`,
 	}
-	sessionUsageSQL = dbx.SQL{
+	// A run's live totals come from its physical attempt rows the moment each
+	// request settles; fb_runs.usage_* is only written when the whole run
+	// finishes (and its usage_llm_calls misses inner orchestration requests).
+	// Two plain per-run queries merge in Go (sessionUsageByRun) so each statement
+	// references run_tree once — MySQL refuses multi-referenced CTEs — and both
+	// drive off indexes rather than scanning the whole attempt ledger.
+	sessionRunUsageRowsSQL = dbx.SQL{
 		SQLite: `
 WITH RECURSIVE run_tree(id) AS (
   SELECT id FROM fb_runs WHERE session_id=?
   UNION
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
-SELECT IFNULL(SUM(usage_prompt_tokens),0), IFNULL(SUM(usage_completion_tokens),0),
-       IFNULL(SUM(usage_cache_read_tokens),0), IFNULL(SUM(usage_cache_creation_tokens),0),
-       IFNULL(SUM(usage_llm_calls),0), IFNULL(SUM(usage_llm_ms),0)
-FROM fb_runs WHERE id IN (SELECT id FROM run_tree)`,
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM run_tree t
+JOIN fb_runs r ON r.id = t.id`,
 		MySQL: `
 WITH RECURSIVE run_tree(id) AS (
   SELECT id FROM fb_runs WHERE session_id=?
   UNION
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
-SELECT IFNULL(SUM(usage_prompt_tokens),0), IFNULL(SUM(usage_completion_tokens),0),
-       IFNULL(SUM(usage_cache_read_tokens),0), IFNULL(SUM(usage_cache_creation_tokens),0),
-       IFNULL(SUM(usage_llm_calls),0), IFNULL(SUM(usage_llm_ms),0)
-FROM fb_runs WHERE id IN (SELECT id FROM run_tree)`,
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM run_tree t
+JOIN fb_runs r ON r.id = t.id`,
 		Postgres: `
 WITH RECURSIVE run_tree(id) AS (
   SELECT id FROM fb_runs WHERE session_id=$1
   UNION
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
-SELECT COALESCE(SUM(usage_prompt_tokens),0), COALESCE(SUM(usage_completion_tokens),0),
-       COALESCE(SUM(usage_cache_read_tokens),0), COALESCE(SUM(usage_cache_creation_tokens),0),
-       COALESCE(SUM(usage_llm_calls),0), COALESCE(SUM(usage_llm_ms),0)
-FROM fb_runs WHERE id IN (SELECT id FROM run_tree)`,
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM run_tree t
+JOIN fb_runs r ON r.id = t.id`,
+	}
+	// A NULL SUM means no attempt row of this run reported that token column
+	// (a transport failure reports none, or a pre-v2 row lacks cache columns):
+	// only non-NULL sums replace the run column, so sources never mix.
+	sessionAttemptUsageRowsSQL = dbx.SQL{
+		SQLite: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE session_id=?
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM run_tree)
+GROUP BY a.run_id`,
+		MySQL: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE session_id=?
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM run_tree)
+GROUP BY a.run_id`,
+		Postgres: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE session_id=$1
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM run_tree)
+GROUP BY a.run_id`,
 	}
 	lastRunUsageSQL = dbx.SQL{
 		SQLite: `
@@ -333,32 +380,7 @@ SELECT usage_prompt_tokens, usage_completion_tokens,
 FROM fb_runs WHERE session_id=$1 AND status=$2 AND parent_run_id IS NULL
 ORDER BY updated_at DESC LIMIT 1`,
 	}
-	sessionOutputRateSQL = dbx.SQL{
-		SQLite: `
-WITH RECURSIVE run_tree(id) AS (
-  SELECT id FROM fb_runs WHERE session_id=?
-  UNION
-  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
-)
-SELECT IFNULL(SUM(usage_completion_tokens),0), IFNULL(SUM(usage_llm_ms),0)
-FROM fb_runs WHERE id IN (SELECT id FROM run_tree) AND usage_llm_ms > 0`,
-		MySQL: `
-WITH RECURSIVE run_tree(id) AS (
-  SELECT id FROM fb_runs WHERE session_id=?
-  UNION
-  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
-)
-SELECT IFNULL(SUM(usage_completion_tokens),0), IFNULL(SUM(usage_llm_ms),0)
-FROM fb_runs WHERE id IN (SELECT id FROM run_tree) AND usage_llm_ms > 0`,
-		Postgres: `
-WITH RECURSIVE run_tree(id) AS (
-  SELECT id FROM fb_runs WHERE session_id=$1
-  UNION
-  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
-)
-SELECT COALESCE(SUM(usage_completion_tokens),0), COALESCE(SUM(usage_llm_ms),0)
-FROM fb_runs WHERE id IN (SELECT id FROM run_tree) AND usage_llm_ms > 0`,
-	}
+
 	setRunUsageSQL = dbx.SQL{
 		SQLite: `
 UPDATE fb_runs SET usage_prompt_tokens=?, usage_completion_tokens=?,
@@ -949,9 +971,9 @@ type SessionUsage struct {
 	CacheReadTokens  int
 	CacheWriteTokens int
 	LLMCalls         int
-	// LLMMs is the model-call time the runs recorded. Only successful runs
-	// write it, so a session whose runs all failed can hold tokens here with
-	// no time — the rate query pairs them, this total does not.
+	// LLMMs is the model-call time summed from each run's attempts (or the
+	// run's stored usage_llm_ms when it has no attempt rows). The rate query
+	// pairs only runs with time > 0; this total sums every run's time.
 	LLMMs int
 }
 
@@ -970,9 +992,10 @@ type LastRunUsage struct {
 }
 
 // SessionUsageForSession sums usage over the session's run tree. Every run
-// counts whatever its status: a failed or cancelled run spent the tokens its
-// row records just the same, and a run still in flight has not written its
-// totals yet.
+// counts whatever its status, including one still in flight: a run with
+// attempt rows sums its settled physical attempts (so input/output/cache
+// tokens, physical request count and model time are live), and a run with no
+// attempt rows reads the usage stored on its row.
 func (s *RunStore) SessionUsageForSession(ctx context.Context, sessionID string) (SessionUsage, error) {
 	out := SessionUsage{}
 	if s == nil || s.DB == nil {
@@ -982,12 +1005,86 @@ func (s *RunStore) SessionUsageForSession(ctx context.Context, sessionID string)
 	if sid == "" {
 		return out, fmt.Errorf("empty session id")
 	}
-	err := s.DB.QueryRowContext(ctx, sessionUsageSQL.For(dbx.DialectOf(s.DB)),
-		sid).Scan(
-		&out.PromptTokens, &out.CompletionTokens,
-		&out.CacheReadTokens, &out.CacheWriteTokens,
-		&out.LLMCalls, &out.LLMMs)
-	return out, err
+	rows, err := s.sessionUsageByRun(ctx, sid)
+	if err != nil {
+		return out, err
+	}
+	for _, u := range rows {
+		out.PromptTokens += u.PromptTokens
+		out.CompletionTokens += u.CompletionTokens
+		out.CacheReadTokens += u.CacheReadTokens
+		out.CacheWriteTokens += u.CacheWriteTokens
+		out.LLMCalls += u.LLMCalls
+		out.LLMMs += u.LLMMs
+	}
+	return out, nil
+}
+
+// sessionUsageByRun returns one usage figure per run in the session's run
+// tree, preferring each run's attempt ledger over its end-of-run columns for
+// every figure the ledger reported. Both SessionUsageForSession and
+// SessionOutputRate read this one merge so their sources never diverge.
+func (s *RunStore) sessionUsageByRun(ctx context.Context, sid string) ([]SessionUsage, error) {
+	type attemptSum struct {
+		count                                     int64
+		prompt, completion, cacheRead, cacheWrite sql.NullInt64
+		llmMs                                     sql.NullInt64
+	}
+	byRun := map[string]attemptSum{}
+	arows, err := s.DB.QueryContext(ctx, sessionAttemptUsageRowsSQL.For(dbx.DialectOf(s.DB)), sid)
+	if err != nil {
+		return nil, err
+	}
+	for arows.Next() {
+		var runID string
+		var sum attemptSum
+		if err := arows.Scan(&runID, &sum.count, &sum.prompt, &sum.completion,
+			&sum.cacheRead, &sum.cacheWrite, &sum.llmMs); err != nil {
+			arows.Close()
+			return nil, err
+		}
+		byRun[runID] = sum
+	}
+	if err := arows.Err(); err != nil {
+		arows.Close()
+		return nil, err
+	}
+	arows.Close()
+
+	rrows, err := s.DB.QueryContext(ctx, sessionRunUsageRowsSQL.For(dbx.DialectOf(s.DB)), sid)
+	if err != nil {
+		return nil, err
+	}
+	defer rrows.Close()
+	var out []SessionUsage
+	for rrows.Next() {
+		var runID string
+		var u SessionUsage
+		if err := rrows.Scan(&runID, &u.PromptTokens, &u.CompletionTokens,
+			&u.CacheReadTokens, &u.CacheWriteTokens, &u.LLMCalls, &u.LLMMs); err != nil {
+			return nil, err
+		}
+		if a, ok := byRun[runID]; ok {
+			if a.prompt.Valid {
+				u.PromptTokens = int(a.prompt.Int64)
+			}
+			if a.completion.Valid {
+				u.CompletionTokens = int(a.completion.Int64)
+			}
+			if a.cacheRead.Valid {
+				u.CacheReadTokens = int(a.cacheRead.Int64)
+			}
+			if a.cacheWrite.Valid {
+				u.CacheWriteTokens = int(a.cacheWrite.Int64)
+			}
+			u.LLMCalls = int(a.count)
+			if a.llmMs.Valid {
+				u.LLMMs = int(a.llmMs.Int64)
+			}
+		}
+		out = append(out, u)
+	}
+	return out, rrows.Err()
 }
 
 // LastRunUsageForSession reads the session's most recently completed turn: a
@@ -1023,9 +1120,17 @@ func (s *RunStore) SessionOutputRate(ctx context.Context, sessionID string) (com
 	if sid == "" {
 		return 0, 0, fmt.Errorf("empty session id")
 	}
-	err = s.DB.QueryRowContext(ctx, sessionOutputRateSQL.For(dbx.DialectOf(s.DB)),
-		sid).Scan(&completionTokens, &llmMs)
-	return completionTokens, llmMs, err
+	rows, err := s.sessionUsageByRun(ctx, sid)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, u := range rows {
+		if u.LLMMs > 0 {
+			completionTokens += u.CompletionTokens
+			llmMs += int64(u.LLMMs)
+		}
+	}
+	return completionTokens, llmMs, nil
 }
 
 // SetRunUsage persists a run's aggregated provider usage, cache traffic

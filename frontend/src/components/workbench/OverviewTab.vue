@@ -164,7 +164,7 @@
  * checklist progress, and opening the document itself goes to the drawer's
  * plan tab, where Markdown is rendered rather than printed.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleDot, ListChecks, Map, MessageSquareText, Plug, Receipt, Square, SquareCheck } from 'lucide-vue-next'
 
 import AgentRosterPanel from '@/components/AgentRosterPanel.vue'
@@ -188,6 +188,10 @@ const props = defineProps<{
   records: AgentRosterRow[]
   loading: boolean
   error: string
+  /** Whether a turn is running in this conversation. Live usage is written
+   *  per model request to the ledger, not on props.loading, so the usage card
+   *  polls it on its own while a turn runs and reads it once more at settle. */
+  streaming?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'view', row: AgentRosterRow): void
@@ -279,16 +283,63 @@ function compact(value?: number) {
   return compactTokenCount(value)
 }
 
+const USAGE_POLL_MS = 2000
+
 let generation = 0
+let costSeq = 0
+let costTimer: ReturnType<typeof setTimeout> | null = null
+
+/** One cost read of its own: the newest read wins, and a failed read keeps
+ *  the last summary the card already showed. */
+async function reloadCost(gen: number): Promise<void> {
+  const sid = sessionId.value
+  if (!sid) return
+  const seq = ++costSeq
+  try {
+    const summary = await forebrainApi.sessionCostSummary(sid)
+    if (gen === generation && seq === costSeq) cost.value = summary
+  } catch (cause) {
+    if (gen === generation && seq === costSeq) void getErrorMessage(cause)
+  }
+}
+
+function stopCostPolling() {
+  if (costTimer !== null) {
+    clearTimeout(costTimer)
+    costTimer = null
+  }
+}
+
+/** Schedules the next cost read after the current one has settled, so a slow
+ *  answer never stacks concurrent requests on one open panel. */
+function scheduleCostPoll(gen: number) {
+  if (!props.streaming || gen !== generation || !sessionId.value) return
+  costTimer = setTimeout(() => {
+    costTimer = null
+    void reloadCost(gen).then(() => scheduleCostPoll(gen))
+  }, USAGE_POLL_MS)
+}
+
+watch(() => props.streaming, (streaming) => {
+  stopCostPolling()
+  if (!sessionId.value) return
+  const gen = generation
+  void reloadCost(gen)
+  if (streaming) scheduleCostPoll(gen)
+})
+
 async function load() {
   const sid = sessionId.value
   if (!sid) {
+    generation++
+    stopCostPolling()
     todos.value = []
     mcpServers.value = []
     cost.value = null
     return
   }
   const gen = ++generation
+  stopCostPolling()
   const settle = async <T>(task: Promise<T>, assign: (value: T) => void) => {
     try {
       const value = await task
@@ -297,14 +348,21 @@ async function load() {
       if (gen === generation) void getErrorMessage(cause)
     }
   }
+  const costTask = reloadCost(gen)
   await Promise.all([
     settle(forebrainApi.sessionTodos(sid).then((res) => res.items ?? []), (items) => { todos.value = items }),
     settle(forebrainApi.mcpServersWithStatus({ sessionId: sid }).then((res) => res.servers ?? []), (servers) => { mcpServers.value = servers }),
-    settle(forebrainApi.sessionCostSummary(sid), (summary) => { cost.value = summary }),
+    costTask,
   ])
+  if (props.streaming) scheduleCostPoll(gen)
 }
 
 watch([sessionId, () => props.loading], () => void load(), { immediate: true })
+
+onBeforeUnmount(() => {
+  generation++
+  stopCostPolling()
+})
 </script>
 
 <style scoped>

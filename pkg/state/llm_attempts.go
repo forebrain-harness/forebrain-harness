@@ -23,24 +23,24 @@ const (
 var (
 	llmAttemptInsertSQL = dbx.SQL{
 		SQLite: `
-INSERT INTO fb_llm_attempts(run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, outcome, created_at_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO fb_llm_attempts(run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		MySQL: `
-INSERT INTO fb_llm_attempts(run_id, ` + "`call`" + `, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, outcome, created_at_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO fb_llm_attempts(run_id, ` + "`call`" + `, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		Postgres: `
-INSERT INTO fb_llm_attempts(run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, outcome, created_at_ms)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+INSERT INTO fb_llm_attempts(run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 	}
 	llmAttemptSelectSQL = dbx.SQL{
 		SQLite: `
-SELECT id, run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, outcome, created_at_ms
+SELECT id, run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms
 FROM fb_llm_attempts WHERE run_id=? ORDER BY id ASC LIMIT ?`,
 		MySQL: `
-SELECT id, run_id, ` + "`call`" + `, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, outcome, created_at_ms
+SELECT id, run_id, ` + "`call`" + `, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms
 FROM fb_llm_attempts WHERE run_id=? ORDER BY id ASC LIMIT ?`,
 		Postgres: `
-SELECT id, run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, outcome, created_at_ms
+SELECT id, run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms
 FROM fb_llm_attempts WHERE run_id=$1 ORDER BY id ASC LIMIT $2`,
 	}
 	latestPrimaryRunSelectSQL = dbx.SQL{
@@ -65,7 +65,7 @@ WITH RECURSIVE latest AS (
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
 SELECT id, run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms,
-       input_tokens, output_tokens, outcome, created_at_ms
+       input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms
 FROM fb_llm_attempts WHERE run_id IN (SELECT id FROM run_tree)
 ORDER BY id ASC LIMIT ?`,
 		MySQL: `
@@ -78,7 +78,7 @@ WITH RECURSIVE latest AS (
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
 SELECT id, run_id, ` + "`call`" + `, attempt, streaming, status, error, wait_ms, elapsed_ms,
-       input_tokens, output_tokens, outcome, created_at_ms
+       input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms
 FROM fb_llm_attempts WHERE run_id IN (SELECT id FROM run_tree)
 ORDER BY id ASC LIMIT ?`,
 		Postgres: `
@@ -91,7 +91,7 @@ WITH RECURSIVE latest AS (
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
 SELECT id, run_id, call, attempt, streaming, status, error, wait_ms, elapsed_ms,
-       input_tokens, output_tokens, outcome, created_at_ms
+       input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, outcome, created_at_ms
 FROM fb_llm_attempts WHERE run_id IN (SELECT id FROM run_tree)
 ORDER BY id ASC LIMIT $2`,
 	}
@@ -105,19 +105,21 @@ ORDER BY id ASC LIMIT $2`,
 // estimate. Streaming is nil where the run layer cannot observe whether the
 // attempt was sent as a stream.
 type LLMAttempt struct {
-	ID           int64     `json:"id"`
-	RunID        string    `json:"run_id"`
-	Call         int       `json:"call"`
-	Attempt      int       `json:"attempt"`
-	Streaming    *bool     `json:"streaming,omitempty"`
-	Status       int       `json:"status"`
-	Error        string    `json:"error,omitempty"`
-	WaitMs       int64     `json:"wait_ms"`
-	ElapsedMs    int64     `json:"elapsed_ms"`
-	InputTokens  *int64    `json:"input_tokens,omitempty"`
-	OutputTokens *int64    `json:"output_tokens,omitempty"`
-	Outcome      string    `json:"outcome"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID                  int64     `json:"id"`
+	RunID               string    `json:"run_id"`
+	Call                int       `json:"call"`
+	Attempt             int       `json:"attempt"`
+	Streaming           *bool     `json:"streaming,omitempty"`
+	Status              int       `json:"status"`
+	Error               string    `json:"error,omitempty"`
+	WaitMs              int64     `json:"wait_ms"`
+	ElapsedMs           int64     `json:"elapsed_ms"`
+	InputTokens         *int64    `json:"input_tokens,omitempty"`
+	OutputTokens        *int64    `json:"output_tokens,omitempty"`
+	CacheReadTokens     *int64    `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens *int64    `json:"cache_creation_tokens,omitempty"`
+	Outcome             string    `json:"outcome"`
+	CreatedAt           time.Time `json:"created_at"`
 }
 
 // InsertLLMAttempt appends one attempt row. The ledger is an observation, not
@@ -136,6 +138,7 @@ func (s *RunStore) InsertLLMAttempt(ctx context.Context, in LLMAttempt) error {
 	_, err := dbx.Exec(ctx, s.DB, llmAttemptInsertSQL.For(dbx.DialectOf(s.DB)),
 		in.RunID, in.Call, in.Attempt, boolPtrToInt(in.Streaming), in.Status, in.Error,
 		in.WaitMs, in.ElapsedMs, int64PtrToNull(in.InputTokens), int64PtrToNull(in.OutputTokens),
+		int64PtrToNull(in.CacheReadTokens), int64PtrToNull(in.CacheCreationTokens),
 		in.Outcome, in.CreatedAt.UnixMilli())
 	return err
 }
@@ -164,10 +167,10 @@ func (s *RunStore) ListLLMAttempts(ctx context.Context, runID string, limit int)
 	var out []LLMAttempt
 	for rows.Next() {
 		var a LLMAttempt
-		var streaming, inputTokens, outputTokens sql.NullInt64
+		var streaming, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens sql.NullInt64
 		var occurred int64
 		if err := rows.Scan(&a.ID, &a.RunID, &a.Call, &a.Attempt, &streaming, &a.Status, &a.Error,
-			&a.WaitMs, &a.ElapsedMs, &inputTokens, &outputTokens, &a.Outcome, &occurred); err != nil {
+			&a.WaitMs, &a.ElapsedMs, &inputTokens, &outputTokens, &cacheReadTokens, &cacheCreationTokens, &a.Outcome, &occurred); err != nil {
 			return nil, err
 		}
 		if streaming.Valid {
@@ -181,6 +184,14 @@ func (s *RunStore) ListLLMAttempts(ctx context.Context, runID string, limit int)
 		if outputTokens.Valid {
 			v := outputTokens.Int64
 			a.OutputTokens = &v
+		}
+		if cacheReadTokens.Valid {
+			v := cacheReadTokens.Int64
+			a.CacheReadTokens = &v
+		}
+		if cacheCreationTokens.Valid {
+			v := cacheCreationTokens.Int64
+			a.CacheCreationTokens = &v
 		}
 		a.CreatedAt = time.UnixMilli(occurred).UTC()
 		out = append(out, a)
@@ -240,10 +251,10 @@ func (s *RunStore) LatestPrimaryRunTreeAttempts(ctx context.Context, sessionID s
 	var out []LLMAttempt
 	for rows.Next() {
 		var a LLMAttempt
-		var streaming, inputTokens, outputTokens sql.NullInt64
+		var streaming, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens sql.NullInt64
 		var occurred int64
 		if err := rows.Scan(&a.ID, &a.RunID, &a.Call, &a.Attempt, &streaming, &a.Status, &a.Error,
-			&a.WaitMs, &a.ElapsedMs, &inputTokens, &outputTokens, &a.Outcome, &occurred); err != nil {
+			&a.WaitMs, &a.ElapsedMs, &inputTokens, &outputTokens, &cacheReadTokens, &cacheCreationTokens, &a.Outcome, &occurred); err != nil {
 			return nil, err
 		}
 		if streaming.Valid {
@@ -257,6 +268,14 @@ func (s *RunStore) LatestPrimaryRunTreeAttempts(ctx context.Context, sessionID s
 		if outputTokens.Valid {
 			v := outputTokens.Int64
 			a.OutputTokens = &v
+		}
+		if cacheReadTokens.Valid {
+			v := cacheReadTokens.Int64
+			a.CacheReadTokens = &v
+		}
+		if cacheCreationTokens.Valid {
+			v := cacheCreationTokens.Int64
+			a.CacheCreationTokens = &v
 		}
 		a.CreatedAt = time.UnixMilli(occurred).UTC()
 		out = append(out, a)

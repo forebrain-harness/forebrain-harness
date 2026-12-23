@@ -96,6 +96,7 @@
         :records="records"
         :loading="loading"
         :error="error"
+        :streaming="streaming"
         @view="(row) => emit('view', row)"
         @cancel="(row) => emit('cancel', row)"
         @cancel-all="() => emit('cancel-all')"
@@ -166,7 +167,9 @@ const props = withDefaults(defineProps<{
   /** Whether this surface already shows the project directory (the VS Code
    *  extension's Explorer), so 工作目录 is not offered. */
   hideTree?: boolean
-}>(), { scope: () => ({}), rootPath: '', extraTabs: () => [], requestedTab: null, hideChanges: false, hideTree: false })
+  /** Whether a turn is running, so the overview's usage card refreshes live. */
+  streaming?: boolean
+}>(), { scope: () => ({}), rootPath: '', extraTabs: () => [], requestedTab: null, hideChanges: false, hideTree: false, streaming: false })
 
 const emit = defineEmits<{
   (e: 'close'): void

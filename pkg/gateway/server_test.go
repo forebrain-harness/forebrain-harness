@@ -457,6 +457,113 @@ func TestHandleChatWSPassesTerminalOnlySlashThroughAsAMessage(t *testing.T) {
 	close(executor.release)
 }
 
+type runExecutorFunc func(context.Context, turn.TurnRequest, func(string)) (*agent.Result, error)
+
+func (f runExecutorFunc) Run(ctx context.Context, req turn.TurnRequest, started func(string)) (*agent.Result, error) {
+	return f(ctx, req, started)
+}
+
+// TestHandleChatWSDoesNotFabricateALintToolAfterEdits pins that a turn which
+// edited a file ends with its own real tool completions and answer only: the
+// gateway must not append a synthetic lint_feedback tool completion the model
+// never called and persist it into the session event log.
+func TestHandleChatWSDoesNotFabricateALintToolAfterEdits(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.db"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	sessions := state.NewSessionStore(db, "main")
+	require.NoError(t, sessions.Ensure(ctx, "session-edit", "session-edit"))
+	cfg := &appcfg.Root{LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{
+		Provider: "openai", Model: "gpt-main", APIKey: "test-key", BaseURL: "http://127.0.0.1:9/v1",
+	})}
+	cfg.Agents.Definitions = map[string]appcfg.AgentDefinition{"main": {
+		Primary: true, DefaultModel: "llm-1",
+	}}
+	runner := &run.Runner{Deps: (&run.Deps{Home: home, AgentName: "main", SessionStore: sessions}).WithConfig(cfg)}
+	require.NoError(t, runner.Load())
+	runStore := &state.RunStore{DB: db}
+
+	var bus *runEventBus
+	executor := runExecutorFunc(func(ctx context.Context, req turn.TurnRequest, started func(string)) (*agent.Result, error) {
+		if started != nil {
+			started(req.ExistingRunID)
+		}
+		evt, ok := tool.RunEventFromStep(ctx, req.SessionID, req.ExistingRunID, "webchat", tool.StepEvent{
+			Kind:     tool.StepKindToolCompleted,
+			StepID:   "call-edit-1",
+			ToolName: "edit_file",
+			Input:    map[string]any{"file_path": "a.go"},
+			Output:   map[string]any{"output": "edited a.go"},
+		})
+		require.True(t, ok)
+		require.NoError(t, bus.Publish(ctx, evt))
+		return &agent.Result{Parts: []llm.ContentPart{llm.Text("done")}}, nil
+	})
+	s := &Server{
+		Home: home, Sessions: sessions, Runner: runner, RunRT: runStore,
+		Core: turn.New(turn.WithRunEventStore(runStore), turn.WithSessionStore(sessions), turn.WithRunExecutor(executor)),
+	}
+	bus = s.RunEvents()
+	runner.Events = bus
+	server := httptest.NewServer(http.HandlerFunc(s.HandleChatWS))
+	defer server.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	var connected wsServerMsg
+	require.NoError(t, conn.ReadJSON(&connected))
+	require.Equal(t, "connected", connected.Op)
+
+	require.NoError(t, conn.WriteJSON(wsClientMsg{
+		Op: "start_run", RequestID: "req-edit", SessionID: "session-edit",
+		Message: wsClientMessage{Content: "edit a.go"},
+	}))
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(20*time.Second)))
+	var runID string
+	var socketTools []string
+	for {
+		var msg wsServerMsg
+		require.NoError(t, conn.ReadJSON(&msg))
+		if msg.RunID != "" {
+			runID = msg.RunID
+		}
+		if msg.Op == "step" {
+			raw, err := json.Marshal(msg.Data)
+			require.NoError(t, err)
+			var step map[string]any
+			require.NoError(t, json.Unmarshal(raw, &step))
+			socketTools = append(socketTools, stringOr(step["tool_name"]))
+		}
+		if msg.Op == "run_error" || msg.Op == "run_cancelled" {
+			t.Fatalf("turn ended with %s: %+v", msg.Op, msg)
+		}
+		if msg.Op == "run_completed" {
+			break
+		}
+	}
+	require.NotEmpty(t, runID)
+
+	rows, err := runStore.ListRunEventsOfTypes(ctx, runID, event.RunEventToolCompleted)
+	require.NoError(t, err)
+	var persistedTools []string
+	for _, row := range rows {
+		var p event.ToolCallCompletedPayload
+		require.NoError(t, json.Unmarshal(row.Payload, &p))
+		persistedTools = append(persistedTools, p.ToolName)
+	}
+	require.Contains(t, persistedTools, "edit_file")
+	require.NotContains(t, persistedTools, "lint_feedback",
+		"a model that never called lint_feedback must not leave its completion in the session event log")
+	require.NotContains(t, socketTools, "lint_feedback",
+		"the socket must not receive a synthetic lint_feedback tool card after the run finished")
+}
+
 // TestHandleChatWSSlashReplyIsUIOnly pins R-model on the web surface: a
 // slash command's reply reaches the client as one dedicated slash_reply
 // message — no synthetic run lifecycle, and nothing appended to the session

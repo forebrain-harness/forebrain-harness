@@ -588,6 +588,7 @@
         :records="runningRoster"
         :loading="rosterLoading"
         :error="rosterError"
+        :streaming="isStreaming"
         :overlay="workbenchOverlay"
         :scope="workbenchScope"
         :root-path="sessionProject?.root ?? ''"

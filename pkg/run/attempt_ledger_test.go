@@ -274,6 +274,54 @@ func TestLLMAttemptLedgerFillsFromASupervisedRun(t *testing.T) {
 	}
 }
 
+// A settled answer records its billed cache split beside input/output, even
+// when length-continue billed more than the last settled request's own usage.
+func TestAttemptLedgerRecordsCacheTokensFromBilledUsage(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := state.NewSessionStore(db, "main").Ensure(ctx, "s-cache", "s-cache"); err != nil {
+		t.Fatal(err)
+	}
+	runs := &state.RunStore{DB: db}
+	rr, err := runs.CreateRun(ctx, "s-cache", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := newLLMAttemptLedger(runs)
+	res := &llm.Result{
+		Usage:       &llm.Usage{InputTokens: 150, OutputTokens: 30, CacheReadInputTokens: 500},
+		BilledUsage: &llm.Usage{InputTokens: 400, OutputTokens: 80, CacheReadInputTokens: 1300, CacheCreationInputTokens: 60},
+	}
+	ledger.settle(ledger.arm(ledgerCallContext(t, ctx, rr.ID)), res, nil)
+
+	rows, err := runs.ListLLMAttempts(ctx, rr.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	got := rows[0]
+	if got.InputTokens == nil || *got.InputTokens != 400 || got.OutputTokens == nil || *got.OutputTokens != 80 ||
+		got.CacheReadTokens == nil || *got.CacheReadTokens != 1300 ||
+		got.CacheCreationTokens == nil || *got.CacheCreationTokens != 60 {
+		t.Fatalf("billed attempt usage = %+v, want input 400, output 80, cache read 1300, cache write 60", got)
+	}
+
+	// LatestPrimaryRunTreeAttempts reads the same columns through its own SQL.
+	totals, err := runs.SessionUsageForSession(ctx, "s-cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.PromptTokens != 400 || totals.CompletionTokens != 80 || totals.CacheReadTokens != 1300 || totals.CacheWriteTokens != 60 {
+		t.Fatalf("SessionUsageForSession = %+v, want live ledger totals including cache split", totals)
+	}
+}
+
 // blankThenAnswerLLM answers nothing once — the blank-output shape the retry
 // chain re-sends — then answers with usage.
 type blankThenAnswerLLM struct{ calls int }

@@ -336,6 +336,109 @@ func TestSessionOutputRateIgnoresRunsWithoutTime(t *testing.T) {
 	}
 }
 
+// A run still in flight (or one whose fb_runs usage snapshot is stale) is
+// summed from the physical attempt ledger, while a run with no ledger rows
+// (an older turn recorded before the ledger) still falls back to its stored
+// run columns. The physical request count includes failed attempts.
+func TestSessionUsageReadsLiveAttemptLedger(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rt := &RunStore{DB: db}
+	ensureSessionsForRuns(t, db, "s1", "legacy")
+
+	live, err := rt.CreateRun(ctx, "s1", "long turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SetRunUsage(ctx, live.ID, LastRunUsage{PromptTokens: 999, CompletionTokens: 99, LLMCalls: 1, LLMMs: 100}); err != nil {
+		t.Fatal(err)
+	}
+	in1, out1, cr1, cw1 := int64(120), int64(30), int64(600), int64(40)
+	in2, out2, cr2, cw2 := int64(80), int64(20), int64(300), int64(0)
+	for _, a := range []LLMAttempt{
+		{RunID: live.ID, Call: 1, Attempt: 1, ElapsedMs: 500, InputTokens: &in1, OutputTokens: &out1, CacheReadTokens: &cr1, CacheCreationTokens: &cw1, Outcome: LLMAttemptSuccess},
+		{RunID: live.ID, Call: 2, Attempt: 1, ElapsedMs: 300, Outcome: LLMAttemptFailed},
+		{RunID: live.ID, Call: 2, Attempt: 2, ElapsedMs: 700, InputTokens: &in2, OutputTokens: &out2, CacheReadTokens: &cr2, CacheCreationTokens: &cw2, Outcome: LLMAttemptSuccess},
+	} {
+		if err := rt.InsertLLMAttempt(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	totals, err := rt.SessionUsageForSession(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SessionUsage{PromptTokens: 200, CompletionTokens: 50, CacheReadTokens: 900, CacheWriteTokens: 40, LLMCalls: 3, LLMMs: 1_500}
+	if totals != want {
+		t.Fatalf("in-flight session usage = %+v, want %+v from the attempt ledger", totals, want)
+	}
+	tokens, ms, err := rt.SessionOutputRate(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokens != 50 || ms != 1_500 {
+		t.Fatalf("in-flight output rate pair = %d/%d, want 50/1500", tokens, ms)
+	}
+
+	legacy, err := rt.CreateRun(ctx, "legacy", "old turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SetRunUsage(ctx, legacy.ID, LastRunUsage{PromptTokens: 10, CompletionTokens: 1, CacheReadTokens: 50, LLMCalls: 2, LLMMs: 900}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SetStatus(ctx, legacy.ID, RunStatusDone); err != nil {
+		t.Fatal(err)
+	}
+	legacyTotals, err := rt.SessionUsageForSession(ctx, "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantLegacy := (SessionUsage{PromptTokens: 10, CompletionTokens: 1, CacheReadTokens: 50, LLMCalls: 2, LLMMs: 900}); legacyTotals != wantLegacy {
+		t.Fatalf("legacy fallback usage = %+v, want %+v", legacyTotals, wantLegacy)
+	}
+
+	// Attempt rows written before v2 carry no cache columns (NULL): those
+	// columns still read the run's stored cache totals rather than dropping
+	// to zero, while physical request count comes from the ledger.
+	ensureSessionsForRuns(t, db, "v1-attempts")
+	oldRun, err := rt.CreateRun(ctx, "v1-attempts", "pre-v2 run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SetRunUsage(ctx, oldRun.ID, LastRunUsage{PromptTokens: 120, CompletionTokens: 30, CacheReadTokens: 600, CacheWriteTokens: 40, LLMCalls: 1, LLMMs: 500}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SetStatus(ctx, oldRun.ID, RunStatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.InsertLLMAttempt(ctx, LLMAttempt{RunID: oldRun.ID, Call: 1, Attempt: 1, ElapsedMs: 500, InputTokens: &in1, OutputTokens: &out1, Outcome: LLMAttemptSuccess}); err != nil {
+		t.Fatal(err)
+	}
+	v1Totals, err := rt.SessionUsageForSession(ctx, "v1-attempts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantV1 := (SessionUsage{PromptTokens: 120, CompletionTokens: 30, CacheReadTokens: 600, CacheWriteTokens: 40, LLMCalls: 1, LLMMs: 500}); v1Totals != wantV1 {
+		t.Fatalf("pre-v2 attempt fallback usage = %+v, want %+v", v1Totals, wantV1)
+	}
+
+	// The attempt readers round-trip the cache columns.
+	rows, err := rt.ListLLMAttempts(ctx, live.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0].CacheReadTokens == nil || *rows[0].CacheReadTokens != 600 ||
+		rows[0].CacheCreationTokens == nil || *rows[0].CacheCreationTokens != 40 || rows[1].CacheReadTokens != nil {
+		t.Fatalf("ListLLMAttempts cache columns = %+v, want row 0 cache 600/40 and failed row nil", rows)
+	}
+}
+
 // TestLatestPrimaryRunTreeAttemptsIncludesSubagentRows pins the reading-end
 // contract of plan 182: the attempts of a turn include its subagents' — the
 // latest primary run's tree, every row carrying its own run id so a reader

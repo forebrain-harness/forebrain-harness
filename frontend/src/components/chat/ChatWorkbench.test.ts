@@ -4,6 +4,7 @@ import { defineComponent, ref } from 'vue'
 import tip from '@/directives/tip'
 
 import ChatWorkbench from './ChatWorkbench.vue'
+import OverviewTab from '@/components/workbench/OverviewTab.vue'
 import { forebrainApi } from '@/lib/api'
 import { setLocale } from '@/locales'
 
@@ -112,10 +113,20 @@ const WIDE = 82
 describe('ChatWorkbench', () => {
   beforeEach(() => {
     localStorage.clear()
+
     stubApi()
   })
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('forwards streaming state to the overview tab', () => {
+    const wrapper = mount(ChatWorkbench, {
+      props: { records: [], loading: false, error: '', overlay: false, scope: { sessionId: 's1' }, streaming: true },
+      global: { stubs: { teleport: true } },
+    })
+    expect(wrapper.findComponent(OverviewTab).props('streaming')).toBe(true)
+    wrapper.unmount()
   })
 
   it('shows the four tabs and defaults to overview', async () => {

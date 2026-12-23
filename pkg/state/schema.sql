@@ -413,6 +413,8 @@ CREATE TABLE fb_llm_attempts (
   elapsed_ms INTEGER NOT NULL DEFAULT 0,
   input_tokens INTEGER,
   output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_creation_tokens INTEGER,
   outcome TEXT NOT NULL CHECK (outcome IN ('success', 'failed', 'kept-partial', 'cancelled')),
   created_at_ms INTEGER NOT NULL
 ) STRICT;

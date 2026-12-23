@@ -3150,56 +3150,10 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 		}
 		// What the run never took goes back before anything reports its end.
 		s.finishRun(context.Background(), sid, runID, state.RunStatusDone)
-		if s.RunRT != nil {
-			if events, err := s.RunRT.ListRunEventsOfTypes(agCtx, runID, event.RunEventToolCompleted); err == nil && requiresLintFollowup(events) {
-				meta := tool.ToolMeta{
-					ToolName:   "lint_feedback",
-					Status:     "completed",
-					Purpose:    "Remind the user to run verification after code-edit tools.",
-					Invocation: "lint_feedback",
-				}
-				writeMsg(wsServerMsg{
-					Op:        "step",
-					RequestID: m.RequestID,
-					RunID:     runID,
-					SessionID: sid,
-					Data: withCardFacts(gatewayToolCompletedStepData(
-						"lint_feedback",
-						"post-edit lint feedback",
-						"lint_feedback",
-						map[string]any{
-							"status": "pending_verification",
-							"hint":   "run lint or build checks after code-edit tools",
-						},
-						"",
-						"",
-						"",
-						meta,
-					), tool.CardFactsJSONFromMeta(meta, true)),
-				})
-			}
-		}
 		flushRunEvents()
 		writeMsg(msg)
 		wsRequestCacheSet(requestCache, m.RequestID, msg, 2*time.Minute, time.Now())
 	}
-}
-
-// requiresLintFollowup reports whether the run edited or wrote files, which is
-// exactly when the surface reminds the user to verify. It reads the run's tool
-// completion events, the same record the audit panel is drawn from.
-func requiresLintFollowup(events []state.SessionEvent) bool {
-	for _, evt := range events {
-		var p event.ToolCallCompletedPayload
-		if json.Unmarshal(evt.Payload, &p) != nil {
-			continue
-		}
-		switch strings.TrimSpace(p.ToolName) {
-		case "edit_file", "write_file":
-			return true
-		}
-	}
-	return false
 }
 
 // slashCommandResult is a slash command's outcome as the engine reports it.

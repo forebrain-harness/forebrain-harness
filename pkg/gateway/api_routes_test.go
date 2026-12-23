@@ -4551,6 +4551,39 @@ func TestSessionCostSummaryReportsWhatTheSessionSpent(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), "note")
 }
 
+// While a run is still in flight its fb_runs usage columns are still zero;
+// the workbench's cumulative card must read what the attempt ledger has
+// already settled rather than reporting 0 until the run finishes.
+func TestSessionCostSummaryReportsInFlightUsage(t *testing.T) {
+	ctx := context.Background()
+	s := cronTestServer(t)
+	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
+	seedRun(t, s.RunRT, "s1", "r1")
+	input1, output1, cr1, cw1 := int64(300), int64(40), int64(800), int64(100)
+	input2, output2, cr2 := int64(200), int64(60), int64(400)
+	for _, a := range []state.LLMAttempt{
+		{RunID: "r1", Call: 1, Attempt: 1, ElapsedMs: 1000, InputTokens: &input1, OutputTokens: &output1, CacheReadTokens: &cr1, CacheCreationTokens: &cw1, Outcome: state.LLMAttemptSuccess},
+		{RunID: "r1", Call: 2, Attempt: 1, ElapsedMs: 500, Outcome: state.LLMAttemptFailed},
+		{RunID: "r1", Call: 2, Attempt: 2, ElapsedMs: 1500, InputTokens: &input2, OutputTokens: &output2, CacheReadTokens: &cr2, Outcome: state.LLMAttemptSuccess},
+	} {
+		if err := s.RunRT.InsertLLMAttempt(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/cost-summary", nil, s.handleSessionCostSummary, "id", "s1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, float64(1800), got["input_tokens"])
+	require.Equal(t, float64(100), got["output_tokens"])
+	require.Equal(t, float64(1200), got["cache_read"])
+	require.Equal(t, float64(100), got["cache_written"])
+	require.Equal(t, float64(500), got["uncached"])
+	require.Equal(t, float64(66), got["cache_hit_percent"])
+	require.Equal(t, float64(3), got["requests"])
+}
+
 // The cost summary carries the output rate /status computes: the same paired
 // query (a run with tokens but no recorded time stays out of both sides) and
 // the same one-decimal algorithm. A session with no recorded model-call time

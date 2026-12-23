@@ -23,8 +23,10 @@ import (
 // with the retired numbering), and a pre-facts database is reset by the
 // one-time ops script scripts/reset-state-baseline.go, not carried forward
 // here. v1 keeps the shape unchanged and repairs stored data (ZCode GLM-5.4
-// rows written with the vendor listing's 500K window; owner 2026-12-20).
-const stateSchemaVersion = 1
+// rows written with the vendor listing's 500K window; owner 2026-12-20). v2
+// adds cache read/creation token columns to fb_llm_attempts so live session
+// totals include cache traffic before a run finishes.
+const stateSchemaVersion = 2
 
 var (
 	// ErrStateSchemaNewer is returned when the file was written by a newer
@@ -63,6 +65,30 @@ var stateSchemaMigrations = []schemaMigration{
 		applyMySQL:    applyZCodeGLM54WindowCorrection,
 		applyPostgres: applyZCodeGLM54WindowCorrection,
 	},
+	{
+		version:       2,
+		apply:         applyAttemptCacheColumnsSQLite,
+		applyMySQL:    applyAttemptCacheColumnsServer,
+		applyPostgres: applyAttemptCacheColumnsServer,
+	},
+}
+
+func applyAttemptCacheColumnsSQLite(ctx context.Context, conn *sql.Conn) error {
+	for _, col := range []string{"cache_read_tokens", "cache_creation_tokens"} {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE fb_llm_attempts ADD COLUMN `+col+` INTEGER`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyAttemptCacheColumnsServer(ctx context.Context, conn *sql.Conn) error {
+	for _, col := range []string{"cache_read_tokens", "cache_creation_tokens"} {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE fb_llm_attempts ADD COLUMN `+col+` BIGINT`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyZCodeGLM54WindowCorrection raises the stored context window cap the

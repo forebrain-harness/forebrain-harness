@@ -189,6 +189,13 @@ func (l *llmAttemptLedger) settle(ctx context.Context, res *llm.Result, err erro
 			if output > 0 {
 				rec.OutputTokens = &output
 			}
+			// Cache columns are written even at zero on a billed answer so
+			// their SUM is non-NULL once any answer reported billing, and a
+			// live session's cache split never falls back to an unfinished run's.
+			cacheRead := int64(max(0, billed.CacheReadInputTokens))
+			cacheWrite := int64(max(0, billed.CacheCreationInputTokens))
+			rec.CacheReadTokens = &cacheRead
+			rec.CacheCreationTokens = &cacheWrite
 		}
 	}
 	l.record(context.WithoutCancel(ctx), rec)

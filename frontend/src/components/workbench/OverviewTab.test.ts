@@ -204,4 +204,53 @@ describe('OverviewTab', () => {
     expect(without.text()).not.toContain('tok/s')
     expect(without.text()).not.toContain('输出速率')
   })
+
+  it('re-reads usage while streaming and once more when the turn settles, without polling idle', async () => {
+    vi.useFakeTimers()
+    try {
+      stubApi()
+      const summary = (percent: number): SessionCostSummary => ({
+        sessionId: 's1', inputTokens: 1000, outputTokens: 200, cacheRead: 0, cacheWritten: 0,
+        uncached: 1000, requests: 1, cacheHitPercent: percent, outputTokensPerSecond: 0,
+        generationMs: 0, toolCalls: 0, byTool: {},
+      })
+      const costSpy = vi.spyOn(forebrainApi, 'sessionCostSummary')
+        .mockResolvedValueOnce(summary(10))
+        .mockResolvedValueOnce(summary(50))
+        .mockResolvedValueOnce(summary(80))
+        .mockResolvedValue(summary(95))
+
+      const microtasks = async () => {
+        for (let i = 0; i < 12; i++) await Promise.resolve()
+      }
+      const wrapper = mount(OverviewTab, {
+        props: { scope: { sessionId: 's1' }, records: [], loading: false, error: '', streaming: false },
+      })
+      await microtasks()
+      expect(costSpy).toHaveBeenCalledTimes(1)
+      expect(wrapper.text()).toContain('10%')
+
+      await wrapper.setProps({ streaming: true })
+      await microtasks()
+      expect(costSpy).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('50%')
+
+      await vi.advanceTimersByTimeAsync(2100)
+      await microtasks()
+      expect(costSpy).toHaveBeenCalledTimes(3)
+      expect(wrapper.text()).toContain('80%')
+
+      await wrapper.setProps({ streaming: false })
+      await microtasks()
+      expect(costSpy).toHaveBeenCalledTimes(4)
+      expect(wrapper.text()).toContain('95%')
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      await microtasks()
+      expect(costSpy).toHaveBeenCalledTimes(4)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

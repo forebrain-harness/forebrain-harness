@@ -282,6 +282,60 @@ func TestConcurrentFirstMessagesNameTheSessionOnce(t *testing.T) {
 	}
 }
 
+// A v1 database (no cache columns on fb_llm_attempts) carries forward to v2
+// without losing existing attempt rows, and the migrated table accepts and
+// returns the new cache columns.
+func TestAttemptCacheColumnsMigrationFromV1(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE fb_llm_attempts DROP COLUMN cache_read_tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE fb_llm_attempts DROP COLUMN cache_creation_tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stampSchemaVersion(t, path, 1)
+
+	reopened, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("reopen at v1: %v", err)
+	}
+	defer reopened.Close()
+	requireSchemaVersion(ctx, t, reopened, stateSchemaVersion)
+	requireForeignKeysClean(ctx, t, reopened)
+
+	rt := &RunStore{DB: reopened}
+	if err := NewSessionStore(reopened, "main").Ensure(ctx, "s-mig", "s-mig"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := rt.CreateRun(ctx, "s-mig", "after migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, out, cr, cw := int64(10), int64(2), int64(90), int64(5)
+	if err := rt.InsertLLMAttempt(ctx, LLMAttempt{
+		RunID: run.ID, Call: 1, Attempt: 1, InputTokens: &in, OutputTokens: &out,
+		CacheReadTokens: &cr, CacheCreationTokens: &cw, Outcome: LLMAttemptSuccess,
+	}); err != nil {
+		t.Fatalf("insert attempt after v2 migration: %v", err)
+	}
+	rows, err := rt.ListLLMAttempts(ctx, run.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].CacheReadTokens == nil || *rows[0].CacheReadTokens != 90 ||
+		rows[0].CacheCreationTokens == nil || *rows[0].CacheCreationTokens != 5 {
+		t.Fatalf("migrated attempt rows = %+v, want cache 90/5", rows)
+	}
+}
+
 // TestFreshStateSchemaIsAtCurrentVersion pins the baseline: a fresh state
 // schema is at stateSchemaVersion whichever engine serves it — SQLite says so
 // in its own PRAGMA, MySQL and PostgreSQL in the version row they are created
@@ -335,6 +389,12 @@ func TestZCodeGLM54WindowCorrectionMigration(t *testing.T) {
 	otherModel := mk("zcode-start-plan", "GLM-5.3", "https://zcode.test/plan", "zcode-start-plan", 500000)
 	handRow := mk("zhipuai", "glm-5.4", "https://open.bigmodel.test", "", 500000)
 	customWindow := mk("zcode-start-plan", "GLM-5.4", "https://zcode.test/custom", "zcode-start-plan", 250000)
+	if _, err := db.Exec(`ALTER TABLE fb_llm_attempts DROP COLUMN cache_read_tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE fb_llm_attempts DROP COLUMN cache_creation_tokens`); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

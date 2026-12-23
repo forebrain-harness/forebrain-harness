@@ -451,6 +451,31 @@ describe('the webview chat workbench — the faces it owed', () => {
     void wrapper
   })
 
+  it('hands live streaming state to the workbench so overview usage follows the turn', async () => {
+    routes.push({ prefix: '/api/agents/roster', body: { records: [] } })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    await wrapper.get('[data-testid="header-workbench"]').trigger('click')
+    await settle()
+    expect(wrapper.findComponent({ name: 'ChatWorkbench' }).props('streaming')).toBe(false)
+
+    await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: 'go' })
+    await settle()
+    expect(wrapper.findComponent({ name: 'ChatWorkbench' }).props('streaming')).toBe(true)
+
+    const sent = lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send')
+    const requestId = (JSON.parse(sent!.params.data) as { request_id: string }).request_id
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: sent!.params.socket,
+      frames: [JSON.stringify({ op: 'run_completed', request_id: requestId, runId: 'r-1', text: 'done' })],
+    })
+    await settle()
+    expect(wrapper.findComponent({ name: 'ChatWorkbench' }).props('streaming')).toBe(false)
+  })
+
   it('the deliverable eye sends the file locator to the host, never the display label or an empty path', async () => {
     routes.push({
       prefix: '/api/chat/sessions/s-9',
