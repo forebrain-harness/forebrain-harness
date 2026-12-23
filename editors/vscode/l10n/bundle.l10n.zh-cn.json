@@ -78,7 +78,6 @@
   "Open…": "打开…",
   "Reveal": "在资源管理器中显示",
   "Forebrain delivered {0} file(s)": "Forebrain 交付了 {0} 个文件",
-  "Forebrain: this delivery is outside the workspace: {0}": "Forebrain：这个交付物在工作区之外：{0}",
   "Forebrain: no file to open at {0} in the workspace.": "Forebrain：工作区里没有可打开的 {0} 文件。",
   "Forebrain: connected": "Forebrain：已连接",
   "Forebrain: not connected": "Forebrain：未连接",
@@ -95,5 +94,7 @@
   "Forebrain: the run was cancelled.": "Forebrain：这一轮已被取消。",
   "Starting Forebrain…": "正在启动 Forebrain…",
   "Forebrain could not start.": "Forebrain 无法启动。",
-  "The webview build is missing. Run it once:": "缺少 webview 构建产物。请先执行一次："
+  "The webview build is missing. Run it once:": "缺少 webview 构建产物。请先执行一次：",
+  "Forebrain: could not find this delivery file: {0}": "Forebrain：找不到这个交付物文件（可能已删除或路径已变化）：{0}",
+  "Forebrain: could not open {0}: {1}": "Forebrain：无法打开 {0}：{1}"
 }

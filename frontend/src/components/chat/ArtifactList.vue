@@ -12,6 +12,7 @@
       v-for="artifact in shown"
       :key="artifact.id"
       :artifact="artifact"
+      :can-download="canDownload"
       @preview="(file) => emit('preview', file)"
     />
     <button
@@ -43,11 +44,14 @@ import ArtifactCard from './ArtifactCard.vue'
 /** How many rows a folded list shows (owner 2026-10-27). */
 const VISIBLE = 3
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   artifacts: ArtifactView[]
   /** The group's heading; omitted inside a card, where the card is the frame. */
   label?: string
-}>()
+  canDownload?: boolean
+}>(), {
+  canDownload: true,
+})
 
 const emit = defineEmits<{
   (e: 'preview', artifact: ArtifactView): void

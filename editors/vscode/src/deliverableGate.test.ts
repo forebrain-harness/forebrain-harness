@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { clampLineRange, deliverableOpenKind, fileRangeRequestOf, openableDeliverables, resolveWorkspaceFile, shouldAnnounceDelivery } from './deliverableGate';
+import {
+  clampLineRange,
+  deliverableOpenKind,
+  deliverableRepoMatch,
+  fileRangeRequestOf,
+  looksBinaryBuffer,
+  browserOpenArgv,
+  bundleIDFromLSHandlersJSON,
+  openableDeliverables,
+  resolveDeliverableOpenPath,
+  resolveWorkspaceFile,
+  shouldAnnounceDelivery,
+} from './deliverableGate';
 
 // The paths the gate is handed are whatever the host reports, on whichever
 // operating system it runs, so both spellings are spelled out here and neither
@@ -52,33 +64,137 @@ test('a coding conversation opens a delivered file outside the workspace; a rela
   }
 });
 
+test('browserOpenArgv names the default browser on macOS and the OS launcher elsewhere', () => {
+  assert.deepEqual(browserOpenArgv('/tmp/a page.html', 'darwin', 'com.google.Chrome'), {
+    name: 'open', args: ['-b', 'com.google.Chrome', '/tmp/a page.html'],
+  });
+  assert.deepEqual(browserOpenArgv('C:\\a.html', 'windows', ''), {
+    name: 'cmd', args: ['/c', 'start', '', 'C:\\a.html'],
+  });
+  assert.deepEqual(browserOpenArgv('/tmp/a.html', 'linux', ''), { name: 'xdg-open', args: ['/tmp/a.html'] });
+});
+
+test('bundleIDFromLSHandlersJSON picks https then http handler and falls back to Safari', () => {
+  const raw = JSON.stringify({ LSHandlers: [
+    { LSHandlerURLScheme: 'http', LSHandlerRoleAll: 'org.mozilla.firefox' },
+    { LSHandlerURLScheme: 'https', LSHandlerRoleAll: 'com.google.Chrome' },
+  ] });
+  assert.equal(bundleIDFromLSHandlersJSON(raw), 'com.google.Chrome');
+  assert.equal(bundleIDFromLSHandlersJSON(JSON.stringify({ LSHandlers: [{ LSHandlerURLScheme: 'http', LSHandlerRoleAll: 'org.mozilla.firefox' }] })), 'org.mozilla.firefox');
+  assert.equal(bundleIDFromLSHandlersJSON('not json'), 'com.apple.Safari');
+});
+
 test('code and text read in the editor', () => {
   for (const p of ['a.ts', 'src/extension.ts', 'package.json', 'notes.txt', 'Makefile', 'LICENSE', 'data.csv', 'script.go']) {
     assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'editor', p);
   }
 });
 
-test('images use VS Code’s own image preview', () => {
+test('images go to the OS system viewer like TUI', () => {
   for (const p of ['shot.png', 'photo.JPG', 'anim.gif', 'pic.webp', 'icon.ico', 'logo.bmp', 'photo.jpeg', 'img.avif']) {
-    assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'image', p);
-  }
-});
-
-test('markdown uses the built-in preview', () => {
-  for (const p of ['README.md', 'plan.markdown', 'doc.mdx']) {
-    assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'markdown', p);
-  }
-});
-
-test('PDF, Office, media, archives, HTML and SVG go to the OS default app', () => {
-  for (const p of ['report.pdf', 'sheet.xlsx', 'deck.pptx', 'letter.docx', 'page.html', 'drawing.svg', 'clip.mp4', 'song.mp3', 'bundle.zip', 'archive.tar.gz']) {
     assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'external', p);
+  }
+});
+
+test('markdown opens as editor text for diff review, matching TUI deliverable open', () => {
+  for (const p of ['README.md', 'plan.markdown', 'doc.mdx']) {
+    assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'editor', p);
+  }
+});
+
+test('a deliverable row relative path resolves under the session project root or workspace roots', () => {
+  const present = new Set([`${ROOT}/src/extension.ts`, `${OTHER}/notes.md`]);
+  const exists = (candidate: string) => present.has(candidate);
+  assert.equal(
+    resolveDeliverableOpenPath('src/extension.ts', [ROOT, OTHER], exists),
+    `${ROOT}/src/extension.ts`,
+  );
+  assert.equal(
+    resolveDeliverableOpenPath('notes.md', [ROOT, OTHER], exists),
+    `${OTHER}/notes.md`,
+  );
+  // Project root comes first when both bases hold the relative path.
+  present.add(`${OTHER}/src/extension.ts`);
+  assert.equal(
+    resolveDeliverableOpenPath('src/extension.ts', [ROOT, OTHER], exists),
+    `${ROOT}/src/extension.ts`,
+  );
+  assert.equal(resolveDeliverableOpenPath('../secret.txt', [ROOT], exists), null, 'climbing out of base');
+  assert.equal(resolveDeliverableOpenPath('src/missing.ts', [ROOT], exists), null, 'missing file');
+  assert.equal(resolveDeliverableOpenPath('', [ROOT], exists), null, 'empty path');
+  assert.equal(resolveDeliverableOpenPath('src\0x', [ROOT], exists), null, 'NUL byte');
+  assert.equal(resolveDeliverableOpenPath('src/extension.ts', ['', `  `], exists), null, 'blank bases skipped');
+
+  // Absolute path: resolved to itself, and only when it exists on disk.
+  assert.equal(resolveDeliverableOpenPath(`${ROOT}/src/../src/extension.ts`, [], exists), `${ROOT}/src/extension.ts`);
+  assert.equal(resolveDeliverableOpenPath(`${OTHER}/notes.md`, [ROOT], exists), `${OTHER}/notes.md`, 'absolute path outside bases still resolves');
+  assert.equal(resolveDeliverableOpenPath('/absent/file.ts', [ROOT], exists), null);
+});
+
+test('resolveDeliverableOpenPath handles Windows relative paths under a drive root', () => {
+  const candidate = 'C:\\ws\\repo\\src\\a.ts';
+  const exists = (p: string) => p === candidate;
+  assert.equal(resolveDeliverableOpenPath('src/a.ts', [WROOT], exists), candidate);
+  assert.equal(resolveDeliverableOpenPath('..\\other\\a.ts', [WROOT], exists), null);
+});
+
+test('deliverableRepoMatch picks the deepest realpathed repo and separates SCM diff from untracked', () => {
+  const realpath = (p: string) => p.replace(/^\/private\/var\//, '/var/');
+  const repos = [
+    { rootPath: '/private/var/repo', scmChangedPaths: ['/private/var/repo/src/a.ts'], untrackedPaths: ['/private/var/repo/new.ts'] },
+    { rootPath: '/private/var/repo/nested', scmChangedPaths: [], untrackedPaths: [] },
+  ];
+  assert.deepEqual(
+    deliverableRepoMatch('/var/repo/src/a.ts', repos, realpath),
+    { rootPath: '/var/repo', scmChanged: true, untracked: false },
+  );
+  assert.deepEqual(
+    deliverableRepoMatch('/var/repo/new.ts', repos, realpath),
+    { rootPath: '/var/repo', scmChanged: false, untracked: true },
+  );
+  assert.deepEqual(
+    deliverableRepoMatch('/var/repo/clean.ts', repos, realpath),
+    { rootPath: '/var/repo', scmChanged: false, untracked: false },
+  );
+  // The nested repo contains the file but does not list it as changed: the
+  // nested repo is authoritative rather than the outer one's list.
+  assert.deepEqual(
+    deliverableRepoMatch('/var/repo/nested/b.ts', repos, realpath),
+    { rootPath: '/var/repo/nested', scmChanged: false, untracked: false },
+  );
+  // Untracked paths appearing in both lists never count as SCM diff.
+  assert.deepEqual(
+    deliverableRepoMatch('/var/repo/new.ts', [{ rootPath: '/var/repo', scmChangedPaths: ['/var/repo/new.ts'], untrackedPaths: ['/var/repo/new.ts'] }], (p) => p),
+    { rootPath: '/var/repo', scmChanged: false, untracked: true },
+  );
+  assert.deepEqual(
+    deliverableRepoMatch('/elsewhere/file.ts', repos, realpath),
+    { rootPath: null, scmChanged: false, untracked: false },
+  );
+});
+
+test('looksBinaryBuffer flags NUL bytes and admits text', () => {
+  assert.equal(looksBinaryBuffer(Uint8Array.from([0])), true);
+  assert.equal(looksBinaryBuffer(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0])), true);
+  assert.equal(looksBinaryBuffer(new TextEncoder().encode('{"version":3}\n')), false);
+  assert.equal(looksBinaryBuffer(new Uint8Array(0)), false);
+});
+
+test('HTML, PDF, Office, media and archives go to the OS default app/browser', () => {
+  for (const p of ['report.pdf', 'sheet.xlsx', 'deck.pptx', 'letter.docx', 'page.html', 'page.htm', 'clip.mp4', 'song.mp3', 'bundle.zip', 'archive.tar.gz']) {
+    assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'external', p);
+  }
+});
+
+test('SVG is text the editor area opens', () => {
+  for (const p of ['drawing.svg']) {
+    assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'editor', p);
   }
 });
 
 test('the extension match ignores case and a missing extension reads as text', () => {
   assert.equal(deliverableOpenKind(`${ROOT}/REPORT.PDF`), 'external');
-  assert.equal(deliverableOpenKind(`${ROOT}/PHOTO.PNG`), 'image');
+  assert.equal(deliverableOpenKind(`${ROOT}/PHOTO.PNG`), 'external');
   assert.equal(deliverableOpenKind(`${ROOT}/README`), 'editor');
 });
 

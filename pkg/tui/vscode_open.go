@@ -25,7 +25,7 @@ import (
 // version until it reloads — see the plan's maintenance notes).
 const (
 	deliverableExtID      = "forebrain.deliverable-open"
-	deliverableExtVersion = "0.1.0"
+	deliverableExtVersion = "0.1.1"
 )
 
 //go:embed vscode_ext/deliverable-open.vsix

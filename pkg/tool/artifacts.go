@@ -157,9 +157,11 @@ var artifactClasses = map[string]artifactClass{
 // video, audio, pdf, html, markdown, text, docx, sheet, office_pdf (converted
 // to PDF by LibreOffice), archive, or "" (download only).
 //
-// The lowercase extension decides; head is only the fallback for a file with
-// no extension, via http.DetectContentType. Signature checks (a renamed
-// image, a fake PDF) are the gateway's job when it serves the bytes.
+// The lowercase extension decides; for a file with no extension or one not
+// in the table, head bytes sniff the content (a text file such as .map gets
+// preview "text" on every surface rather than falling into download-only).
+// Signature checks (a renamed image, a fake PDF) are the gateway's job when
+// it serves the bytes.
 func ClassifyArtifact(name string, head []byte) (kind, mimeType, preview string) {
 	lower := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
 	if strings.HasSuffix(lower, ".tar.gz") {
@@ -169,9 +171,12 @@ func ClassifyArtifact(name string, head []byte) (kind, mimeType, preview string)
 	if c, ok := artifactClasses[ext]; ok {
 		return c.kind, c.mime, c.preview
 	}
-	if ext == "" && len(head) > 0 {
+	if len(head) > 0 {
 		if detected := strings.TrimSpace(http.DetectContentType(head)); detected != "" && detected != "application/octet-stream" {
-			return classifyDetected(detected)
+			kind, sniffedMime, preview := classifyDetected(detected)
+			if preview != "" || ext == "" {
+				return kind, sniffedMime, preview
+			}
 		}
 	}
 	mimeType = ""

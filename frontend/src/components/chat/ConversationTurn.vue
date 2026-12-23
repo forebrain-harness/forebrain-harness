@@ -162,6 +162,7 @@
       v-if="deliverables.length"
       :artifacts="deliverables"
       :label="deliverableLabel"
+      :can-download="canDownloadDeliverable"
       @preview="(artifact: ArtifactView) => emit('open-deliverable', artifact)"
     />
   </div>
@@ -228,11 +229,14 @@ const props = withDefaults(defineProps<{
   activeAgentId?: string
   /** Whether the surface may open this conversation's model menu (web only). */
   canSwitchModel?: boolean
+  /** Whether deliverable rows offer a download link (false on local VS Code). */
+  canDownloadDeliverable?: boolean
 }>(), {
   projectRoot: '',
   projectType: '',
   activeAgentId: '',
   canSwitchModel: false,
+  canDownloadDeliverable: true,
 })
 
 const emit = defineEmits<{

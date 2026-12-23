@@ -116,6 +116,18 @@ func TestClassifyArtifactTable(t *testing.T) {
 	if kind != "image" || mimeType != "image/png" || preview != "image" {
 		t.Fatalf("extension-less PNG = (%q, %q, %q), want image/image/png/image", kind, mimeType, preview)
 	}
+
+	// Unknown extension with text head sniffs as text (so .map rows get a preview).
+	for _, name := range []string{"extension.js.map", "custom.cfgx"} {
+		k, _, pr := ClassifyArtifact(name, []byte("{\"version\":3,\"mappings\":\"AAAA\"}\n"))
+		if k != "text" || pr != "text" {
+			t.Errorf("ClassifyArtifact(%q, text) = (%q, %q), want text/text preview", name, k, pr)
+		}
+	}
+	// Unknown extension with NUL-bearing binary head stays download-only.
+	if k, _, pr := ClassifyArtifact("blob.zzy", []byte{0x01, 0x00, 0x02, 0xff, 0xfe}); k != "other" || pr != "" {
+		t.Errorf("binary unknown ext = (%q, %q), want other and empty preview", k, pr)
+	}
 }
 
 // TestPresentFilesDescriptionPerProjectType pins each project type's own

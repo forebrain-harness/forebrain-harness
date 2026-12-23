@@ -39,21 +39,55 @@ describe('ArtifactCard', () => {
   beforeAll(() => setLocale('zh'))
   afterEach(() => setLocale('zh'))
 
-  it('draws the file, its kind and its size the way the engine words them', () => {
-    const wrapper = mount(ArtifactCard, { props: { artifact: artifactOf() } })
+  it('draws only the file path and counts — no kind label, no size and no second line', () => {
+    const wrapper = mount(ArtifactCard, { props: { artifact: artifactOf({ added: 2, deleted: 1 }) } })
 
     expect(wrapper.get('.m b').text()).toBe('Q3 经营分析报告.docx')
-    expect(wrapper.get('.m > span').text()).toBe('文档 248.0 KB')
-    // The glyph is the kind's own: a document, not a generic file.
-    expect(wrapper.find('.art-file-icon svg').exists()).toBe(true)
+    expect(wrapper.find('.m > span').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('文档')
+    expect(wrapper.text()).not.toContain('248.0 KB')
+    expect(wrapper.get('.art-file-icon').attributes('style')).toBeTruthy()
+    expect(wrapper.get('.seti-file-icon').text()).toBeTruthy()
   })
 
-  it('passes the filename through so code and PDF rows do not share one glyph', () => {
-    const code = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'App.vue', kind: 'text' }) } })
+  it('draws VS Code Seti glyphs with Seti colours, different types using different glyphs', () => {
+    const code = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'extension.ts' }) } })
+    const pdf = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'report.pdf' }) } })
+    const img = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'photo.png' }) } })
+    const gCode = code.get('.seti-file-icon').text()
+    const gPdf = pdf.get('.seti-file-icon').text()
+    const gImg = img.get('.seti-file-icon').text()
+    expect(new Set([gCode, gPdf, gImg]).size).toBe(3)
+    expect(new Set([
+      (code.get('.art-file-icon').element as HTMLElement).style.color,
+      (pdf.get('.art-file-icon').element as HTMLElement).style.color,
+      (img.get('.art-file-icon').element as HTMLElement).style.color,
+    ]).size).toBe(3)
+  })
+
+  it('Seti colour variant follows live html.dark toggles (dark #E0A7 light Seti colors switch)', async () => {
+    document.documentElement.classList.add('dark')
+    try {
+      const wrapper = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'report.pdf' }) } })
+      const darkColor = (wrapper.get('.art-file-icon').element as HTMLElement).style.color
+      expect(darkColor).toBeTruthy()
+      document.documentElement.classList.remove('dark')
+      await new Promise((r) => setTimeout(r, 20))
+      await wrapper.vm.$nextTick()
+      const lightColor = (wrapper.get('.art-file-icon').element as HTMLElement).style.color
+      expect(lightColor).not.toBe(darkColor)
+      wrapper.unmount()
+    } finally {
+      document.documentElement.classList.remove('dark')
+    }
+  })
+
+  it('uses Seti glyphs keyed by file name rather than the broad engine kind', () => {
+    const vueFile = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'App.vue', kind: 'text' }) } })
     const pdf = mount(ArtifactCard, { props: { artifact: artifactOf({ name: 'report.pdf', kind: 'text' }) } })
-    expect(code.get('.art-file-icon svg').attributes('class')).not.toBe(pdf.get('.art-file-icon svg').attributes('class'))
-    expect(code.get('.art-file-icon svg').attributes('class')).toContain('file-code2')
-    expect(pdf.get('.art-file-icon svg').attributes('class')).toContain('book-text')
+    expect(vueFile.get('.seti-file-icon').text()).not.toBe(pdf.get('.seti-file-icon').text())
+    // .pdf wins Seti's PDF glyph even when the row kind says text.
+    expect(pdf.get('.seti-file-icon').text()).toBe('\uE06D')
   })
 
   // The row's label is the path the file is located by (owner 2026-11-19):
@@ -104,14 +138,16 @@ describe('ArtifactCard', () => {
     expect(humanSize(1610612736)).toBe('1.5 GB')
   })
 
-  it('offers the preview only for a file that says how it is previewed', () => {
+  it('offers the eye for every non-missing deliverable even without a preview kind, and can hide download', async () => {
     const previewable = mount(ArtifactCard, { props: { artifact: artifactOf() } })
     expect(previewable.find('[data-testid="artifact-preview"]').exists()).toBe(true)
 
-    // psd / cad and the rest of the download-only kinds carry no preview.
-    const downloadOnly = mount(ArtifactCard, { props: { artifact: artifactOf({ preview: '', kind: 'design' }) } })
-    expect(downloadOnly.find('[data-testid="artifact-preview"]').exists()).toBe(false)
-    expect(downloadOnly.get('.m > span').text()).toBe('设计稿 248.0 KB')
+    // psd / 7z / .map rows may lack a registered preview kind, but still open.
+    const mapRow = artifactOf({ name: 'extension.js.map', preview: '', kind: 'other' })
+    const wrapper = mount(ArtifactCard, { props: { artifact: mapRow, canDownload: false } })
+    expect(wrapper.find('[data-testid="artifact-download"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="artifact-preview"]').trigger('click')
+    expect(wrapper.emitted('preview')?.[0]).toEqual([mapRow])
   })
 
   it('never previews a file whose bytes are gone', () => {

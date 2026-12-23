@@ -8,6 +8,7 @@ import { setLocale } from '@/locales'
 import { InlineTeleport } from '@/test-utils/portal'
 import { forebrainApi, type ProjectRecord } from '@/lib/api'
 import { artifactView } from '@/lib/artifacts'
+import ArtifactPreview from '@/components/chat/ArtifactPreview.vue'
 import { useTopbarContent } from '@/composables/useTopbar'
 import { persistLastSessionId } from '@/composables/useLastSession'
 import { useWorkbench } from '@/composables/useWorkbench'
@@ -2395,6 +2396,56 @@ describe('ChatView delivers a turn once', () => {
     expect(html.indexOf('材料都做好了')).toBeLessThan(html.indexOf('artifact-list'))
     setLocale('en')
     wrapper.unmount()
+  })
+
+  it('opens html and image deliverables on the host native opener and falls back to drawer on failure', async () => {
+    setLocale('zh')
+    const htmlRow = artifactView('s1', { id: 'ah', name: 'page.html', kind: 'html', preview: 'html' })
+    const pngRow = artifactView('s1', { id: 'ap', name: 'shot.png', kind: 'image', preview: 'image' })
+    const codeRow = artifactView('s1', { id: 'ac', name: 'main.ts', kind: 'text', preview: 'text' })
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [{
+      id: 'm1', role: 'assistant', content: 'done', runId: 'run-1',
+      artifacts: [htmlRow, pngRow, codeRow].filter(Boolean),
+    }]
+    const spy = vi.spyOn(forebrainApi, 'openSessionArtifactOnHost').mockResolvedValue()
+    const previewVisible = (id: string) =>
+      wrapperRef!.findAllComponents(ArtifactPreview).some((c) => (c.props('artifact') as { id?: string } | undefined)?.id === id && c.isVisible())
+    let wrapperRef: Awaited<ReturnType<typeof mountView>> | undefined
+    try {
+      const wrapper = await mountView()
+      wrapperRef = wrapper
+      await flushPromises()
+      const eyes = wrapper.get('[data-testid="artifact-list"]').findAll('[data-testid="artifact-preview"]')
+      expect(eyes).toHaveLength(3)
+
+      // HTML → host native open, no drawer preview tab visible.
+      await eyes[0].trigger('click')
+      await flushPromises()
+      expect(spy).toHaveBeenLastCalledWith('s1', 'ah')
+      expect(previewVisible('ah')).toBe(false)
+
+      // PNG → host native open, no drawer preview tab visible.
+      await eyes[1].trigger('click')
+      await flushPromises()
+      expect(spy).toHaveBeenLastCalledWith('s1', 'ap')
+      expect(previewVisible('ap')).toBe(false)
+
+      // Host launch refused (headless server) → falls back to the drawer preview tab.
+      spy.mockRejectedValueOnce(new Error('no desktop'))
+      await eyes[0].trigger('click')
+      await flushPromises()
+      expect(previewVisible('ah')).toBe(true)
+
+      // Code deliverable opens in-page preview without host OS launch.
+      await eyes[2].trigger('click')
+      await flushPromises()
+      expect(spy).toHaveBeenCalledTimes(3)
+      expect(previewVisible('ac')).toBe(true)
+      wrapper.unmount()
+    } finally {
+      spy.mockRestore()
+      setLocale('en')
+    }
   })
 
   it('draws no group for a failed or cancelled turn, even from the artifact list', async () => {

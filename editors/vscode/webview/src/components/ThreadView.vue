@@ -85,6 +85,7 @@
               :now="now"
               :active-agent-id="activeAgentId ?? ''"
               :can-switch-model="false"
+              :can-download-deliverable="false"
               @choose="(message: ChatMessage, value: string) => emit('choose', message, value)"
               @open-doc="(tab: DocTab) => emit('open-doc', tab)"
               @open-agent="(agentId: string) => emit('open-agent', agentId)"
@@ -291,6 +292,26 @@ const busyNoticeText = computed(() =>
 <style scoped>
 .wv-thread {
   min-height: 0;
+}
+/* The panel's assistant answer reads tighter than the web page's 15px/1.78
+   .turn-answer: match the thread's 13px scale, and clear the paragraph
+   margin inside list items that main.css's paragraph rule otherwise keeps. */
+.wv-thread :deep(.turn-answer) {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.wv-thread :deep(.turn-answer [data-stream-markdown="paragraph"]),
+.wv-thread :deep(.turn-answer > [data-stream-markdown="unordered-list"]),
+.wv-thread :deep(.turn-answer > [data-stream-markdown="ordered-list"]),
+.wv-thread :deep(.turn-answer > [data-stream-markdown="task-list"]) {
+  margin-bottom: 0.5em;
+}
+.wv-thread :deep(.turn-answer [data-stream-markdown="list-item"] > [data-stream-markdown="paragraph"]),
+.wv-thread :deep(.turn-answer > :last-child) {
+  margin-bottom: 0;
+}
+.wv-thread :deep(.turn-answer [data-stream-markdown="list-item"]) {
+  padding-block: 0.06em;
 }
 .wv-thread-col {
   display: flex;

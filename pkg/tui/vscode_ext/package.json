@@ -1,11 +1,17 @@
 {
   "name": "deliverable-open",
   "displayName": "Forebrain Deliverable Open",
-  "description": "Opens Forebrain TUI deliverables as Source Control diffs with unchanged regions collapsed.",
-  "version": "0.1.0",
+  "description": "Opens Forebrain deliverables as Source Control or baseline diffs in the editor area.",
+  "version": "0.1.1",
   "publisher": "forebrain",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other"],
-  "activationEvents": ["onUri"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onUri"
+  ],
   "main": "./extension.js"
 }

@@ -405,8 +405,9 @@ export class WebviewTransport {
     void this.request('reportActiveSession', { sessionId })
   }
 
-  /** The deliverable eye: the host opens the file by its kind — code in its
-   *  diff and editor, non-code to the OS. Fire and forget. */
+  /** The deliverable eye: the host resolves the path (project-relative ones
+   *  against the session's project root) and opens changed text/code — markdown
+   *  included — as an SCM diff in the editor area, like TUI's deliverable open. */
   openDeliverable(path: string): void {
     void this.request('openDeliverable', { path })
   }

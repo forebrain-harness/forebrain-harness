@@ -709,7 +709,7 @@ import PaidTierBanner from '@/components/chat/PaidTierBanner.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import { FOREBRAIN_GOAL_EVALUATOR_AGENT_TYPE } from '@/lib/forebrainGatewayRuntime'
 import { agentRosterConversationTarget, useAgentRoster } from '@/composables/useAgentRoster'
-import type { ArtifactView } from '@/lib/artifacts'
+import { deliverableOpensExternallyOnHost, type ArtifactView } from '@/lib/artifacts'
 import { docTabFor } from '@/composables/useDocTabs'
 import { useChatStream, continuesLiveActivityTurn, emptyPendingInputPreview, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
 import { usePendingActions } from '@/composables/usePendingActions'
@@ -1603,8 +1603,21 @@ function deliverablesOf(turn: ConversationTurnModel): ArtifactView[] {
   })
 }
 
-/** Opens one delivered file in the drawer's preview tab. */
-function openDeliverable(artifact: ArtifactView) {
+/**
+ * Opens one delivered file with TUI's semantics: HTML opens in the browser
+ * and raster images open in the OS image viewer via the gateway host. Other
+ * files (and a host that could not launch them, such as a headless server)
+ * open in the drawer's preview tab.
+ */
+async function openDeliverable(artifact: ArtifactView) {
+  if (deliverableOpensExternallyOnHost(artifact.name) !== 'preview') {
+    try {
+      await forebrainApi.openSessionArtifactOnHost(artifact.sessionId || sessionId.value || '', artifact.id)
+      return
+    } catch {
+      // Fall back to the in-page preview tab below.
+    }
+  }
   openDocTab(docTabFor('artifact', artifact.name, { artifact }))
 }
 

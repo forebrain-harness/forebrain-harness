@@ -230,6 +230,7 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	chatSessions.Get("/:id/artifacts/:aid/content", s.handleSessionArtifactContent)
 	chatSessions.Get("/:id/artifacts/:aid/preview.pdf", s.handleSessionArtifactPreviewPDF)
 	chatSessions.Get("/:id/artifacts/:aid/entries", s.handleSessionArtifactEntries)
+	chatSessions.Post("/:id/artifacts/:aid/open", s.handleSessionArtifactOpen)
 
 	api.Post("/internal/worker-event", s.handleWorkerInternalEvent)
 

@@ -1,14 +1,13 @@
 <template>
-  <!-- One delivered file (plan 153 A5/A7): what it is, how big, and the two
-       things a person can do with it — open it in the drawer's preview tab, or
-       download it. The row states facts the engine gave; it never guesses. -->
+  <!-- One delivered file: its path, the turn's net diff counts and the open
+       action. Type/size metadata and download belong to surfaces that ask
+       for them, not to every row. -->
   <div class="art" data-testid="artifact-card">
-    <span class="art-file-icon" aria-hidden="true">
-      <component :is="icon" />
+    <span class="art-file-icon" :style="{ color: setiIcon.color }" aria-hidden="true">
+      <span class="seti-file-icon">{{ setiIcon.char }}</span>
     </span>
     <div class="m">
       <b :title="label"><span class="art-dir"><bdi>{{ dirLabel }}</bdi></span><span class="art-fn">{{ nameLabel }}</span></b>
-      <span>{{ kindLabel }} {{ sizeLabel }}</span>
     </div>
     <span v-if="artifact.added != null && artifact.deleted != null" class="art-counts">
       <span class="art-added" data-testid="artifact-added">+{{ artifact.added }}</span>
@@ -29,7 +28,7 @@
         <Eye aria-hidden="true" />
       </button>
       <a
-        v-if="artifact.downloadUrl"
+        v-if="canDownload && artifact.downloadUrl"
         class="icon-btn row-act"
         :href="artifact.downloadUrl"
         download
@@ -50,25 +49,31 @@
  * files names them in its head, and this list is the one place a person sees
  * the files themselves.
  */
-import { computed, type Component } from 'vue'
+import { computed } from 'vue'
 import { Download, Eye } from 'lucide-vue-next'
 import { useI18n } from '@/locales'
-import { artifactKindIcon, artifactKindLabelKey, humanSize, type ArtifactView } from '@/lib/artifacts'
+import type { ArtifactView } from '@/lib/artifacts'
+import { setiIconForFile, useSetiDark } from '@/lib/setiIcons'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   artifact: ArtifactView
-}>()
+  /** Whether the download link is offered (local VS Code files do not need it). */
+  canDownload?: boolean
+}>(), {
+  canDownload: true,
+})
 
 const emit = defineEmits<{
-  /** The reader asked for the file's in-place preview (a drawer tab). */
+  /** The reader asked to open the row (a drawer tab on web, host editor/diff on VS Code). */
   (e: 'preview', artifact: ArtifactView): void
 }>()
 
 const { t } = useI18n()
 
-const icon = computed<Component>(() => artifactKindIcon(props.artifact.kind, props.artifact.name))
-const kindLabel = computed(() => t(artifactKindLabelKey(props.artifact.kind)))
-const sizeLabel = computed(() => humanSize(props.artifact.size))
+/** VS Code Seti file icon theme glyph and official colour for the file's
+ *  extension / filename, following html.dark for the colour variant. */
+const setiDark = useSetiDark()
+const setiIcon = computed(() => setiIconForFile(props.artifact.name || label.value, setiDark.value))
 
 /** The row's label is the path the file is located by (owner 2026-11-19): the
  *  display path, with the name standing in only for a legacy row that never
@@ -80,9 +85,10 @@ const cut = computed(() => label.value.lastIndexOf('/'))
 const dirLabel = computed(() => (cut.value >= 0 ? label.value.slice(0, cut.value + 1) : ''))
 const nameLabel = computed(() => (cut.value >= 0 ? label.value.slice(cut.value + 1) : label.value))
 
-/** A file is previewable only when it says how and can actually be read: a
- *  row whose bytes are gone has nothing to draw. */
-const canPreview = computed(() => props.artifact.preview !== '' && props.artifact.contentUrl !== '' && !props.artifact.missing)
+/** Every deliverable whose file is still on disk offers the eye on every
+ *  surface; the surface decides how it opens (drawer preview, editor diff or
+ *  OS app), not whether a preview kind was registered. */
+const canPreview = computed(() => !props.artifact.missing)
 </script>
 
 <style scoped>
@@ -90,8 +96,8 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 10px;
-  padding: 6px 0;
+  gap: 8px;
+  padding: 4px 0;
   border-top: 1px solid var(--forebrain-divider);
   min-width: 0;
 }
@@ -104,22 +110,16 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
 .art-file-icon {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 26px;
+  width: 18px;
+  height: 20px;
   flex: none;
-  color: var(--forebrain-text-2);
-}
-
-.art-file-icon :deep(svg) {
-  width: 17px;
-  height: 17px;
+  font-size: 16px;
+  line-height: 1;
 }
 
 .m {
   flex: 1;
   min-width: 0;
-  display: grid;
-  gap: 1px;
 }
 
 .m b {
@@ -151,11 +151,6 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
   color: var(--forebrain-text);
 }
 
-.m span {
-  font: 11.5px/1.4 var(--forebrain-ui-font);
-  color: var(--forebrain-muted-text);
-}
-
 /* The turn's own net change to the file, one pair, after the path: additions
    and deletions in the diff's own colours, monospaced so the pair lines up
    across rows, and never squeezing the row's actions. */
@@ -185,8 +180,8 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
 .row-act {
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: 6px;
   color: var(--forebrain-text-2);
   text-decoration: none;
@@ -198,8 +193,8 @@ const canPreview = computed(() => props.artifact.preview !== '' && props.artifac
 }
 
 .row-act :deep(svg) {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .badge {

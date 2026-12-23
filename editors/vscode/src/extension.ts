@@ -13,7 +13,7 @@ import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, shouldNoti
 import { SessionSocket, type ServerMessage } from './sessionSocket';
 import { StatusBar } from './statusBar';
 import { Approvals } from './approvals';
-import { Deliverables } from './deliverables';
+import { Deliverables, registerDeliverableBaselineProvider } from './deliverables';
 import { ForebrainCommands } from './commands';
 import { WebviewRpc } from './webviewRpc';
 import { openableExternalUrl } from './openExternalUrl';
@@ -168,6 +168,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
   });
 
   const deliverables = new Deliverables({ http: () => httpBackend(requireLink()), boundSession: () => socket?.boundSession, log });
+  registerDeliverableBaselineProvider(context);
 
   const commands = new ForebrainCommands({
     workspaceState: context.workspaceState,

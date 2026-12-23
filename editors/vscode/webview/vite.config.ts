@@ -18,6 +18,9 @@ export default defineConfig({
   // Relative URLs keep lazy chunks and their CSS beside the entry bundle.
   base: './',
   plugins: [vue(), tailwindcss()],
+  // Shared components (e.g. the Seti font) live in frontend/, outside the
+  // webview root; let Vite dev serve their raw assets over /@fs/ without 403.
+  server: { fs: { allow: [repoRoot] } },
   // Component tests mount real components, so they need a DOM. The markdown
   // renderer's stylesheet needs the same inlining the web app's tests use:
   // externalized deps never pass through the PostCSS pipeline. The panel's

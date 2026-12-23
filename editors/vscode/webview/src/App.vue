@@ -1585,9 +1585,12 @@ function openPlanDoc(plan: { path: string }) {
   transport.openPlanDoc(plan.path)
 }
 function openDeliverable(artifact: ArtifactView) {
-  // displayPath is the path the file is located by (rel_path under the
-  // project, or the row's own absolute path).
-  transport.openDeliverable(artifact.displayPath ?? artifact.path ?? artifact.relPath ?? '')
+  // displayPath is a display label (relative inside the project). Locate by
+  // the row's absolute path or rel_path; the host resolves a relative one
+  // against the session's project root and workspace folders.
+  const path = artifact.path || artifact.relPath || artifact.displayPath || ''
+  if (!path) return
+  transport.openDeliverable(path)
 }
 </script>
 

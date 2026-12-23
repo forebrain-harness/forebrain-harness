@@ -1,0 +1,20 @@
+/* VS Code's built-in Seti file icon font (MIT; see LICENSE.txt beside it).
+   seti.woff is 37 KB, above Vite's inline limit, so it is emitted as a hashed
+   build asset and passes both web and webview CSP (font-src of own origin). */
+@font-face {
+  font-family: 'seti-deliverables';
+  src: url('./seti.woff') format('woff');
+  font-weight: normal;
+  font-style: normal;
+  font-display: block;
+}
+
+.seti-file-icon {
+  font-family: 'seti-deliverables', sans-serif;
+  font-style: normal;
+  font-weight: normal;
+  font-variant: normal;
+  text-transform: none;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+}

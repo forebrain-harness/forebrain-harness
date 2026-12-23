@@ -7,7 +7,8 @@
 // uses; FOREBRAIN_VSCODE_PATH overrides it, and with neither the harness
 // downloads the version in FOREBRAIN_VSCODE_VERSION (default: stable).
 import { runTests } from '@vscode/test-electron'
-import { chmodSync, cpSync, existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -100,6 +101,16 @@ async function main(): Promise<void> {
   // A window with a folder open: the views contribute into a workspace, and one
   // with none is a different layout the panel does not serve.
   const workspace = await mkdtemp(join(tmpdir(), 'forebrain-ext-'))
+  // A git repository with committed baseline files: the built-in git extension
+  // discovers it at window start, so deliverable SCM diffs run on real git state.
+  execFileSync('git', ['-c', 'init.defaultBranch=main', 'init', '-q', workspace])
+  execFileSync('git', ['-C', workspace, 'config', 'user.email', 'integration@forebrain.test'])
+  execFileSync('git', ['-C', workspace, 'config', 'user.name', 'Forebrain Integration'])
+  writeFileSync(join(workspace, 'review-target.ts'), 'export const value = 1\n')
+  writeFileSync(join(workspace, 'clean-target.ts'), 'export const clean = true\n')
+  writeFileSync(join(workspace, 'notes.md'), '# before\n')
+  execFileSync('git', ['-C', workspace, 'add', '.'])
+  execFileSync('git', ['-C', workspace, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'baseline'])
   // The editor's own user and extension directories, short and outside the
   // repository: its IPC socket path has a hard length limit, and the source
   // tree's path is longer than that on its own.

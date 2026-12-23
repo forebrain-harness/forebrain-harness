@@ -17,6 +17,7 @@ import {
 
 import {
   artifactKindIcon,
+  deliverableOpensExternallyOnHost,
   artifactOrigin,
   artifactView,
   artifactsOfPresentFiles,
@@ -42,6 +43,7 @@ describe('artifact file icons (owner 2026-12-22)', () => {
     ['App.vue', 'text', FileCode2],
     ['main.go', 'text', FileCode2],
     ['config.JSON', 'text', FileJson2],
+    ['extension.js.map', 'other', FileJson2],
     ['README.md', 'markdown', BookOpenText],
     ['notes.txt', 'text', FileText],
     ['report.docx', 'document', FileType2],
@@ -61,6 +63,17 @@ describe('artifact file icons (owner 2026-12-22)', () => {
 
   it('uses a known suffix before a conflicting engine kind', () => {
     expect(artifactKindIcon('image', 'src/App.vue')).toBe(FileCode2)
+  })
+
+  it('routes html to browser and raster images to OS viewer, everything else to in-page preview (TUI parity)', () => {
+    expect(deliverableOpensExternallyOnHost('report.html')).toBe('browser')
+    expect(deliverableOpensExternallyOnHost('report.HTM')).toBe('browser')
+    expect(deliverableOpensExternallyOnHost('shot.png')).toBe('system')
+    expect(deliverableOpensExternallyOnHost('PHOTO.JPEG')).toBe('system')
+    expect(deliverableOpensExternallyOnHost('vector.svg')).toBe('preview')
+    expect(deliverableOpensExternallyOnHost('README.md')).toBe('preview')
+    expect(deliverableOpensExternallyOnHost('main.go')).toBe('preview')
+    expect(deliverableOpensExternallyOnHost('bundle.pdf')).toBe('preview')
   })
 })
 

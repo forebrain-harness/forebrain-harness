@@ -522,6 +522,44 @@ func TestDeliverableExtVSIXManifestMatchesConstant(t *testing.T) {
 	t.Fatal("the embedded VSIX carries no extension/package.json")
 }
 
+// TestDeliverableExtVSIXEmbedsCurrentSources fails when extension.js or
+// package.json is edited without rerunning scripts/build-vscode-deliverable-ext.sh.
+func TestDeliverableExtVSIXEmbedsCurrentSources(t *testing.T) {
+	zr, err := zip.NewReader(bytes.NewReader(deliverableExtVSIX), int64(len(deliverableExtVSIX)))
+	if err != nil {
+		t.Fatalf("embedded VSIX zip: %v", err)
+	}
+	for _, name := range []string{"extension.js", "package.json"} {
+		disk, err := os.ReadFile(filepath.Join("vscode_ext", name))
+		if err != nil {
+			t.Fatalf("read source %s: %v", name, err)
+		}
+		found := false
+		for _, f := range zr.File {
+			if f.Name != "extension/"+name {
+				continue
+			}
+			found = true
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open embedded %s: %v", name, err)
+			}
+			var buf bytes.Buffer
+			_, err = buf.ReadFrom(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatalf("read embedded %s: %v", name, err)
+			}
+			if !bytes.Equal(buf.Bytes(), disk) {
+				t.Fatalf("embedded %s differs from vscode_ext/%s: run scripts/build-vscode-deliverable-ext.sh", name, name)
+			}
+		}
+		if !found {
+			t.Fatalf("embedded VSIX carries no extension/%s", name)
+		}
+	}
+}
+
 // TestIsTextFileSniffMatrix pins both halves of the text decision: a known text
 // extension needs no sniffing at all, and the sniff itself has to call a PNG, a
 // NUL-bearing file and a binary only the content sniffer recognises binary —

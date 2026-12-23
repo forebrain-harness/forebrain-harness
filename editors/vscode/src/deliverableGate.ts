@@ -1,11 +1,15 @@
-// Which delivered files a command may open in the editor.
+// Pure decisions behind opening delivered files and file:line links.
 //
-// A delivery is named by the agent, so its path is not trusted: a relative
-// path never opens. For an office or batch conversation only an absolute path
-// inside one of the window's workspace folders is openable; a coding
-// conversation delivers every changed file, inside or outside the project
-// directory (owner 2026-12-15), so an absolute path outside the folders opens
-// there too.
+// Deliverable opening (owner rulings 2026-12-23):
+// - Every visible deliverable row can be opened once its file exists, whether
+//   or not that file lives inside the current project or workspace folders.
+// - Relative paths resolve under the session's project root or workspace roots
+//   without escaping those bases; absolute paths open wherever on disk they are.
+// - File types VS Code's editor area opens (code, text, markdown, html, svg,
+//   images) open in the editor area; formats native VS Code cannot render go to
+//   the OS default application. Link range requests (resolveWorkspaceFile) keep
+//   their own workspace boundary.
+
 import path from 'node:path';
 import type { DeliveredFile } from './sessionState';
 
@@ -42,30 +46,66 @@ export function openableDeliverables(
   });
 }
 
-/** How an openable delivery is opened. Code and text read in the editor; images
- *  and markdown use VS Code's own preview; the rest (PDF, Office, media,
- *  archives, HTML, SVG) VS Code cannot render, so they go to the OS default app
- *  through `vscode.env.openExternal`. Opening those as a text document — the
- *  original behaviour — showed binary garbage. */
-export type DeliverableOpenKind = 'editor' | 'image' | 'markdown' | 'external';
+/** How a deliverable is opened, aligned with TUI's deliverable opener
+ *  (owner 2026-12-23): HTML goes to the default browser, images and formats
+ *  native VS Code cannot render go to the OS system viewer/default app; text
+ *  and code (markdown and svg included) open in the editor area. */
+export type DeliverableOpenKind = 'editor' | 'external';
 
-const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'ico', 'avif']);
-const MARKDOWN_EXT = new Set(['md', 'markdown', 'mdx']);
 const EXTERNAL_EXT = new Set([
-  'pdf', 'svg', 'html', 'htm',
+  'html', 'htm',
+  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'ico', 'avif',
+  'pdf',
   'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp',
-  'zip', 'tar', 'gz', 'tgz', 'rar', '7z',
-  'mp4', 'mov', 'webm', 'mkv', 'mp3', 'wav', 'ogg', 'flac',
+  'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z',
+  'mp4', 'mov', 'webm', 'mkv', 'avi', 'mp3', 'wav', 'ogg', 'flac', 'm4a',
 ]);
 
-/** The open route for a delivered file, by extension; anything unlisted is code
- *  or text and reads in the editor. */
+/** The open route for a delivered file, by extension; anything unlisted is
+ *  checked for binary bytes and otherwise opens in the editor. */
 export function deliverableOpenKind(filePath: string): DeliverableOpenKind {
   const ext = path.extname(filePath).slice(1).toLowerCase();
-  if (IMAGE_EXT.has(ext)) return 'image';
-  if (MARKDOWN_EXT.has(ext)) return 'markdown';
   if (EXTERNAL_EXT.has(ext)) return 'external';
   return 'editor';
+}
+
+/** Default browser command argv for a local HTML path (TUI openHTMLInBrowser
+ *  parity: on macOS LaunchServices' .html default may be an editor, so name the
+ *  https handler's browser bundle explicitly). */
+export function browserOpenArgv(
+  filePath: string,
+  goos: string,
+  defaultBrowserBundleID: string,
+): { name: string; args: string[] } {
+  if (goos === 'darwin') return { name: 'open', args: ['-b', defaultBrowserBundleID, filePath] };
+  if (goos === 'windows') return { name: 'cmd', args: ['/c', 'start', '', filePath] };
+  return { name: 'xdg-open', args: [filePath] };
+}
+
+/** The https (then http) handler's role-all bundle id out of LaunchServices'
+ *  secure plist JSON, defaulting to Safari when none names one (TUI parity). */
+export function bundleIDFromLSHandlersJSON(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as {
+      LSHandlers?: { LSHandlerURLScheme?: string; LSHandlerRoleAll?: string }[];
+    };
+    const handlers = Array.isArray(parsed.LSHandlers) ? parsed.LSHandlers : [];
+    for (const scheme of ['https', 'http']) {
+      const hit = handlers.find(
+        (h) => String(h.LSHandlerURLScheme ?? '').toLowerCase() === scheme && String(h.LSHandlerRoleAll ?? '').trim() !== '',
+      );
+      if (hit?.LSHandlerRoleAll) return String(hit.LSHandlerRoleAll);
+    }
+  } catch {
+    // Unreadable plist: factory default below.
+  }
+  return 'com.apple.Safari';
+}
+
+/** A NUL byte in the leading sample marks binary content (TUI's isTextFile
+ *  rule): such a file opens in the OS default app rather than a text diff. */
+export function looksBinaryBuffer(sample: Uint8Array): boolean {
+  return sample.includes(0);
 }
 
 /** A file range the panel asked to open: a path and 1-based lines. */
@@ -109,6 +149,74 @@ export function resolveWorkspaceFile(
     if (isInside(candidate, root) && exists(candidate)) return candidate;
   }
   return null;
+}
+
+/**
+ * Resolves a deliverable's path into an absolute file on disk, independent of
+ * workspace-folder membership. Relative candidates resolve under the session
+ * project root and workspace folders without climbing outside a base; an
+ * absolute candidate resolves to itself. Either way it must exist as a file.
+ */
+export function resolveDeliverableOpenPath(
+  requestPath: string,
+  bases: readonly string[],
+  exists: (candidate: string) => boolean,
+): string | null {
+  if (!requestPath || requestPath.includes('\0')) return null;
+  const rules = pathRulesOf(requestPath);
+  if (rules.isAbsolute(requestPath)) {
+    const candidate = rules.resolve(requestPath);
+    return exists(candidate) ? candidate : null;
+  }
+  for (const base of bases) {
+    if (!base || !base.trim()) continue;
+    const baseRules = pathRulesOf(base);
+    const root = baseRules.resolve(base);
+    const candidate = baseRules.resolve(root, requestPath);
+    if (isInside(candidate, root) && exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** One repository's root, SCM diffable paths (working tree, index, merge) and
+ *  untracked paths. */
+export interface DeliverableRepoState {
+  readonly rootPath: string;
+  readonly scmChangedPaths: readonly string[];
+  readonly untrackedPaths: readonly string[];
+}
+
+export interface DeliverableRepoMatch {
+  /** The realpathed root of the deepest repository holding the file, if any. */
+  readonly rootPath: string | null;
+  /** Listed in workingTreeChanges, indexChanges or mergeChanges — what VS
+   *  Code's `git.openChange` resolves via getSCMResource. */
+  readonly scmChanged: boolean;
+  /** Listed in untrackedChanges (which `git.openChange` does not resolve). */
+  readonly untracked: boolean;
+}
+
+/** Matches a file to its repository and change lists after realpath resolution
+ *  (so a symlinked base such as macOS /var → /private/var never misses), choosing
+ *  the deepest matching repository for nested work trees. */
+export function deliverableRepoMatch(
+  filePath: string,
+  repos: readonly DeliverableRepoState[],
+  realpath: (p: string) => string,
+): DeliverableRepoMatch {
+  const fileReal = realpath(filePath);
+  let rootPath: string | null = null;
+  let scmChanged = false;
+  let untracked = false;
+  for (const repo of repos) {
+    const rootReal = realpath(repo.rootPath);
+    if (!isInside(fileReal, rootReal)) continue;
+    if (rootPath !== null && rootReal.length <= rootPath.length) continue;
+    rootPath = rootReal;
+    untracked = repo.untrackedPaths.some((p) => realpath(p) === fileReal);
+    scmChanged = !untracked && repo.scmChangedPaths.some((p) => realpath(p) === fileReal);
+  }
+  return { rootPath, scmChanged, untracked };
 }
 
 /**

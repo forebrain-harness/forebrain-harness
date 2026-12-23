@@ -204,6 +204,8 @@ func artifactRequest(t *testing.T, s *Server, method, sid, aid, suffix, query st
 		s.handleSessionArtifactEntries(rec, req)
 	case "/preview.pdf":
 		s.handleSessionArtifactPreviewPDF(rec, req)
+	case "/open":
+		s.handleSessionArtifactOpen(rec, req)
 	default:
 		t.Fatalf("unknown artifact suffix %q", suffix)
 	}

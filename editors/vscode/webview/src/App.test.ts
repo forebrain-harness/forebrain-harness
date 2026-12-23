@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import App from './App.vue'
+import ThreadView from './components/ThreadView.vue'
+import type { ArtifactView } from '@/lib/artifacts'
 import ComposerBar from './components/ComposerBar.vue'
 import ProjectPopover from '@/components/chat/ProjectPopover.vue'
 import { installWebviewTransport, TRANSPORT_KEY, type WebviewTransport } from './transport'
@@ -447,6 +449,40 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(wrapper.find('[data-testid="bench-tab-tree"]').exists()).toBe(false)
 
     void wrapper
+  })
+
+  it('the deliverable eye sends the file locator to the host, never the display label or an empty path', async () => {
+    routes.push({
+      prefix: '/api/chat/sessions/s-9',
+      body: { id: 's-9', title: '面板', project_type: 'coding', project: { id: 'p-1', name: 'repo', root: '/ws/repo', project_type: 'coding' } },
+    })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    const artifact: ArtifactView = {
+      sessionId: 's-9', id: 'a-deliv', origin: 'model', name: 'extension.ts', title: 'extension.ts',
+      kind: 'text', preview: 'text', size: 100, missing: false, changed: false,
+      downloadUrl: '/dl', contentUrl: '/content',
+      path: '/ws/repo/editors/vscode/src/extension.ts', relPath: 'editors/vscode/src/extension.ts',
+      displayPath: 'editors/vscode/src/extension.ts',
+    }
+    wrapper.getComponent(ThreadView).vm.$emit('open-deliverable', artifact)
+    await settle()
+    expect(lastFrame((f) => f.method === 'openDeliverable')?.params).toEqual({ path: '/ws/repo/editors/vscode/src/extension.ts' })
+
+    // Structured present_files rows carry only rel_path: pass it for the host to resolve.
+    fakeHost.posted.length = 0
+    wrapper.getComponent(ThreadView).vm.$emit('open-deliverable', { ...artifact, path: undefined })
+    await settle()
+    expect(lastFrame((f) => f.method === 'openDeliverable')?.params).toEqual({ path: 'editors/vscode/src/extension.ts' })
+
+    // A row naming no path at all never fires an invalid empty-path RPC.
+    fakeHost.posted.length = 0
+    wrapper.getComponent(ThreadView).vm.$emit('open-deliverable', { ...artifact, path: undefined, relPath: undefined, displayPath: undefined })
+    await settle()
+    expect(lastFrame((f) => f.method === 'openDeliverable')).toBeUndefined()
   })
 
   it('the context ring opens the workbench on the context tab, whatever was read last', async () => {

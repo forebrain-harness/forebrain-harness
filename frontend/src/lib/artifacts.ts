@@ -152,7 +152,7 @@ export function artifactKind(kind: unknown): ArtifactKind {
 const EXTENSION_ICONS = new Map<string, Component>()
 for (const [icon, extensions] of [
   [FileCode2, 'ts tsx mts cts js jsx mjs cjs vue svelte go rs py java c h cc cpp hpp cs sh bash zsh fish sql yaml yml toml xml css scss less rb php swift kt kts dart lua r scala clj ex exs'],
-  [FileJson2, 'json jsonl geojson'],
+  [FileJson2, 'json jsonl geojson map'],
   [BookOpenText, 'md markdown mdx'],
   [FileText, 'txt log text'],
   [FileType2, 'doc docx odt rtf'],
@@ -184,6 +184,18 @@ export function artifactKindIcon(kind: unknown, name?: unknown): Component {
     if (icon) return icon
   }
   return KIND_TABLE[artifactKind(kind)].icon
+}
+
+/** How a Web deliverable eye opens to match TUI's native behaviour (owner
+ *  2026-12-23): `.html`/`.htm` go to the browser via the host's browser opener,
+ *  raster images go to the host's OS image viewer, and other kinds open in the
+ *  drawer's in-page preview tab. `svg` is text here just as in TUI. */
+export function deliverableOpensExternallyOnHost(name: unknown): 'browser' | 'system' | 'preview' {
+  const file = String(name ?? '').trim().toLowerCase()
+  const ext = file.includes('.') ? file.slice(file.lastIndexOf('.') + 1) : ''
+  if (ext === 'html' || ext === 'htm') return 'browser'
+  if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'ico', 'avif'].includes(ext)) return 'system'
+  return 'preview'
 }
 
 /** A preview value the engine sent, narrowed to the dispatcher's cases. */

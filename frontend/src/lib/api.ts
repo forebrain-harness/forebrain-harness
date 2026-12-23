@@ -3341,6 +3341,17 @@ export const forebrainApi = {
    * the card and the run-end frames carry the same rows, so this is the
    * account a reload falls back on.
    */
+  /**
+   * Opens a delivered file on the gateway host with TUI's native semantics
+   * (HTML in the desktop's default browser, images in the OS viewer). Only the
+   * registered artifact id travels; the server looks up its own path.
+   */
+  openSessionArtifactOnHost(sessionId: string, artifactId: string): Promise<void> {
+    return api
+      .post(`/chat/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/open`)
+      .then(() => undefined)
+  },
+
   getSessionArtifacts(sessionId: string, opts?: { page?: number; limit?: number }): Promise<ArtifactPage> {
     const params = new URLSearchParams()
     if (opts?.page && opts.page > 0) params.set('page', String(opts.page))

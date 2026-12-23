@@ -17,6 +17,7 @@ import { usePendingActions } from '@/composables/usePendingActions'
 import { setForebrainFetchTransport } from '@/lib/api'
 import { flush } from '../test-helpers'
 import type { ChatMessage, TimelineBlock } from '@/composables/useChatStream'
+import type { ArtifactView } from '@/lib/artifacts'
 
 const base = {
   sessionId: 's-1' as string | null,
@@ -183,6 +184,39 @@ describe('the webview thread', () => {
     const bubble = wrapper.get('[data-testid="webview-thread"] .wv-user-bubble')
     expect(bubble.text()).toContain('**不是粗体** hello')
     expect(bubble.find('strong').exists()).toBe(false)
+  })
+
+  it('draws compact deliverable rows with no download link and an eye for any file on disk', () => {
+    const mapRow: ArtifactView = {
+      sessionId: 's-1', id: 'art-map', origin: 'model', name: 'extension.js.map', title: 'extension.js.map',
+      kind: 'other', preview: '', size: 258700, missing: false, changed: false,
+      downloadUrl: '/api/chat/sessions/s-1/artifacts/art-map/content?disposition=attachment',
+      contentUrl: '/api/chat/sessions/s-1/artifacts/art-map/content?disposition=inline',
+      path: '/repo/dist/extension.js.map', relPath: 'dist/extension.js.map',
+    }
+    const wrapper = threadOf({
+      ...messageWith([{ kind: 'assistant', id: 'as1', text: '已完成', open: false }]),
+      artifacts: [mapRow],
+    })
+
+    expect(wrapper.get('[data-testid="artifact-list"]').text()).not.toContain('KB')
+    expect(wrapper.find('[data-testid="artifact-card"] .m > span').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="artifact-download"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="artifact-preview"]').exists()).toBe(true)
+  })
+
+  it('hides the eye for a deliverable whose bytes are gone', () => {
+    const goneRow: ArtifactView = {
+      sessionId: 's-1', id: 'art-gone', origin: 'model', name: 'gone.ts', title: 'gone.ts',
+      kind: 'text', preview: 'text', size: 10, missing: true, changed: false,
+      downloadUrl: '', contentUrl: '', path: '/repo/gone.ts',
+    }
+    const wrapper = threadOf({
+      ...messageWith([{ kind: 'assistant', id: 'as1', text: '已完成', open: false }]),
+      artifacts: [goneRow],
+    })
+    expect(wrapper.find('[data-testid="artifact-preview"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="artifact-download"]').exists()).toBe(false)
   })
 
   it('draws a turn’s answer once, not again as the row’s own content', async () => {
