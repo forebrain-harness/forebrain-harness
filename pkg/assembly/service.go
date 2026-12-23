@@ -51,6 +51,7 @@ const DefaultPrompt = `You are performing a CONTEXT CHECKPOINT COMPACTION. Creat
 Include:
 - Current progress and key decisions made
 - Important context, constraints, or user preferences
+- Exact file paths of user-provided screenshots and attachments (keep their [Image: source: ...] paths verbatim so they can be re-opened)
 - What remains to be done (clear next steps)
 - Any critical data, examples, or references needed to continue
 
@@ -641,7 +642,7 @@ func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm
 		case err == nil && res != nil && res.Message != nil && strings.TrimSpace(res.Message.TextContent()) != "":
 			summary := strings.TrimSpace(res.Message.TextContent())
 			retained := retainedRealUserMessages(messages, localUserHistoryTokenBudget, est)
-			return append(retained, llm.UserMessage(llm.Text(SummaryPrefix+"\n"+summary))), summary, nil
+			return append(retained, localSummaryMessage(messages, retained, summary)), summary, nil
 		case err == nil:
 			// Answered with a tool call, or with nothing: ask on its own below.
 		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
@@ -677,7 +678,7 @@ func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm
 			}
 			summary := strings.TrimSpace(res.Message.TextContent())
 			retained := retainedRealUserMessages(messages, localUserHistoryTokenBudget, est)
-			retained = append(retained, llm.UserMessage(llm.Text(SummaryPrefix+"\n"+summary)))
+			retained = append(retained, localSummaryMessage(messages, retained, summary))
 			return retained, summary, nil
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -701,7 +702,7 @@ func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm
 	if attempted && lastErr != nil {
 		if retained := retainedRealUserMessages(messages, localUserHistoryTokenBudget, est); len(retained) > 0 {
 			summary := digestWithoutModel(messages)
-			out := append(retained, llm.UserMessage(llm.Text(SummaryPrefix+"\n"+summary)))
+			out := append(retained, localSummaryMessage(messages, retained, summary))
 			return out, summary, nil
 		}
 	}
@@ -904,9 +905,10 @@ func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replac
 	return result, nil
 }
 
-// retainedRealUserMessages keeps the newest real user turns verbatim, oldest
-// first, within budget as e counts them; the turn that crosses the budget is
-// kept truncated.
+// retainedRealUserMessages keeps the newest real user turns verbatim (parts
+// included, so a retained turn's images and their source notes survive),
+// oldest first, within budget as e counts them; the turn that crosses the
+// budget is kept as truncated text (which still carries its source-note lines).
 func retainedRealUserMessages(messages []llm.Message, budget int, e llm.Estimator) []llm.Message {
 	selected := make([]llm.Message, 0, 8)
 	remaining := budget
@@ -918,19 +920,74 @@ func retainedRealUserMessages(messages []llm.Message, budget int, e llm.Estimato
 		if remaining <= 0 {
 			break
 		}
-		text := msg.TextContent()
-		cost := llm.EstimateTextWith(e, text)
+		cost := llm.EstimateMessageWith(e, msg)
 		if cost > remaining {
+			text := msg.TextContent()
 			selected = append(selected, llm.UserMessage(llm.Text(truncateTextToTokenBudget(text, remaining))))
 			break
 		}
 		remaining -= cost
-		selected = append(selected, llm.UserMessage(llm.Text(text)))
+		selected = append(selected, cloneMessage(msg))
 	}
 	for i, j := 0, len(selected)-1; i < j; i, j = i+1, j-1 {
 		selected[i], selected[j] = selected[j], selected[i]
 	}
 	return selected
+}
+
+// localSummaryMessage wraps one handoff summary and deterministically appends
+// the source notes of user images from turns the compaction replaced, so a
+// screenshot path survives even when the summarizer's prose leaves it out. It
+// stays inside the summary message (not result.Summary, which the UI card draws)
+// and summary messages are skipped on the next compaction, so it never stacks.
+func localSummaryMessage(messages, retained []llm.Message, summary string) llm.Message {
+	kept := make(map[string]bool)
+	for _, note := range imageSourceNotes(retained) {
+		kept[note] = true
+	}
+	seen := make(map[string]bool)
+	var notes []string
+	for _, note := range imageSourceNotes(messages) {
+		if kept[note] || seen[note] {
+			continue
+		}
+		seen[note] = true
+		notes = append(notes, note)
+	}
+	const maxImageSourceNotes = 50
+	if len(notes) > maxImageSourceNotes {
+		notes = notes[len(notes)-maxImageSourceNotes:]
+	}
+	text := SummaryPrefix + "\n" + summary
+	if len(notes) > 0 {
+		text += "\n\nUser images saved on disk from earlier turns (open these exact paths to view them again; never look under ~/.forebrain/attachments unless listed here):\n" + strings.Join(notes, "\n")
+	}
+	return llm.UserMessage(llm.Text(text))
+}
+
+// imageSourceNotes lists the [Image: source: ...] lines a user message's parts
+// name: the note parts themselves, plus one for an image part carrying a
+// SourcePath whose note is not beside it in parts.
+func imageSourceNotes(messages []llm.Message) []string {
+	var notes []string
+	for _, msg := range messages {
+		if msg.Role != llm.RoleUser || msg.IsMeta || strings.HasPrefix(strings.TrimSpace(msg.TextContent()), SummaryPrefix+"\n") {
+			continue
+		}
+		for i, part := range msg.Parts {
+			if llm.IsImageSourceNote(part) {
+				notes = append(notes, part.Text)
+				continue
+			}
+			if part.Type != llm.ContentTypeImageBase64 && part.Type != llm.ContentTypeImageURL {
+				continue
+			}
+			if src := strings.TrimSpace(part.SourcePath); src != "" && (i+1 >= len(msg.Parts) || !llm.IsImageSourceNote(msg.Parts[i+1])) {
+				notes = append(notes, llm.ImageSourceNote(src))
+			}
+		}
+	}
+	return notes
 }
 
 // preservedSkillLead is the opening line of the message this file appends; the

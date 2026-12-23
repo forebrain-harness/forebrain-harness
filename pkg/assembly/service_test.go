@@ -309,6 +309,72 @@ func TestLocalCompactShrinksHistoryUntilItFits(t *testing.T) {
 	}
 }
 
+func TestRetainedRealUserMessagesKeepsImagePartsAndNotes(t *testing.T) {
+	imgPath := "/tmp/project/.forebrain/attachments/shot-1.png"
+	img := llm.ImageBase64("image/png", "aGVsbG8=")
+	img.SourcePath = imgPath
+	msg := llm.UserMessage(
+		llm.Text("look at this"),
+		img,
+		llm.Text(llm.ImageSourceNote(imgPath)),
+	)
+	msg.DisplayText = "look at this\n[Image #1]"
+
+	kept := retainedRealUserMessages([]llm.Message{msg}, localUserHistoryTokenBudget, llm.DefaultEstimator())
+	if len(kept) != 1 {
+		t.Fatalf("kept=%d, want 1", len(kept))
+	}
+	var images, notes int
+	for _, part := range kept[0].Parts {
+		if part.Type == llm.ContentTypeImageBase64 {
+			images++
+		}
+		if llm.IsImageSourceNote(part) && strings.Contains(part.Text, imgPath) {
+			notes++
+		}
+	}
+	if images != 1 || notes != 1 {
+		t.Fatalf("retained images=%d notes=%d, want 1 each: %+v", images, notes, kept[0].Parts)
+	}
+	if kept[0].DisplayText != msg.DisplayText {
+		t.Fatalf("DisplayText=%q, want %q", kept[0].DisplayText, msg.DisplayText)
+	}
+}
+
+func TestLocalCompactPreservesCompactedImagePaths(t *testing.T) {
+	imgPath := "/tmp/project/.forebrain/attachments/old-shot.png"
+	img := llm.ImageBase64("image/png", "aGVsbG8=")
+	img.SourcePath = imgPath
+	// Old image turn that will fall outside the verbatim user-turn budget.
+	oldTurn := llm.UserMessage(
+		llm.Text("earlier screenshot"),
+		img,
+		llm.Text(llm.ImageSourceNote(imgPath)),
+	)
+	// One user turn larger than localUserHistoryTokenBudget, so it is the only
+	// user turn retained (truncated as text) and oldTurn is compacted away.
+	oversized := llm.UserMessage(llm.Text(strings.Repeat("word ", localUserHistoryTokenBudget)))
+	history := []llm.Message{oldTurn, oversized}
+
+	svc := Service{}
+	replacement, summary, err := svc.localCompact(context.Background(), checkpointTestLLM{summary: "prose without image path"}, history, nil, llm.DefaultEstimator(), summaryRequestModel{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary != "prose without image path" {
+		t.Fatalf("summary=%q — UI summary text must stay clean", summary)
+	}
+	last := replacement[len(replacement)-1]
+	if !strings.HasPrefix(last.TextContent(), SummaryPrefix) || !strings.Contains(last.TextContent(), llm.ImageSourceNote(imgPath)) {
+		t.Fatalf("last replacement message must carry the compacted image source note: %q", last.TextContent())
+	}
+	for _, msg := range replacement[:len(replacement)-1] {
+		if strings.Contains(msg.TextContent(), imgPath) {
+			t.Fatalf("compacted image turn leaked into retained user text: %q", msg.TextContent())
+		}
+	}
+}
+
 func TestRemoteFailureFallsBackToActivePrimaryLocalSummary(t *testing.T) {
 	ctx := context.Background()
 	model := &remoteFallbackTestLLM{compactErr: errors.New("context_length_exceeded during compact"), executeSummary: "active primary summary"}

@@ -680,6 +680,19 @@ func TestChatSessionProjectContextAddendumUsesLaunchRootNotGitAncestor(t *testin
 	require.Contains(t, out.SystemAddendum, "without `cd "+nested+" &&`")
 }
 
+func TestChatSessionProjectContextAddendumNamesProjectAttachmentsDir(t *testing.T) {
+	projectRoot := t.TempDir()
+	t.Chdir(projectRoot)
+
+	s := &ChatSession{cards: testStepCards}
+	s.WorkingDir = projectRoot
+
+	out, err := s.projectContextPreHook(context.Background(), "pre", hook.HookContext{SessionID: "s1", Channel: "tui"}, "look at my screenshot")
+	require.NoError(t, err)
+	require.Contains(t, out.SystemAddendum, "Pasted screenshots and images are saved under "+filepath.Join(projectRoot, ".forebrain", "attachments")+" (not ~/.forebrain/attachments)")
+	require.Contains(t, out.SystemAddendum, "never guess ~/.forebrain/attachments")
+}
+
 func TestChatSessionProjectContextAddendumOmitsProjectRootCDHintWhenTerminalCWDIsNotProjectRoot(t *testing.T) {
 	home := t.TempDir()
 	projectRoot := filepath.Join(home, "src", "demo")

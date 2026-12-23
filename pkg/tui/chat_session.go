@@ -1070,6 +1070,7 @@ func (s *ChatSession) projectContextPreHook(ctx context.Context, phase string, h
 		"project_root: " + projectRoot,
 		"current_working_directory: " + currentWorkingDir,
 		"Use project_root for project-relative shell commands and file paths. Do not assume /workspace/forebrain or any other container path unless it is explicitly shown here.",
+		"Pasted screenshots and images are saved under " + filepath.Join(projectRoot, ".forebrain", "attachments") + " (not ~/.forebrain/attachments). To re-open a user's screenshot from disk, use its [Image: source: ...] path or that directory; never guess ~/.forebrain/attachments.",
 	}
 	if sameProjectContextPath(currentWorkingDir, projectRoot) {
 		lines = append(lines, "The terminal is already at project_root; run project-root commands without `cd "+projectRoot+" &&`.")
