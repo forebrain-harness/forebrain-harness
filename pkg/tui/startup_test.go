@@ -635,3 +635,17 @@ func TestStartupElapsedText(t *testing.T) {
 		t.Fatalf("elapsed text = %q, want %q", got, "Elapsed 1m 02s")
 	}
 }
+
+// TestStartupWrapPathKeepsTheAbsoluteMarker pins the path wrap: an absolute
+// path keeps its leading separator when it wraps at separators, and no
+// content is dropped.
+func TestStartupWrapPathKeepsTheAbsoluteMarker(t *testing.T) {
+	path := "/private/var/folders/scratch/my.project"
+	lines := startupWrapPath(path, 20)
+	if !strings.HasPrefix(lines[0], "/") {
+		t.Fatalf("the wrapped path lost its leading separator: %q", lines)
+	}
+	if got := strings.Join(lines, "/"); got != path {
+		t.Fatalf("the wrapped path lost content: %q -> %q", path, lines)
+	}
+}

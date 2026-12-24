@@ -993,7 +993,8 @@ func startupWrapWords(text string, width int) []string {
 }
 
 // startupWrapPath wraps a path at its separators, so a long workspace path
-// stays whole and readable instead of clipped.
+// stays whole and readable instead of clipped. An absolute path keeps its
+// leading separator on the first line.
 func startupWrapPath(path string, width int) []string {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -1002,22 +1003,28 @@ func startupWrapPath(path string, width int) []string {
 	if displayLineWidth(path) <= width {
 		return []string{path}
 	}
+	parts := strings.Split(path, "/")
+	if len(parts) > 1 && parts[0] == "" {
+		// The split of an absolute path starts with an empty segment; carry
+		// the separator into the first segment instead of dropping it.
+		parts = parts[1:]
+		parts[0] = "/" + parts[0]
+	}
 	var (
-		out   []string
-		line  string
-		parts = strings.Split(path, "/")
+		out  []string
+		line string
 	)
 	for _, part := range parts {
 		candidate := part
 		if line != "" {
 			candidate = line + "/" + part
 		}
-		if line == "" || displayLineWidth(candidate) <= width {
-			line = candidate
+		if line != "" && displayLineWidth(candidate) > width {
+			out = append(out, line)
+			line = part
 			continue
 		}
-		out = append(out, line)
-		line = part
+		line = candidate
 	}
 	if line != "" {
 		out = append(out, line)
