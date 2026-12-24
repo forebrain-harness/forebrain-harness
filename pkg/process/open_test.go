@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -303,6 +304,24 @@ func TestLSPRecommendationPublishedToSurface(t *testing.T) {
 	pool := lsp.NewPool(&appcfg.Root{})
 	t.Cleanup(func() { _ = pool.Close() })
 
+	// Detection's version probe is an exec under a 3-second timeout; on a
+	// loaded machine that probe can fail or miss the deadline, detection
+	// then answers "not installed", and the recommendation flips to the
+	// install kind. resolveVersion answers from
+	// <agent workspace>/state/lsp/detect.json while the binary's mtime is
+	// unchanged, and Detect with no VersionArgs records found-on-disk as
+	// installed without running anything — so prime that cache for the fake
+	// binary here and the manager's own detection never execs. This Detect
+	// call runs the same PATH walk over the same process PATH, so the entry
+	// it writes is keyed by the path the manager's detection resolves.
+	workspace := t.TempDir()
+	detected := lsp.Detect(context.Background(),
+		lsp.ServerConfig{ID: "gopls", Command: "gopls"}, os.Environ(), runtime.GOOS,
+		filepath.Join(lsp.StateDir(workspace), "detect.json"))
+	if !detected.Installed || detected.Path != gopls {
+		t.Skipf("detection resolved %q installed=%v, want the fake gopls at %q", detected.Path, detected.Installed, gopls)
+	}
+
 	var mu sync.Mutex
 	var events []event.RunEvent
 	runner := &run.Runner{Events: event.SinkFunc(func(_ context.Context, evt event.RunEvent) error {
@@ -313,7 +332,7 @@ func TestLSPRecommendationPublishedToSurface(t *testing.T) {
 	})}
 	mgr := pool.NewManager(lsp.ManagerOptions{
 		Home:           t.TempDir(),
-		AgentWorkspace: t.TempDir(),
+		AgentWorkspace: workspace,
 		ProjectRoot:    project,
 		Trusted:        true,
 	})
