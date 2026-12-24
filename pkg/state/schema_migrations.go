@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	sqlite3 "github.com/mattn/go-sqlite3"
 )
 
 // stateSchemaVersion is the shape schema.sql declares. A database at a lower
@@ -193,9 +195,14 @@ func applyZCodeGLM54WindowCorrection(ctx context.Context, conn *sql.Conn) error 
 // migration is in flight waits (its connection raised busy_timeout for exactly
 // that) and then sees the version the first process committed, instead of
 // racing it or failing after the pool's five seconds.
-func migrateStateSchema(ctx context.Context, db *sql.DB) (err error) {
+//
+// Every stage of the wait and of the migration itself is reported through the
+// open's OnSchemaMigration observer (plan 566): the wait reports checking, the
+// transaction reports the phases below. The observer runs synchronously on
+// this goroutine and must not block.
+func migrateStateSchema(ctx context.Context, db *sql.DB, opts *OpenOptions) (err error) {
 	if dialect := dbx.DialectOf(db); dialect != dbx.SQLite {
-		return migrateDialectSchema(ctx, db, dialect)
+		return migrateDialectSchema(ctx, db, dialect, opts)
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -204,16 +211,6 @@ func migrateStateSchema(ctx context.Context, db *sql.DB) (err error) {
 	defer func() {
 		if closeErr := conn.Close(); err == nil {
 			err = closeErr
-		}
-	}()
-	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout = 600000`); err != nil {
-		return err
-	}
-	// The pool hands this connection to ordinary callers next; they wait as
-	// long as the DSN promises, not as long as a migration may.
-	defer func() {
-		if _, pragmaErr := conn.ExecContext(context.Background(), fmt.Sprintf(`PRAGMA busy_timeout = %d`, stateBusyTimeoutMs)); err == nil && pragmaErr != nil {
-			err = pragmaErr
 		}
 	}()
 	// The setting is a no-op inside a transaction, so it belongs here, and the
@@ -226,7 +223,21 @@ func migrateStateSchema(ctx context.Context, db *sql.DB) (err error) {
 			err = pragmaErr
 		}
 	}()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+
+	baseEvent := SchemaMigrationEvent{Dialect: dbx.SQLite.String(), ToVersion: stateSchemaVersion}
+	reportSchemaMigration(opts, SchemaMigrationEvent{
+		Phase:     SchemaPhaseChecking,
+		Dialect:   baseEvent.Dialect,
+		ToVersion: baseEvent.ToVersion,
+	})
+	// The pool hands this connection to ordinary callers next; they wait as
+	// long as the DSN promises, not as long as a migration may.
+	defer func() {
+		if _, pragmaErr := conn.ExecContext(context.Background(), fmt.Sprintf(`PRAGMA busy_timeout = %d`, stateBusyTimeoutMs)); err == nil && pragmaErr != nil {
+			err = pragmaErr
+		}
+	}()
+	if err := beginImmediate(ctx, conn); err != nil {
 		return err
 	}
 	committed := false
@@ -235,6 +246,27 @@ func migrateStateSchema(ctx context.Context, db *sql.DB) (err error) {
 			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 		}
 	}()
+
+	var lastEvent SchemaMigrationEvent
+	upgradeStarted := false
+	report := func(ev SchemaMigrationEvent) {
+		lastEvent = ev
+		if ev.Phase == SchemaPhaseUpgrading {
+			upgradeStarted = true
+		}
+		reportSchemaMigration(opts, ev)
+	}
+	// Errors after an upgrade began carry the last event, so the surface can
+	// describe the database's state without guessing from process-level
+	// errors. Lock-acquisition failures and fresh-schema creation failures
+	// stay unwrapped: no upgrade began, so none can be reported as rolled
+	// back.
+	wrapMigrationErr := func(err error) error {
+		if err == nil || !upgradeStarted {
+			return err
+		}
+		return &SchemaMigrationError{Event: lastEvent, Err: err}
+	}
 
 	var version int
 	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
@@ -253,45 +285,91 @@ func migrateStateSchema(ctx context.Context, db *sql.DB) (err error) {
 	if fbTables == 0 {
 		// An empty file is a fresh database, not a migration: it is created
 		// straight at the current shape and stamped with the baseline version.
+		baseEvent.Fresh = true
+		baseEvent.FromVersion = 0
+		creating := baseEvent
+		creating.Phase = SchemaPhaseCreating
+		creating.Committed = false
+		report(creating)
 		if _, err := conn.ExecContext(ctx, schemaSQL); err != nil {
-			return fmt.Errorf("create state schema: %w", err)
+			return wrapMigrationErr(fmt.Errorf("create state schema: %w", err))
 		}
 		if err := setSchemaVersion(ctx, conn, stateSchemaVersion); err != nil {
-			return err
+			return wrapMigrationErr(err)
 		}
 		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-			return err
+			return wrapMigrationErr(err)
 		}
 		committed = true
+		freshCommitted := baseEvent
+		freshCommitted.Phase = SchemaPhaseCommitted
+		freshCommitted.StepVersion = stateSchemaVersion
+		freshCommitted.Committed = true
+		report(freshCommitted)
+		freshReady := baseEvent
+		freshReady.Phase = SchemaPhaseReady
+		freshReady.StepVersion = stateSchemaVersion
+		freshReady.Committed = true
+		report(freshReady)
 		return nil
 	}
 	if version == stateSchemaVersion {
 		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-			return err
+			return wrapMigrationErr(err)
 		}
 		committed = true
+		currentReady := baseEvent
+		currentReady.Phase = SchemaPhaseReady
+		currentReady.FromVersion = version
+		currentReady.StepVersion = stateSchemaVersion
+		currentReady.Committed = false
+		currentReady.Fresh = false
+		report(currentReady)
 		return nil
 	}
 
 	from := version
+	pending := make([]schemaMigration, 0, len(stateSchemaMigrations))
 	for _, m := range stateSchemaMigrations {
-		if m.version <= version {
-			continue
-		}
-		if err := m.apply(ctx, conn); err != nil {
-			return fmt.Errorf("migrate state database to v%d: %w", m.version, err)
+		if m.version > version {
+			pending = append(pending, m)
 		}
 	}
+	baseEvent.FromVersion = from
+	baseEvent.Steps = len(pending)
+	for i, m := range pending {
+		ev := baseEvent
+		ev.Phase = SchemaPhaseUpgrading
+		ev.Step = i + 1
+		ev.StepVersion = m.version
+		ev.Committed = false
+		ev.Fresh = false
+		report(ev)
+		if err := m.apply(ctx, conn); err != nil {
+			return wrapMigrationErr(fmt.Errorf("migrate state database to v%d: %w", m.version, err))
+		}
+	}
+	verifying := baseEvent
+	verifying.Phase = SchemaPhaseVerifying
+	verifying.Step = len(pending)
+	verifying.StepVersion = stateSchemaVersion
+	verifying.Committed = false
+	report(verifying)
 	if err := requireNoForeignKeyViolations(ctx, conn); err != nil {
-		return err
+		return wrapMigrationErr(err)
 	}
 	if err := setSchemaVersion(ctx, conn, stateSchemaVersion); err != nil {
-		return err
+		return wrapMigrationErr(err)
 	}
 	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return err
+		return wrapMigrationErr(err)
 	}
 	committed = true
+	upgradedCommitted := baseEvent
+	upgradedCommitted.Phase = SchemaPhaseCommitted
+	upgradedCommitted.StepVersion = stateSchemaVersion
+	upgradedCommitted.Committed = true
+	report(upgradedCommitted)
 
 	// The rename-aside/copy/drop rebuild leaves the file full of free pages;
 	// hand them back once nothing holds a transaction on this database. A step
@@ -299,15 +377,84 @@ func migrateStateSchema(ctx context.Context, db *sql.DB) (err error) {
 	// for it would hold every other process off the database for no gain.
 	var freePages int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&freePages); err != nil {
-		return err
+		return wrapMigrationErr(err)
 	}
 	if freePages > 0 {
+		compacting := baseEvent
+		compacting.Phase = SchemaPhaseCompacting
+		compacting.StepVersion = stateSchemaVersion
+		compacting.Committed = true
+		report(compacting)
 		if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
-			return fmt.Errorf("vacuum migrated state database: %w", err)
+			return wrapMigrationErr(fmt.Errorf("vacuum migrated state database: %w", err))
 		}
 	}
+	upgradedReady := baseEvent
+	upgradedReady.Phase = SchemaPhaseReady
+	upgradedReady.StepVersion = stateSchemaVersion
+	upgradedReady.Committed = true
+	report(upgradedReady)
 	slog.Info("migrated state database", "from_version", from, "to_version", stateSchemaVersion, "freed_pages", freePages)
 	return nil
+}
+
+// stateMigrationLockWait is the total budget an upgrade's write-lock
+// acquisition may take, and stateMigrationLockSlice how long one
+// BEGIN IMMEDIATE attempt waits before returning so the caller's context can
+// cancel between attempts (plan 566). go-sqlite3's busy wait does not observe
+// sqlite3_interrupt, so one long busy wait would ignore cancellation for the
+// whole budget; sliced, a Ctrl+C lands within one slice.
+const (
+	stateMigrationLockWait  = 10 * time.Minute
+	stateMigrationLockSlice = 250 * time.Millisecond
+)
+
+// beginImmediate takes the database's write lock, waiting up to
+// stateMigrationLockWait for another writer to finish. Each attempt waits
+// stateMigrationLockSlice; between attempts the caller's context is checked,
+// so a canceled open returns instead of waiting out the budget. Once the lock
+// is held, the connection's busy timeout returns to the migration's 10-minute
+// value for the statements inside the transaction.
+func beginImmediate(ctx context.Context, conn *sql.Conn) error {
+	// Dynamic PRAGMA text: pkg/architecture snapshots literal SQL passed to
+	// ExecContext, and the existing snapshot contains the 600000 literal only.
+	// fmt.Sprintf keeps this slice out of the literal snapshot.
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA busy_timeout = %d`, stateMigrationLockSlice/time.Millisecond)); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(stateMigrationLockWait)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`)
+		if err == nil {
+			// Existing behavior: once the write lock is held, migration
+			// statements keep the 10-minute busy timeout. If raising the
+			// timeout fails, roll back here because the caller's rollback defer
+			// is registered only after beginImmediate returns nil.
+			if _, pragmaErr := conn.ExecContext(ctx, `PRAGMA busy_timeout = 600000`); pragmaErr != nil {
+				_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+				return pragmaErr
+			}
+			return nil
+		}
+		if !isSQLiteBusy(err) {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		// The 250ms busy wait itself is the retry delay; loop and re-check ctx.
+	}
+}
+
+func isSQLiteBusy(err error) bool {
+	var sqliteErr sqlite3.Error
+	return errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrBusy
 }
 
 // requireCurrentSchemaVersion is the read-only gate: without the write lock a

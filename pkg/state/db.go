@@ -88,7 +88,7 @@ func Open(ctx context.Context, absSQLitePath string, opts *OpenOptions) (*sql.DB
 		}
 		return db, nil
 	}
-	if err := migrateStateSchema(ctx, db); err != nil {
+	if err := migrateStateSchema(ctx, db, opts); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate state schema: %w", err)
 	}
@@ -174,7 +174,7 @@ func finishOpen(ctx context.Context, db *sql.DB, dialect dbx.Dialect, opts *Open
 		}
 		return db, nil
 	}
-	if err := migrateStateSchema(ctx, db); err != nil {
+	if err := migrateStateSchema(ctx, db, opts); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate state schema: %w", err)
 	}
@@ -265,6 +265,12 @@ func StateDBPath(home string) string {
 // configuration file names — "" for the home's own SQLite file.
 func OpenStateFromHome(ctx context.Context, home string, databaseURL string) (*sql.DB, error) {
 	return OpenFromConfig(ctx, home, databaseURL, nil)
+}
+
+// OpenStateFromHomeWithOptions is OpenStateFromHome with writable-open options
+// such as schema migration observations.
+func OpenStateFromHomeWithOptions(ctx context.Context, home string, databaseURL string, opts *OpenOptions) (*sql.DB, error) {
+	return OpenFromConfig(ctx, home, databaseURL, opts)
 }
 
 // testDatabaseURLVar names the MySQL or PostgreSQL server the dialect tests
@@ -371,6 +377,9 @@ type OpenOptions struct {
 	// and DDL operations. Use for status/query commands that should not block on
 	// or modify the schema.
 	ReadOnly bool
+	// OnSchemaMigration is called synchronously while a writable open inspects
+	// or upgrades the schema. It must not block. Nil is a no-op.
+	OnSchemaMigration func(SchemaMigrationEvent)
 }
 
 // dbtx is the shared query surface of *sql.DB and *sql.Tx, so a write path

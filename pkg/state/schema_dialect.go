@@ -68,22 +68,88 @@ var (
 // One migration lock covers the whole run so two processes starting at once
 // cannot create or migrate the schema twice; it is a different lock from the
 // write lock, so an ordinary writer never waits on a migration.
-func migrateDialectSchema(ctx context.Context, db *sql.DB, dialect dbx.Dialect) error {
+//
+// Stages are reported through the open's OnSchemaMigration observer (plan
+// 566): checking covers the wait behind another process's migration lock.
+// MySQL and PostgreSQL have no Verifying or Compacting phase — their DDL is
+// not transactional, so there is no rollback to verify and no VACUUM.
+func migrateDialectSchema(ctx context.Context, db *sql.DB, dialect dbx.Dialect, opts *OpenOptions) error {
+	baseEvent := SchemaMigrationEvent{Dialect: dialect.String(), ToVersion: stateSchemaVersion}
+	reportSchemaMigration(opts, SchemaMigrationEvent{
+		Phase:     SchemaPhaseChecking,
+		Dialect:   baseEvent.Dialect,
+		ToVersion: baseEvent.ToVersion,
+	})
 	release, err := dbx.AcquireMigrationLock(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer release()
 
+	var lastEvent SchemaMigrationEvent
+	upgradeStarted := false
+	report := func(ev SchemaMigrationEvent) {
+		lastEvent = ev
+		if ev.Phase == SchemaPhaseUpgrading {
+			upgradeStarted = true
+		}
+		reportSchemaMigration(opts, ev)
+	}
+	// The dialect engines commit DDL as it goes and write the version row
+	// last, so a failure mid-upgrade is not a rollback: the error carries the
+	// failed step, and the surface must not claim one. Fresh-schema creation
+	// errors stay unwrapped: no upgrade began.
+	wrapMigrationErr := func(err error) error {
+		if err == nil || !upgradeStarted {
+			return err
+		}
+		return &SchemaMigrationError{Event: lastEvent, Err: err}
+	}
+
 	var tables int
 	if err := db.QueryRowContext(ctx, fbTableCountSQL.For(dialect)).Scan(&tables); err != nil {
 		return fmt.Errorf("count state tables: %w", err)
 	}
 	if tables == 0 {
-		if err := createDialectSchema(ctx, db, dialect); err != nil {
+		// A new database starts at the current shape: no migration ran, so
+		// the surface must not describe creation as an upgrade. The script
+		// runs one statement at a time and not in a transaction because MySQL
+		// commits DDL as it goes; the migration lock is what keeps a second
+		// process out, and a failure part way through leaves a database
+		// missing its version row, which the next open reports instead of
+		// migrating a half-built schema.
+		baseEvent.Fresh = true
+		baseEvent.FromVersion = 0
+		script, err := dialectSchemaFor(dialect)
+		if err != nil {
 			return err
 		}
-		return writeDialectSchemaVersion(ctx, db, dialect, stateSchemaVersion)
+		statements := splitSQLStatements(script)
+		for i, stmt := range statements {
+			creating := baseEvent
+			creating.Phase = SchemaPhaseCreating
+			creating.Step = i + 1
+			creating.Steps = len(statements)
+			creating.Committed = false
+			report(creating)
+			if _, err := db.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("create state schema: %w", err)
+			}
+		}
+		if err := writeDialectSchemaVersion(ctx, db, dialect, stateSchemaVersion); err != nil {
+			return err
+		}
+		freshCommitted := baseEvent
+		freshCommitted.Phase = SchemaPhaseCommitted
+		freshCommitted.StepVersion = stateSchemaVersion
+		freshCommitted.Committed = true
+		report(freshCommitted)
+		freshReady := baseEvent
+		freshReady.Phase = SchemaPhaseReady
+		freshReady.StepVersion = stateSchemaVersion
+		freshReady.Committed = true
+		report(freshReady)
+		return nil
 	}
 
 	version, err := readDialectSchemaVersion(ctx, db, dialect)
@@ -91,6 +157,13 @@ func migrateDialectSchema(ctx context.Context, db *sql.DB, dialect dbx.Dialect) 
 		return err
 	}
 	if version == stateSchemaVersion {
+		currentReady := baseEvent
+		currentReady.Phase = SchemaPhaseReady
+		currentReady.FromVersion = version
+		currentReady.StepVersion = stateSchemaVersion
+		currentReady.Committed = false
+		currentReady.Fresh = false
+		report(currentReady)
 		return nil
 	}
 	if version > stateSchemaVersion {
@@ -99,41 +172,48 @@ func migrateDialectSchema(ctx context.Context, db *sql.DB, dialect dbx.Dialect) 
 	if err := requireDialectMigrations(stateSchemaMigrations, version); err != nil {
 		return err
 	}
+	pending := make([]schemaMigration, 0, len(stateSchemaMigrations))
+	for _, m := range stateSchemaMigrations {
+		if m.version > version {
+			pending = append(pending, m)
+		}
+	}
+	baseEvent.FromVersion = version
+	baseEvent.Steps = len(pending)
 	conn, err := dbx.Conn(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	for _, m := range stateSchemaMigrations {
-		if m.version <= version {
-			continue
-		}
+	for i, m := range pending {
+		ev := baseEvent
+		ev.Phase = SchemaPhaseUpgrading
+		ev.Step = i + 1
+		ev.StepVersion = m.version
+		ev.Committed = false
+		ev.Fresh = false
+		report(ev)
 		apply := m.applyMySQL
 		if dialect == dbx.Postgres {
 			apply = m.applyPostgres
 		}
 		if err := apply(ctx, conn); err != nil {
-			return fmt.Errorf("migrate state database to v%d: %w", m.version, err)
+			return wrapMigrationErr(fmt.Errorf("migrate state database to v%d: %w", m.version, err))
 		}
 	}
-	return writeDialectSchemaVersion(ctx, db, dialect, stateSchemaVersion)
-}
-
-// createDialectSchema runs the dialect script one statement at a time. It does
-// not run in a transaction because MySQL commits DDL as it goes; the migration
-// lock is what keeps a second process out, and a failure part way through
-// leaves a database missing its version row, which the next open reports
-// instead of migrating a half-built schema.
-func createDialectSchema(ctx context.Context, db *sql.DB, dialect dbx.Dialect) error {
-	script, err := dialectSchemaFor(dialect)
-	if err != nil {
-		return err
+	if err := writeDialectSchemaVersion(ctx, db, dialect, stateSchemaVersion); err != nil {
+		return wrapMigrationErr(err)
 	}
-	for _, stmt := range splitSQLStatements(script) {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("create state schema: %w", err)
-		}
-	}
+	upgradedCommitted := baseEvent
+	upgradedCommitted.Phase = SchemaPhaseCommitted
+	upgradedCommitted.StepVersion = stateSchemaVersion
+	upgradedCommitted.Committed = true
+	report(upgradedCommitted)
+	upgradedReady := baseEvent
+	upgradedReady.Phase = SchemaPhaseReady
+	upgradedReady.StepVersion = stateSchemaVersion
+	upgradedReady.Committed = true
+	report(upgradedReady)
 	return nil
 }
 
