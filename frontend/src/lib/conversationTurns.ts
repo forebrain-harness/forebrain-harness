@@ -44,7 +44,6 @@ export type TurnActivity =
    *  lifecycle line a cancelled run's placeholder content becomes. */
   | { kind: 'notice'; key: string; message: ChatMessage; text: string }
   | { kind: 'image-refusal'; key: string; message: ChatMessage }
-  | { kind: 'turn-diff'; key: string; message: ChatMessage }
   | { kind: 'plan-update'; key: string; message: ChatMessage; plan: PlanUpdateData }
   | { kind: 'execution-plan'; key: string; message: ChatMessage; plan: PlanBlock }
 
@@ -230,7 +229,6 @@ export function createConversationTurnProjector(): ConversationTurnProjector {
           })
         }
       }
-      if (message.turnDiffs?.length) out.push({ kind: 'turn-diff', key: `diff:${mid}`, message })
     } else if (message.role === 'notice') {
       if (message.imageRefusal) out.push({ kind: 'image-refusal', key: `refusal:${mid}`, message })
       else out.push({ kind: 'notice', key: `notice:${mid}`, message, text: String(message.content ?? '') })

@@ -78,7 +78,6 @@
               :live="entry.turn.live"
               :session-id="sessionId"
               :scope="scope"
-              :project-root="projectRoot"
               :project-type="projectType"
               :deliverables="deliverablesOf(entry.turn)"
               :subagent-call-tasks="subagentCallTasks"

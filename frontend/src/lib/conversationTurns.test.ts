@@ -40,7 +40,7 @@ describe('conversation turn projector (plan 563)', () => {
     expect(turn.answerOwner?.id).toBe('a1')
   })
 
-  it('folds every activity of one prompt into one turn: thinking, intermediate prose, peer letter, diff, answer outside', () => {
+  it('folds every activity of one prompt into one turn: thinking, intermediate prose, peer letter, answer outside', () => {
     const projector = createConversationTurnProjector()
     const turn = turnsOf(projector.project([
       user(),
@@ -49,7 +49,6 @@ describe('conversation turn projector (plan 563)', () => {
       assistant({
         id: 'a2', rowId: 4, runId: 'r1', content: '最终答复', completedNormally: true, workedDurationMs: 12000,
         blocks: [prose('最终答复')],
-        turnDiffs: [{ path: '/repo/a.vue', status: 'updated', added: 2, deleted: 1 }],
       }),
     ]))[0]
     expect(foldCount(turn)).toBe(1)
@@ -60,7 +59,6 @@ describe('conversation turn projector (plan 563)', () => {
     const fold = turn.segments.find((segment) => segment.kind === 'fold')
     const items = fold?.kind === 'fold' ? fold.runs.flatMap((run) => run.items) : []
     expect(items.some((item) => item.kind === 'peer')).toBe(true)
-    expect(items.some((item) => item.kind === 'turn-diff')).toBe(true)
     // The fold names the second assistant prose as its answer — the surface
     // skips `fold.answer` while drawing the runs — so only the intermediate
     // prose is drawn on the line.
@@ -149,7 +147,7 @@ describe('conversation turn projector (plan 563)', () => {
     expect(notice && notice.kind === 'notice' ? notice.text : '').toBe('已取消')
   })
 
-  it('adds the latest plan update and the turn diff as typed activities in message order', () => {
+  it('adds the latest plan update as a typed activity in message order', () => {
     const projector = createConversationTurnProjector()
     const turn = turnsOf(projector.project([
       user(),
@@ -161,11 +159,10 @@ describe('conversation turn projector (plan 563)', () => {
           { title: 'now', items: [] },
         ],
         planBlocks: [{ plan: { question: 'q', steps: [] } as never }],
-        turnDiffs: [{ path: '/repo/a.vue', status: 'updated', added: 1, deleted: 0 }],
       }),
     ]))[0]
     expect(turn.activities.map((activity) => activity.kind)).toEqual([
-      'execution-plan', 'plan-update', 'block', 'block', 'turn-diff',
+      'execution-plan', 'plan-update', 'block', 'block',
     ])
     const update = turn.activities.find((activity): activity is Extract<TurnActivity, { kind: 'plan-update' }> => activity.kind === 'plan-update')
     expect(update?.plan.title).toBe('now')

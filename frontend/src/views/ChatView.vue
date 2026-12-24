@@ -191,7 +191,6 @@
                         :live="entry.turn.live"
                         :session-id="sessionId"
                         :scope="workbenchScope"
-                        :project-root="sessionProject?.root ?? ''"
                         :project-type="String(sessionInfo?.projectType ?? sessionProject?.projectType ?? '')"
                         :deliverables="deliverablesOf(entry.turn)"
                         :subagent-call-tasks="subagentCallTasks"

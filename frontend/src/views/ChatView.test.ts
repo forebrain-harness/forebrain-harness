@@ -2190,8 +2190,7 @@ describe('ChatView activity line', () => {
       { id: 'p1', rowId: 3, role: 'user', origin: 'peer', runId: 'r1', beginsConversationTurn: false, content: '', peerFromName: 'reviewer', peerMark: 'rv', peerTone: 1, peerBody: '评审意见' },
       { id: 'a2', rowId: 4, role: 'assistant', runId: 'r1', content: '最终答复', completedNormally: true,
         workedDurationMs: 12000, runFinishedAt: '2026-12-22T08:00:00Z', artifacts: written ? [written] : [],
-        blocks: [{ kind: 'assistant', text: '最终答复', open: false }],
-        turnDiffs: [{ path: 'editors/vscode/webview/src/App.vue', status: 'updated', added: 2, deleted: 1 }] },
+        blocks: [{ kind: 'assistant', text: '最终答复', open: false }] },
     ]
     const wrapper = await mountView()
     await flushPromises()
@@ -2201,7 +2200,6 @@ describe('ChatView activity line', () => {
     await vi.waitFor(() => expect(answers[0]!.text()).toContain('最终答复'))
     expect(answers[0]!.element.closest('.activity-fold')).toBeNull()
     const fold = wrapper.get('[data-testid="activity-fold"]')
-    expect(fold.find('[data-testid="diff-view"]').exists()).toBe(true)
     expect(fold.find('[data-testid^="peer-message-"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="artifact-list"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="activity-fold"] [data-testid="artifact-list"]').exists()).toBe(false)

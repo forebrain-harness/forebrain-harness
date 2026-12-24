@@ -136,14 +136,6 @@
                       </div>
                     </div>
                   </ActivityStep>
-                  <ActivityStep v-else-if="activity.kind === 'turn-diff'" :node="null">
-                    <DiffView
-                      :files="activity.message.turnDiffs ?? []"
-                      :summary="t('chat.turnDiffs')"
-                      :total-lines="diffTotalLines(activity.message)"
-                      :root="projectRoot"
-                    />
-                  </ActivityStep>
                 </template>
               </template>
             </ActivityLine>
@@ -188,7 +180,6 @@ import ActivityStep from '@/components/chat/ActivityStep.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
 import ArtifactList from '@/components/chat/ArtifactList.vue'
 import CompactionCard from '@/components/chat/CompactionCard.vue'
-import DiffView from '@/components/DiffView.vue'
 import ExecutionPlanCard from '@/components/chat/ExecutionPlanCard.vue'
 import GoalLine from '@/components/chat/GoalLine.vue'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
@@ -219,8 +210,6 @@ const props = withDefaults(defineProps<{
   live: boolean
   sessionId: string | null
   scope: WorkspaceScope
-  /** The conversation project's root, so in-project paths read relative. */
-  projectRoot?: string
   projectType?: string
   /** The turn's delivered files, computed once by the parent. */
   deliverables: ArtifactView[]
@@ -232,7 +221,6 @@ const props = withDefaults(defineProps<{
   /** Whether deliverable rows offer a download link (false on local VS Code). */
   canDownloadDeliverable?: boolean
 }>(), {
-  projectRoot: '',
   projectType: '',
   activeAgentId: '',
   canSwitchModel: false,
@@ -294,10 +282,6 @@ const deliverableLabel = computed(() => {
   if (!rows.length) return ''
   return rows.every((row) => row.origin === 'plan') ? t('chat.artifactPlanGroup') : t('chat.artifactGroup')
 })
-
-function diffTotalLines(message: ChatMessage): number {
-  return (message.turnDiffs ?? []).reduce((sum, diff) => sum + (diff.added ?? 0) + (diff.deleted ?? 0), 0)
-}
 
 function failedAtOf(message: ChatMessage): number {
   const finished = message.runFinishedAt ? Date.parse(message.runFinishedAt) : Number.NaN

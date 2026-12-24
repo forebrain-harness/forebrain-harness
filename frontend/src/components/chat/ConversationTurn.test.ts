@@ -45,7 +45,6 @@ function mountTurn(turn: ConversationTurnModel, extra: Record<string, unknown> =
       live: turn.live,
       sessionId: 's-1',
       scope: {},
-      projectRoot: '/repo',
       projectType: 'coding',
       deliverables: [],
       subagentCallTasks: new Map(),
@@ -79,7 +78,6 @@ describe('ConversationTurn (plan 563)', () => {
       {
         id: 'a2', rowId: 8, role: 'assistant', runId: 'r1', content: '最终答复', completedNormally: true,
         workedDurationMs: 12000, runFinishedAt: '2026-12-22T08:00:00Z', blocks: [prose('最终答复')],
-        turnDiffs: [{ path: '/repo/src/App.vue', status: 'updated', added: 2, deleted: 1 }],
       },
     ]
     const turn = turnsOf(messages)[0]
@@ -92,7 +90,6 @@ describe('ConversationTurn (plan 563)', () => {
       '[data-testid="process-exit-card"]',
       '[data-testid="image-refused-notice"]',
       '[data-testid="thread-notice"]',
-      '[data-testid="diff-view"]',
     ]) {
       expect(wrapper.find(selector).exists(), selector).toBe(true)
       expect(inFold(wrapper, selector), `${selector} inside the fold`).toBe(true)

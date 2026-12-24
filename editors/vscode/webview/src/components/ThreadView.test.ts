@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import { mount } from '@vue/test-utils'
 import ThreadView from './ThreadView.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
-import DiffView from '@/components/DiffView.vue'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
 import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
@@ -52,7 +51,7 @@ describe('the webview turn structure (plan 563)', () => {
     return mount(ThreadView, { props: { ...base, messages, ...props } })
   }
 
-  it('folds one prompt’s peer letter, two assistant fragments and turn diff into one fold', async () => {
+  it('folds one prompt’s peer letter and two assistant fragments into one fold', async () => {
     const wrapper = mountWith([
       prompt(),
       { id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: '中间汇报', blocks: [
@@ -61,13 +60,12 @@ describe('the webview turn structure (plan 563)', () => {
       ] },
       { id: 'p1', rowId: 3, role: 'user', origin: 'peer', runId: 'r1', beginsConversationTurn: false, content: '',
         peerFromName: 'reviewer', peerMark: 'rv', peerTone: 1, peerBody: '评审意见' },
-      final({ turnDiffs: [{ path: '/repo/App.vue', status: 'updated', added: 2, deleted: 1, hunks: [] }] }),
+      final(),
     ])
     const folds = wrapper.findAll('[data-testid="activity-fold"]')
     expect(folds).toHaveLength(1)
     // Every non-final card is a descendant of the fold's activity line.
     expect(folds[0]!.find('[data-testid^="peer-message-"]').exists()).toBe(true)
-    expect(folds[0]!.find('[data-testid="diff-view"]').exists()).toBe(true)
     // Only the settled final answer is outside it.
     const answers = wrapper.findAll('.turn-answer')
     expect(answers).toHaveLength(1)
@@ -458,13 +456,6 @@ describe('the webview thread', () => {
     // Never the reader's bubble, and never the raw reminder.
     expect(wrapper.find('.wv-user-bubble').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('<system-reminder>')
-  })
-
-  it('hands the turn diff to the shared diff view', () => {
-    const wrapper = threadOf(messageWith([], {
-      turnDiffs: [{ path: 'a.go', summary: 'a.go', added: 2, deleted: 1, hunks: [] }],
-    }))
-    expect(wrapper.findComponent(DiffView).exists()).toBe(true)
   })
 
   it('renders a slash notice with its picker and chooses through the parent', async () => {
