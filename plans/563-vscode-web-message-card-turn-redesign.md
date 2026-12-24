@@ -1,6 +1,6 @@
 # Plan 563: Rebuild web and VS Code message cards around one turn activity line
 
-- **Generated and delivered by**: qoqo/Kimi-K3.1-Pro@max
+- **Generated and delivered by**: alibaba/deepseek-v4.1-flash-1017@xhigh
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
@@ -661,3 +661,27 @@ WIP, preserve it and report rather than reverting.
   Code GUI screenshot was captured. Pixel evidence is the real Vue ThreadView in
   Chrome plus real Web E2E; after merging/installing, the owner should do the
   final VS Code sidebar visual pass.
+
+### Follow-up 2026-12-24: the turn diff card is gone (owner decision)
+
+The owner's later question — whether the 「本轮变更」 card still earned its place
+— was answered by removing it, and this section supersedes every step above
+that puts a diff card inside the fold (`Ordered tasks` step 5/§306, the
+`DiffView.vue` scope item, and the pain-point rows about its header and dark
+styling). The card repeated what two other surfaces already carry: the delivery
+group's rows hold the same `+added/−deleted` counts, and the workbench changes
+page holds the session-level rewind ledger.
+
+What the removal kept: `turnDiffTotals` still aggregates `message.turnDiffs`
+inside `deliverablesForConversationTurn`, so the delivered rows keep their
+counts and the ledger is untouched; only the fold card, its renderer, its
+locale string and the `projectRoot` prop it alone fed are gone. Both surfaces
+still draw a turn through the one shared `ConversationTurn`, so no VS Code-only
+switch was added.
+
+Landed as dev `d9fa617d` (11 files, +6/−431, not pushed). Gates: frontend
+typecheck plus 219 files / 2098 tests and a production build; webview typecheck
+plus 13 files / 211 tests (one fewer than the 212 recorded above, the deleted
+diff-view case) and a production build. Not done: a real browser or VS Code
+session carrying turn diffs, so the card's absence rests on the mounted render
+trees rather than on eye.
