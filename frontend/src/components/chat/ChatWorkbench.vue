@@ -108,7 +108,7 @@
            conversation changed, the workshop shows the draft against the
            current version. -->
       <slot v-else-if="active === 'changes'" name="changes">
-        <ChangedFilesTab :scope="scope" />
+        <ChangedFilesTab :scope="scope" :streaming="streaming" :root-path="rootPath" />
       </slot>
       <slot v-else :name="active" />
     </div>

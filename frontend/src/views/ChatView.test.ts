@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { config, flushPromises, mount } from '@vue/test-utils'
 import tip from '@/directives/tip'
 import { createRouter, createMemoryHistory } from 'vue-router'
-import { nextTick, type Ref } from 'vue'
+import { defineComponent, nextTick, type Ref } from 'vue'
 
 import { setLocale } from '@/locales'
 import { InlineTeleport } from '@/test-utils/portal'
@@ -1684,6 +1684,69 @@ describe('ChatView rewind to a message (plan 033)', () => {
     await chatOnly!.trigger('click')
     await nextTick()
     expect(wrapper.find('.rw-files').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+// The workbench's 变更文件 tab follows the savepoint gate (plan 565): batch
+// conversations and sessions whose project cannot rewind files hide it, an
+// office conversation with a live root keeps it.
+describe('ChatView workbench changes tab follows the savepoint gate', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.clearAllMocks()
+    ;(fake as { messages: { value: unknown[] } }).messages.value = []
+    useWorkbench().open.value = false
+  })
+
+  // The recording stub declares exactly the prop this test reads, so the
+  // binding ChatView passes is what the assertion sees.
+  const benchSpy = defineComponent({
+    props: { hideChanges: { type: Boolean, default: false } },
+    template: '<aside data-testid="bench-spy" />',
+  })
+
+  async function mountWithSession(sessionType: string | undefined, savepointSupported: boolean | undefined) {
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', role: 'user', content: 'rewind to me please', rowId: 11 },
+      { id: 'a1', role: 'assistant', content: 'answered' },
+    ]
+    vi.spyOn(forebrainApi, 'chatSession').mockResolvedValue({
+      id: 's1',
+      title: 't',
+      projectType: sessionType,
+      savepointSupported,
+      project: { id: 'p1', name: 'p', root: '/work/proj' },
+    } as never)
+    const wrapper = await mountView({ ChatWorkbench: benchSpy })
+    await flushPromises()
+    // The mount's own route watch closes the column for a bare address; the
+    // person's click (and this test) open it afterwards.
+    useWorkbench().open.value = true
+    await flushPromises()
+    await nextTick()
+    return wrapper
+  }
+
+  it('hides the tab for an office session whose scope cannot rewind files', async () => {
+    const wrapper = await mountWithSession('office', false)
+    const bench = wrapper.find('[data-testid="bench-spy"]')
+    expect(bench.exists()).toBe(true)
+    expect(wrapper.findComponent(benchSpy)!.props('hideChanges')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the tab for an office session that can rewind files', async () => {
+    const wrapper = await mountWithSession('office', true)
+    expect(wrapper.find('[data-testid="bench-spy"]').exists()).toBe(true)
+    expect(wrapper.findComponent(benchSpy)!.props('hideChanges')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('hides the tab for a batch session', async () => {
+    const wrapper = await mountWithSession('batch', true)
+    expect(wrapper.find('[data-testid="bench-spy"]').exists()).toBe(true)
+    expect(wrapper.findComponent(benchSpy)!.props('hideChanges')).toBe(true)
     wrapper.unmount()
   })
 })

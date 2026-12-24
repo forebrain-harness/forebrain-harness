@@ -47,6 +47,12 @@
             </div>
           </div>
           <span class="hint">{{ t('chat.rewindTerminalNote') }}</span>
+          <div v-if="gaps.length" class="rw-gaps" data-testid="rewind-gaps">
+            <div class="cap">{{ t('chat.rewindGapsTitle', { n: gaps.length }) }}</div>
+            <ul class="rw-gaps-list">
+              <li v-for="g in gaps" :key="g.path" class="mono">{{ g.path }}</li>
+            </ul>
+          </div>
         </template>
         <span v-if="mode !== 'code'" class="hint">{{ t('chat.rewindChatNote') }}</span>
         <span v-if="error" class="err">{{ error }}</span>
@@ -63,7 +69,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { Checkbox } from '@repo/shadcn-vue/components/ui/checkbox'
 import { Label } from '@repo/shadcn-vue/components/ui/label'
@@ -72,18 +78,23 @@ import type { RewindPreview } from '@/lib/api'
 
 /**
  * The confirm dialog a "rewind to here" opens (plan 033), matching the
- * prototype's rewindModal(): the message's text, the three modes, the files a
- * code restore would touch with a checkbox each, and the two notes. Restoring
- * emits the chosen mode and the paths the user left unchecked.
+ * prototype's rewindModal(): the message's text, the modes, the files a code
+ * restore would touch with a checkbox each, the two notes, and the changed
+ * paths a restore cannot cover. Restoring emits the chosen mode and the paths
+ * the user left unchecked. A conversation whose project cannot rewind files
+ * (savepointSupported false) offers the conversation alone.
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** The anchor message's text, shown so the user knows what they picked. */
   message: string
   /** The preview the server returned, or null while it loads. */
   preview: RewindPreview | null
   busy?: boolean
   error?: string
-}>()
+  /** False offers the conversation alone; default true keeps every
+   *  existing caller's behaviour. */
+  savepointSupported?: boolean
+}>(), { busy: false, error: '', savepointSupported: true })
 
 const emit = defineEmits<{
   (e: 'restore', payload: { mode: 'both' | 'chat' | 'code'; keepPaths: string[] }): void
@@ -92,14 +103,24 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const modes: Array<{ value: 'both' | 'chat' | 'code'; label: I18nKey }> = [
+const allModes: Array<{ value: 'both' | 'chat' | 'code'; label: I18nKey }> = [
   { value: 'both', label: 'chat.rewindModeBoth' },
   { value: 'chat', label: 'chat.rewindModeChat' },
   { value: 'code', label: 'chat.rewindModeCode' },
 ]
 
+const modes = computed(() => (props.savepointSupported ? allModes : allModes.filter((m) => m.value === 'chat')))
+
 const mode = ref<'both' | 'chat' | 'code'>('both')
+watch(
+  () => props.savepointSupported,
+  (ok) => {
+    if (!ok) mode.value = 'chat'
+  },
+  { immediate: true },
+)
 const files = computed(() => props.preview?.files ?? [])
+const gaps = computed(() => props.preview?.gaps ?? [])
 // Paths the user unchecked: the code half must leave them alone.
 const keep = ref<string[]>([])
 
@@ -288,6 +309,22 @@ function toggle(path: string) {
 .hint {
   font-size: 12px;
   color: var(--forebrain-muted-text);
+}
+.rw-gaps .cap {
+  font-size: 12px;
+  color: var(--forebrain-muted-text);
+}
+.rw-gaps-list {
+  max-height: 120px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: var(--forebrain-muted-text);
+  overflow-wrap: anywhere;
+}
+.rw-gaps-list .mono {
+  font-family: var(--forebrain-mono-font);
 }
 .err {
   font-size: 12px;

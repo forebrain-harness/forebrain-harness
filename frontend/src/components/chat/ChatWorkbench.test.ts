@@ -47,7 +47,7 @@ function stubApi() {
     byTool: {},
   })
   vi.spyOn(forebrainApi, 'sessionContext').mockResolvedValue({})
-  vi.spyOn(forebrainApi, 'sessionFileChanges').mockResolvedValue([])
+  vi.spyOn(forebrainApi, 'sessionFileChanges').mockResolvedValue({ files: [], gaps: [], savepointSupported: true })
   vi.spyOn(forebrainApi, 'workspaceTree').mockResolvedValue({ path: '', records: [] })
 }
 

@@ -1183,3 +1183,64 @@ describe('the webview processes page (plan 520)', () => {
     expect(host.find('[data-testid="processes-close"]').exists()).toBe(true)
   })
 })
+
+// The workbench's 变更文件 tab follows the savepoint gate (plan 565): a
+// session whose project cannot rewind files hides it, one that can keeps it —
+// the same rule the web applies. The session detail route answers in its
+// snake_case wire shape; the axios interceptor camel-cases it.
+describe('the workbench changes tab follows the savepoint gate', () => {
+  function pushSessionDetail(savepointSupported: boolean, projectType: string) {
+    routes.length = 0
+    routes.push(
+      {
+        prefix: '/api/chat/sessions/s-9',
+        body: {
+          id: 's-9',
+          title: 't',
+          project_type: projectType,
+          savepoint_supported: savepointSupported,
+          project: { id: 'p1', name: 'p', root: '/repo', project_type: projectType },
+        },
+      },
+      { prefix: '/api/chat/sessions/s-9/messages', body: [] },
+      { prefix: '/api/agents/roster', body: { records: [] } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/v1/projects', body: { records: [] } },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+    )
+  }
+
+  async function openWorkbench() {
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    await wrapper.get('[data-testid="header-workbench"]').trigger('click')
+    await settle()
+    return wrapper
+  }
+
+  it('hides the changes tab for an office session whose scope cannot rewind files', async () => {
+    pushSessionDetail(false, 'office')
+    const wrapper = await openWorkbench()
+    const bench = wrapper.findComponent({ name: 'ChatWorkbench' })
+    expect(bench.exists(), 'the header opens the workbench').toBe(true)
+    expect(bench.props('hideChanges')).toBe(true)
+  })
+
+  it('keeps the changes tab for an office session that can rewind files', async () => {
+    pushSessionDetail(true, 'office')
+    const wrapper = await openWorkbench()
+    const bench = wrapper.findComponent({ name: 'ChatWorkbench' })
+    expect(bench.exists(), 'the header opens the workbench').toBe(true)
+    expect(bench.props('hideChanges')).toBe(false)
+  })
+
+  it('hides the changes tab for a batch session', async () => {
+    pushSessionDetail(true, 'batch')
+    const wrapper = await openWorkbench()
+    const bench = wrapper.findComponent({ name: 'ChatWorkbench' })
+    expect(bench.exists(), 'the header opens the workbench').toBe(true)
+    expect(bench.props('hideChanges')).toBe(true)
+  })
+})

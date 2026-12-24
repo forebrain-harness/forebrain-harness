@@ -593,7 +593,7 @@
         :scope="workbenchScope"
         :root-path="sessionProject?.root ?? ''"
         :requested-tab="workbench.requested.value"
-        :hide-changes="notACodeConversation"
+        :hide-changes="hideChangesTab"
         @requested-tab-shown="workbench.consumed()"
         @close="workbench.close()"
         @view="viewRoster"
@@ -634,6 +634,7 @@
         :preview="rewindPreview"
         :busy="rewindBusy"
         :error="rewindError"
+        :savepoint-supported="sessionInfo?.savepointSupported !== false"
         @restore="applyRewind"
         @cancel="closeRewind"
       />
@@ -838,11 +839,13 @@ const batchSession = computed(() => String(sessionInfo.value?.projectType ?? '')
  * composer's place, and the top bar offers only what a viewer may do.
  */
 const batchReadonly = computed(() => Boolean(batchTask.value) || batchSession.value)
-/** Office creative work and batch executions do not change the project's own
- *  files (owner 2026-10-27): their workbench offers no 变更文件 tab. */
-const notACodeConversation = computed(() => {
+/** The 变更文件 tab hides for a conversation that cannot hold a savepoint:
+ *  batch executions (owner 2026-10-27) and any session whose scope rewinds
+ *  the conversation alone. An office conversation with a live project root
+ *  now keeps the tab, because its rewinds restore files too. */
+const hideChangesTab = computed(() => {
   const type = String(sessionInfo.value?.projectType ?? '').trim().toLowerCase()
-  return type === 'office' || type === 'batch'
+  return type === 'batch' || sessionInfo.value?.savepointSupported === false
 })
 const batchModelLabel = computed(() => String(batchTask.value?.model ?? '').trim())
 
@@ -1095,7 +1098,11 @@ async function applyRewind(payload: { mode: 'both' | 'chat' | 'code'; keepPaths:
     await loadMessages(sid)
   } catch (cause) {
     const detail = getErrorMessage(cause)
-    rewindError.value = detail === 'session_busy' ? t('chat.rewindBusy') : detail
+    rewindError.value = detail === 'savepoint_unsupported'
+      ? t('chat.rewindUnsupported')
+      : detail === 'session_busy'
+        ? t('chat.rewindBusy')
+        : detail
   } finally {
     rewindBusy.value = false
   }

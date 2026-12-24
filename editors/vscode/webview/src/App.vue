@@ -316,7 +316,7 @@
       :scope="workbenchScope"
       :root-path="sessionInfo?.project?.root ?? ''"
       :requested-tab="workbench.requested.value"
-      :hide-changes="notACodeConversation"
+      :hide-changes="hideChangesTab"
       :hide-tree="true"
       @requested-tab-shown="workbench.consumed()"
       @close="workbench.close()"
@@ -372,6 +372,7 @@
       :preview="rewindPreview"
       :busy="rewindBusy"
       :error="rewindError"
+      :savepoint-supported="sessionInfo?.savepointSupported !== false"
       @restore="restoreRewind"
       @cancel="rewindOpen = false"
     />
@@ -1291,7 +1292,12 @@ async function restoreRewind(payload: { mode: 'both' | 'chat' | 'code'; keepPath
     composerRef.value?.restoreSubmission({ text: res.anchorText, attachments: [], mentionImages: [] })
     await stream.loadMessages(sid)
   } catch (cause) {
-    rewindError.value = getErrorMessage(cause)
+    const detail = getErrorMessage(cause)
+    rewindError.value = detail === 'savepoint_unsupported'
+      ? t('chat.rewindUnsupported')
+      : detail === 'session_busy'
+        ? t('chat.rewindBusy')
+        : detail
   } finally {
     rewindBusy.value = false
   }
@@ -1530,11 +1536,13 @@ function openSubagentDrawer() {
 }
 
 // ---- the workbench column ----
-/** Office creative work does not change the project's own files: its
- *  workbench offers no 变更文件 tab (the same rule the web applies). */
-const notACodeConversation = computed(() => {
+/** The 变更文件 tab hides for a conversation that cannot hold a savepoint:
+ *  batch executions and any session whose scope rewinds the conversation
+ *  alone (the same rule the web applies). An office conversation with a live
+ *  project root keeps the tab, because its rewinds restore files too. */
+const hideChangesTab = computed(() => {
   const type = String(sessionInfo.value?.projectType ?? '').trim().toLowerCase()
-  return type === 'office' || type === 'batch'
+  return type === 'batch' || sessionInfo.value?.savepointSupported === false
 })
 
 /** A roster row's "view": a subagent of this conversation opens in the drawer,

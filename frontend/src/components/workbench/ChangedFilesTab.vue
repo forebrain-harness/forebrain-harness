@@ -10,7 +10,7 @@
     <p v-else-if="error" class="bench-hint bench-hint--error">{{ error }}</p>
     <template v-else-if="files.length">
       <div v-for="file in files" :key="file.path" class="chg-row" :data-path="file.path">
-        <span class="chg-path font-mono">{{ file.path }}</span>
+        <span class="chg-path font-mono" :title="file.path">{{ shownPath(file.path) }}</span>
         <div class="chg-meta">
           <span v-if="file.created" class="chg-badge">{{ t('chat.changesNew') }}</span>
           <span v-else class="chg-stats font-mono">+{{ file.added }} −{{ file.removed }}</span>
@@ -43,6 +43,12 @@
           </div>
         </div>
       </div>
+      <div v-if="gaps.length" data-testid="changes-gaps">
+        <div class="cap">{{ t('chat.changesGapsTitle', { n: gaps.length }) }}</div>
+        <ul class="chg-gaps-list">
+          <li v-for="g in gaps" :key="g.path" class="font-mono">{{ g.path }}</li>
+        </ul>
+      </div>
       <p class="bench-hint">{{ t('chat.changesFootnote') }}</p>
     </template>
     <p v-else class="bench-hint">{{ t('chat.changesEmpty') }}</p>
@@ -64,11 +70,11 @@
   <ConfirmDialog
     :open="revertTarget !== null"
     :title="revertTitle"
-    :message="revertMessage"
+    :message="revertError ? revertMessage + '\n' + revertError : revertMessage"
     :confirm-label="t('chat.changesRevertAction')"
     danger
     @confirm="confirmRevert"
-    @cancel="revertTarget = null"
+    @cancel="closeRevert"
   />
 </template>
 
@@ -88,18 +94,24 @@ import ForebrainModal from '@/components/common/ForebrainModal.vue'
 import DiffBlock from '@/components/chat/DiffBlock.vue'
 import FileEditDialog from '@/components/workbench/FileEditDialog.vue'
 import { useWorkspaceTree } from '@/composables/useWorkspaceTree'
-import { getErrorMessage, forebrainApi, type RewindChangedFile, type WorkspaceScope } from '@/lib/api'
+import { getErrorMessage, forebrainApi, type RewindChangedFile, type SavepointGap, type WorkspaceScope } from '@/lib/api'
+import { displayPathOf } from '@/lib/artifacts'
 import { parseUnifiedDiff } from '@/lib/unifiedDiff'
 import { useI18n } from '@/locales'
 
-const props = defineProps<{ scope: WorkspaceScope }>()
+const props = withDefaults(defineProps<{ scope: WorkspaceScope; streaming?: boolean; rootPath?: string }>(), {
+  streaming: false,
+  rootPath: '',
+})
 const { t } = useI18n()
 const { refresh: refreshTree } = useWorkspaceTree(toRef(props, 'scope'))
 
 const sessionId = computed(() => String(props.scope.sessionId ?? '').trim())
 const files = ref<RewindChangedFile[]>([])
+const gaps = ref<SavepointGap[]>([])
 const loading = ref(false)
 const error = ref('')
+const revertError = ref('')
 
 const diffOpen = ref(false)
 const diffPath = ref('')
@@ -131,11 +143,18 @@ function basename(path: string): string {
   return slash >= 0 ? path.slice(slash + 1) : path
 }
 
+/** Project-relative display path when the file sits under the project root;
+ *  the full path stays on the row's title and data-path. */
+function shownPath(p: string): string {
+  return displayPathOf({ path: p }, props.rootPath)
+}
+
 let generation = 0
 async function load() {
   const sid = sessionId.value
   if (!sid) {
     files.value = []
+    gaps.value = []
     return
   }
   const gen = ++generation
@@ -143,10 +162,14 @@ async function load() {
   error.value = ''
   try {
     const res = await forebrainApi.sessionFileChanges(sid)
-    if (gen === generation) files.value = res
+    if (gen === generation) {
+      files.value = res.files
+      gaps.value = res.gaps
+    }
   } catch (cause) {
     if (gen === generation) {
       files.value = []
+      gaps.value = []
       error.value = getErrorMessage(cause)
     }
   } finally {
@@ -178,7 +201,13 @@ function openEdit(path: string) {
 }
 
 function askRevert(file: RewindChangedFile) {
+  revertError.value = ''
   revertTarget.value = file
+}
+
+function closeRevert() {
+  revertTarget.value = null
+  revertError.value = ''
 }
 
 async function confirmRevert() {
@@ -187,12 +216,14 @@ async function confirmRevert() {
   if (!file || !sid) return
   try {
     await forebrainApi.sessionFileChangeRevert(sid, file.path)
+    revertError.value = ''
     revertTarget.value = null
     await load()
     await refreshTree()
   } catch (cause) {
-    void getErrorMessage(cause)
-    revertTarget.value = null
+    // The dialog stays open with the error inline, so a failed revert can be
+    // retried instead of silently vanishing from the list.
+    revertError.value = getErrorMessage(cause)
   }
 }
 
@@ -203,6 +234,14 @@ async function onEdited() {
 }
 
 watch(sessionId, () => void load(), { immediate: true })
+// A turn's writes land while the workbench is open: reload when streaming
+// ends, the moment the new ledger rows are readable.
+watch(
+  () => props.streaming,
+  (now, prev) => {
+    if (prev && !now) void load()
+  },
+)
 </script>
 
 <style scoped>

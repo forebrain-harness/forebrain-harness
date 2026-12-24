@@ -1946,6 +1946,10 @@ export interface ChatSessionInfo {
    *  so a project edited afterwards keeps this session as it was. */
   projectType?: ProjectType
   project: { id: string; name: string; root?: string; missing?: boolean; lastAttachDir?: string; projectType?: ProjectType } | null
+  /** False when this conversation cannot rewind files at all (no project
+   *  root, a batch project, or a root directory that is gone): only the
+   *  conversation itself can be rewound. */
+  savepointSupported?: boolean
 }
 
 export interface SessionTodosResponse {
@@ -2186,10 +2190,19 @@ export interface RewindFile {
   created: boolean
 }
 
+/** One changed path a rewind's file restore cannot cover (too large to
+ *  snapshot, under a symlinked directory, over the per-command cap). */
+export interface SavepointGap {
+  path: string
+  reason: string
+}
+
 export interface RewindPreview {
   anchorMessageId: number
   anchorText: string
   files: RewindFile[]
+  savepointSupported?: boolean
+  gaps?: SavepointGap[]
 }
 
 export interface RewindResult {
@@ -3971,7 +3984,10 @@ export const forebrainApi = {
         keep_paths: body.keepPaths ?? [],
       }),
     }).then(async (r) => {
-      if (r.status === 409) throw new Error('session_busy')
+      if (r.status === 409) {
+        const body = (await r.text()).trim()
+        throw new Error(body.includes('savepoint_unsupported') ? 'savepoint_unsupported' : 'session_busy')
+      }
       if (!r.ok) throw new Error(await r.text())
       return toCamelCase(await r.json()) as RewindResult
     })
@@ -3987,11 +4003,11 @@ export const forebrainApi = {
     })
   },
 
-  sessionFileChanges(sessionId: string) {
+  sessionFileChanges(sessionId: string): Promise<{ files: RewindChangedFile[]; gaps: SavepointGap[]; savepointSupported: boolean }> {
     return gatewayFetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}/file-changes`).then(async (r) => {
       if (!r.ok) throw new Error(await r.text())
-      const data = (await r.json()) as { files?: RewindChangedFile[] }
-      return data.files ?? []
+      const data = (await r.json()) as { files?: RewindChangedFile[]; gaps?: SavepointGap[]; savepoint_supported?: boolean }
+      return { files: data.files ?? [], gaps: data.gaps ?? [], savepointSupported: data.savepoint_supported !== false }
     })
   },
 
