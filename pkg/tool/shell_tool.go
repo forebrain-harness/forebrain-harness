@@ -268,9 +268,19 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 					return "", fmt.Errorf("shell command requires approval: %q", cmd)
 				}
 			}
-			// The working-tree changes this command makes are shown under its output:
-			// snapshot before, compare after. Always on.
-			editDiff := beginShellEditDiff(ctx, cmd, wdAbs, readOnlyCommand, "")
+			// The working-tree changes this command makes are shown under its
+			// output: snapshot before, compare after. Always on. The
+			// conversation's project root is watched too when it can hold a
+			// savepoint (a non-batch project with a root), so a command that
+			// edits outside the entered directories still lands in the rewind
+			// ledger — and, outside git, on the card through the root's
+			// standalone repository.
+			watchRoot := ""
+			if projectRoot := strings.TrimSpace(ProjectRootFromContext(ctx)); projectRoot != "" &&
+				state.NormalizeProjectType(ProjectTypeFromContext(ctx)) != state.ProjectTypeBatch {
+				watchRoot = projectRoot
+			}
+			editDiff := beginShellEditDiff(ctx, cmd, wdAbs, readOnlyCommand, watchRoot)
 			defer editDiff.release()
 			out, err := runSandboxedShellCommand(ctx, st, rt, sandboxedShellRequest{
 				command: cmd, timeoutMs: in.TimeoutMs, sandboxPermissions: in.SandboxPermissions,
@@ -326,6 +336,13 @@ func runSandboxedShellCommand(ctx context.Context, st *State, rt *AgentToolRunti
 	// When the command started, for the failure attribution below: the window is
 	// what the command could have been misled by, not the whole session.
 	startedAt := time.Now()
+	// Every exit path — normal, timeout, cancellation, sandbox denial, a
+	// failed approval request — records the command's writes in the rewind
+	// ledger. The deferred hook never touches the completion output; the card
+	// diff below stays byte-identical on all paths, and finish's idempotence
+	// means the ledger simply reuses whatever the card computed (or computes
+	// it itself on a path that never reached the card).
+	defer st.recordShellLedger(ctx, req.command, req.editDiff)
 	var snap safety.Snapshot
 	snap = permissionSnapshotForRun(permissionSnapshotForContext(ctx, st, rt), RunIDFromContext(ctx))
 	cfg := sessionConfig(ctx, st, rt)

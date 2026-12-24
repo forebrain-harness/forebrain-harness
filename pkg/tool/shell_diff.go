@@ -1,13 +1,16 @@
 package tool
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 )
 
 // ShellEditDiff is the per-file diff of the working-tree changes one shell
@@ -1085,6 +1089,116 @@ func (r *shellDiffRepo) readBlob(ctx context.Context, timeout time.Duration, sha
 	return []byte(blob), true, nil
 }
 
+// blobRead is one cat-file --batch response: the body when the object exists
+// and fits the size cap, and the TooLarge flag when it had to be discarded
+// (the stream was still kept in sync).
+type blobRead struct {
+	Data     []byte
+	Found    bool
+	TooLarge bool
+}
+
+// withBlobsBatch streams the named blobs out of one `git cat-file --batch`
+// process per call, handing each to visit synchronously. It takes r.mu for
+// the whole batch — concurrent snapshot/snapshotFailed on the same repo
+// cannot tear r.private out from under a running read — and the caller's ctx
+// bounds the wait (the ledger passes a build context with a hard timeout).
+// One request is written and fully read before the next, so neither pipe can
+// fill; a blob above the hash cap is discarded byte-exactly so the stream
+// stays framed; a missing sha carries a two-field header and no body.
+func (r *shellDiffRepo) withBlobsBatch(ctx context.Context, shas []string, visit func(sha string, res blobRead)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	seen := map[string]bool{}
+	var unique []string
+	for _, s := range shas {
+		if s == "" || !shellDiffHashRe.MatchString(s) || seen[s] {
+			continue
+		}
+		seen[s] = true
+		unique = append(unique, s)
+	}
+	if len(unique) == 0 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, shellDiffGit, "-C", r.top, "--literal-pathspecs", "cat-file", "--batch")
+	cmd.Env = r.privateEnv(false)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return
+	}
+	reaped := false
+	reap := func() {
+		if reaped {
+			return
+		}
+		reaped = true
+		_ = stdin.Close()
+		if cmd.Process != nil && cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}
+	defer reap()
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	bw := bufio.NewWriter(stdin)
+	br := bufio.NewReaderSize(stdout, 64*1024)
+	for _, s := range unique {
+		if _, err := bw.WriteString(s + "\n"); err != nil {
+			return
+		}
+		if err := bw.Flush(); err != nil {
+			return
+		}
+		line, err := br.ReadString('\n')
+		if err != nil {
+			// Broken pipe or dead process: the remaining candidates are left
+			// unvisited, which the caller treats as missing, never partial.
+			visit(s, blobRead{Found: false})
+			return
+		}
+		fields := strings.Fields(strings.TrimRight(line, "\n"))
+		if len(fields) != 3 {
+			// "<sha> missing" (or anything unframed) carries no body.
+			visit(s, blobRead{Found: false})
+			continue
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			// Protocol desync: stop reading so no later read can misframe.
+			return
+		}
+		if size > shellDiffMaxHashBytes {
+			if _, err := io.CopyN(io.Discard, br, size+1); err != nil {
+				return
+			}
+			visit(s, blobRead{Found: true, TooLarge: true})
+			continue
+		}
+		buf := make([]byte, int(size))
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return
+		}
+		var nl [1]byte
+		if _, err := io.ReadFull(br, nl[:]); err != nil || nl[0] != '\n' {
+			return
+		}
+		visit(s, blobRead{Data: buf, Found: true})
+		// buf is never retained: visit copied or hashed what it needed, and
+		// the next iteration replaces it — peak memory is one blob.
+	}
+	reap()
+}
+
 func shellDiffLooksBinary(b []byte) bool {
 	if len(b) > 8000 {
 		b = b[:8000]
@@ -1333,31 +1447,17 @@ func beginShellEditDiff(ctx context.Context, command, cwd string, readOnly bool,
 			}
 		}
 	}
-	// Every watch whose repo root lies strictly inside watchRoot becomes a
-	// nested exclude on the outer watch, so the same file never counts twice
-	// (once under the nested repo's watch, once under the outer root's).
+	// Any watch whose repo root contains another watch's root excludes the
+	// inner watch's paths, so the same file never counts twice (once under
+	// the nested repo's watch, once under the containing one).
 	for i := range run.watches {
 		w := &run.watches[i]
-		if w.repo.top == watchRoot {
-			continue
-		}
-		if rel, err := filepath.Rel(watchRoot, w.repo.top); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			w.nestedExclude = append(w.nestedExclude, w.repo.top)
-		}
-	}
-	// The outer root watch carries the nested excludes of every other watch
-	// inside it.
-	for i := range run.watches {
-		w := &run.watches[i]
-		if w.repo.top != watchRoot {
-			continue
-		}
 		for j := range run.watches {
 			other := &run.watches[j]
-			if other == w || other.repo.top == watchRoot {
+			if other == w {
 				continue
 			}
-			if rel, err := filepath.Rel(watchRoot, other.repo.top); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if rel, err := filepath.Rel(w.repo.top, other.repo.top); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				w.nestedExclude = append(w.nestedExclude, other.repo.top)
 			}
 		}
@@ -1657,4 +1757,295 @@ func forgetShellDiffRepo(top string) {
 	if r != nil {
 		os.RemoveAll(r.private)
 	}
+}
+
+// shellLedgerMaxPaths is the most files one shell command may record in the
+// rewind ledger; anything beyond it is recorded as a command_path_cap gap.
+// A var so tests can shrink it.
+var shellLedgerMaxPaths = 2000
+
+// shellLedgerCandidate is one git tree record the rewind ledger may carry,
+// keyed by its canonical path across all of the command's watches.
+type shellLedgerCandidate struct {
+	path        string // canonical path via resolveForLedger
+	rel         string // repo-relative git path (rec.path)
+	repo        *shellDiffRepo
+	rec         shellDiffTreeRecord
+	beforeAtMs  int64
+	beforeLarge map[string]string // this watch's before-snapshot large map
+}
+
+// recordShellLedger records a shell command's working-tree writes in the
+// rewind ledger, on every exit path of the shell tool: normal completion,
+// timeout, cancellation, sandbox denial, a failed approval request. It never
+// touches the card output — the card was finished by (or will be finished
+// through) the same idempotent finish, and only the ledger reads what this
+// computes. Failures are logged, never raised: a ledger append must not turn
+// a finished command into a failed one.
+func (s *State) recordShellLedger(ctx context.Context, command string, r *shellEditDiffRun) {
+	if !s.savepointEnabled(ctx) || r == nil || ConversationSessionIDFromContext(ctx) == "" {
+		return
+	}
+	// Make sure the snapshot family finished, even on an early return that
+	// never reached the card's finish: without it there is no after state to
+	// compare against.
+	r.mu.Lock()
+	fin := r.finished
+	r.mu.Unlock()
+	if !fin {
+		_ = r.finish(context.WithoutCancel(ctx), command, 1, errors.New("shell exited early"))
+	}
+	r.mu.Lock()
+	if r.ledgerRecorded {
+		r.mu.Unlock()
+		return
+	}
+	r.ledgerRecorded = true
+	watches := append([]shellDiffWatch(nil), r.watches...)
+	results := append([]*watchDiffResult(nil), r.watchResults...)
+	external := r.lastExternal
+	r.mu.Unlock()
+	if external == nil {
+		external = toolWritesBetween(r.startedAt, time.Now())
+	}
+
+	// The build budget covers the snapshot, blob and snapshot-write reads;
+	// the ledger's SQL persistence below runs on its own fresh context, so
+	// rows already computed still land after this deadline passes.
+	dctx, cancelBuild := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancelBuild()
+
+	gapsMap := map[string]state.SavepointGap{}
+	addGap := func(path, reason string) {
+		canon := resolveForLedger(path)
+		gapsMap[canon] = state.SavepointGap{Path: canon, Reason: reason}
+	}
+
+	for i := range watches {
+		w := watches[i]
+		if w.before == "" {
+			addGap(w.repo.top, "snapshot_before_failed")
+			continue
+		}
+		if results[i] == nil {
+			w.repo.mu.Lock()
+			wr, err := w.repo.computeWatchResult(dctx, w.before, w.beforeSnap, w.cwd, external, w.nestedExclude)
+			w.repo.mu.Unlock()
+			if err != nil || wr == nil {
+				addGap(w.repo.top, "snapshot_failed")
+				continue
+			}
+			results[i] = wr
+		}
+	}
+	candMap := map[string]shellLedgerCandidate{}
+	for i := range watches {
+		w := watches[i]
+		wr := results[i]
+		if wr == nil || w.before == "" {
+			continue
+		}
+		inRecords := map[string]struct{}{}
+		for _, rec := range wr.records {
+			inRecords[rec.path] = struct{}{}
+		}
+		// Large-file gaps: signature deltas with no git record behind them —
+		// an untracked large file created or deleted. Deltas whose key does
+		// have a record are handled by the before-large guard below, so a
+		// path is never both a row and this gap.
+		for _, k := range wr.largeDeltaRel {
+			if _, in := inRecords[k]; in {
+				continue
+			}
+			abs := shellDiffAbsPath(w.repo.top, k)
+			if excludedAbs(abs, external) {
+				continue
+			}
+			addGap(abs, "large_or_unreadable")
+		}
+		// Symlinked-directory paths, from either side of the window: they are
+		// recorded as gaps when the path currently exists, so the rewind
+		// dialog can say the savepoint leaves them alone.
+		symlinkRels := map[string]bool{}
+		for rel := range w.beforeSnap.symlink {
+			symlinkRels[rel] = true
+		}
+		for rel := range wr.afterSymlink {
+			symlinkRels[rel] = true
+		}
+		for rel := range symlinkRels {
+			abs := shellDiffAbsPath(w.repo.top, rel)
+			if excludedAbs(abs, external) {
+				continue
+			}
+			canon := resolveForLedger(abs)
+			// Only paths that currently exist on disk become gaps.
+			if _, err := os.Stat(canon); err != nil {
+				continue
+			}
+			addGap(canon, "symlinked_dir")
+		}
+		// Candidates from the watch's untruncated records (already filtered
+		// by external writes and nested roots inside computeWatchResult,
+		// re-checked cheaply here).
+		for _, rec := range wr.records {
+			abs := shellDiffAbsPath(w.repo.top, rec.path)
+			if excludedAbs(abs, external) {
+				continue
+			}
+			canon := resolveForLedger(abs)
+			if _, exists := candMap[canon]; exists {
+				// First watch in deterministic order wins: its before
+				// snapshot is the earliest one.
+				continue
+			}
+			candMap[canon] = shellLedgerCandidate{
+				path: canon, rel: rec.path, repo: w.repo, rec: rec,
+				beforeAtMs: w.beforeAtMs, beforeLarge: w.beforeSnap.large,
+			}
+		}
+	}
+	cands := make([]shellLedgerCandidate, 0, len(candMap))
+	for _, c := range candMap {
+		cands = append(cands, c)
+	}
+	sort.Slice(cands, func(a, b int) bool { return cands[a].path < cands[b].path })
+	for i := shellLedgerMaxPaths; i < len(cands); i++ {
+		addGap(cands[i].path, "command_path_cap")
+	}
+	if len(cands) > shellLedgerMaxPaths {
+		cands = cands[:shellLedgerMaxPaths]
+	}
+	n := len(cands)
+	// The before-large guard runs before any blob read, for every status: a
+	// file that was large (or unreadable) at command start carries no true
+	// pre-command bytes anywhere git can reach — a D record may cite a stale
+	// earlier small blob, an M record a stale index entry — so it becomes a
+	// gap and never a ledger row.
+	skipLargeBefore := make([]bool, n)
+	for i := 0; i < n; i++ {
+		if _, wasLarge := cands[i].beforeLarge[cands[i].rel]; wasLarge {
+			skipLargeBefore[i] = true
+			addGap(cands[i].path, "large_or_unreadable")
+		}
+	}
+
+	beforeSnapshotPaths := make([]string, n)
+	beforeOK := make([]bool, n)
+	beforeReason := make([]string, n)
+	afterSHA := make([]string, n)
+	for i := range beforeReason {
+		beforeReason[i] = "snapshot_failed"
+	}
+	// Before blobs, one cat-file --batch process per repository group.
+	byRepo := map[*shellDiffRepo][]int{}
+	for i := 0; i < n; i++ {
+		if skipLargeBefore[i] {
+			continue
+		}
+		byRepo[cands[i].repo] = append(byRepo[cands[i].repo], i)
+	}
+	for repo, indices := range byRepo {
+		var beforeSHAs []string
+		pendingBySHA := map[string][]int{}
+		for _, i := range indices {
+			if cands[i].rec.status == "A" {
+				continue
+			}
+			beforeSHAs = append(beforeSHAs, cands[i].rec.sha1)
+			pendingBySHA[cands[i].rec.sha1] = append(pendingBySHA[cands[i].rec.sha1], i)
+		}
+		repo.withBlobsBatch(dctx, beforeSHAs, func(sha string, res blobRead) {
+			for _, i := range pendingBySHA[sha] {
+				switch {
+				case res.Found && !res.TooLarge && dctx.Err() == nil:
+					p, err := s.SnapshotBeforeWrite(dctx, cands[i].path, res.Data, true)
+					if err == nil && p != "" {
+						beforeSnapshotPaths[i] = p
+						beforeOK[i] = true
+					}
+				case res.Found && res.TooLarge:
+					beforeReason[i] = "large_or_unreadable"
+				}
+			}
+		})
+	}
+	// After blobs, hashed in the same streaming way: the ledger stores the
+	// digest, never the bytes.
+	for repo, indices := range byRepo {
+		var afterSHAs []string
+		pendingAfterBySHA := map[string][]int{}
+		for _, i := range indices {
+			if cands[i].rec.status == "D" {
+				continue
+			}
+			afterSHAs = append(afterSHAs, cands[i].rec.sha2)
+			pendingAfterBySHA[cands[i].rec.sha2] = append(pendingAfterBySHA[cands[i].rec.sha2], i)
+		}
+		repo.withBlobsBatch(dctx, afterSHAs, func(sha string, res blobRead) {
+			for _, i := range pendingAfterBySHA[sha] {
+				if res.Found && !res.TooLarge {
+					sum := sha256.Sum256(res.Data)
+					afterSHA[i] = hex.EncodeToString(sum[:])
+				}
+			}
+		})
+	}
+
+	rows := make([]state.FileChange, 0, n)
+	for i := 0; i < n; i++ {
+		if skipLargeBefore[i] {
+			continue
+		}
+		if dctx.Err() != nil {
+			addGap(cands[i].path, "snapshot_budget")
+			continue
+		}
+		existedBefore := cands[i].rec.status != "A"
+		deleted := cands[i].rec.status == "D"
+		if existedBefore && !beforeOK[i] {
+			addGap(cands[i].path, beforeReason[i])
+			continue
+		}
+		beforeMode := 0o100644
+		if existedBefore {
+			if m, err := strconv.ParseUint(cands[i].rec.mode1, 8, 32); err == nil && m > 0 {
+				beforeMode = int(m)
+			}
+		}
+		rows = append(rows, state.FileChange{
+			Path:           cands[i].path,
+			ExistedBefore:  existedBefore,
+			BeforeSnapshot: beforeSnapshotPaths[i],
+			BeforeMode:     beforeMode,
+			AfterSHA256:    afterSHA[i],
+			Deleted:        deleted,
+			Origin:         "shell",
+			CreatedAtMs:    cands[i].beforeAtMs,
+		})
+	}
+	gaps := make([]state.SavepointGap, 0, len(gapsMap))
+	for _, p := range shellDiffSortedKeysStr2(gapsMap) {
+		gaps = append(gaps, gapsMap[p])
+	}
+	// Persist on a fresh context: the build budget above may already be
+	// spent, and rows and gaps that were computed must still be written.
+	pctx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelPersist()
+	if err := s.writeShellLedgerRows(pctx, rows); err != nil {
+		slog.WarnContext(ctx, "shell ledger write failed", "err", err)
+	}
+	if err := s.writeShellLedgerGaps(pctx, gaps); err != nil {
+		slog.WarnContext(ctx, "shell ledger gap write failed", "err", err)
+	}
+}
+
+// shellDiffSortedKeysStr2 sorts a path-keyed map for deterministic output.
+func shellDiffSortedKeysStr2(set map[string]state.SavepointGap) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

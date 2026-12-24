@@ -964,3 +964,291 @@ func TestStandaloneShellDiffBudgetOnManyFiles(t *testing.T) {
 	}
 	t.Cleanup(func() { forgetShellDiffRepo(root) })
 }
+
+// TestCatFileBatchMissingShaDoesNotDesync pins the cat-file --batch framing:
+// a missing sha (two-field header, no body) before, between and after real
+// blobs leaves the stream in sync — every real blob reads back exactly.
+func TestCatFileBatchMissingShaDoesNotDesync(t *testing.T) {
+	root := newShellDiffRepo(t)
+	ctx := context.Background()
+	repo := shellDiffRepoFor(ctx, root)
+	if repo == nil {
+		t.Fatal("repository not registered")
+	}
+	// Set the private repository up: a snapshot creates it and its
+	// alternates, which is where cat-file reads the blobs from.
+	repo.mu.Lock()
+	if _, err := repo.snapshot(ctx); err != nil {
+		t.Fatalf("baseline snapshot: %v", err)
+	}
+	repo.mu.Unlock()
+	blobA := func() string {
+		t.Helper()
+		cmd := exec.Command("git", "hash-object", "-w", "--stdin")
+		cmd.Dir = root
+		cmd.Stdin = strings.NewReader("alpha-bytes\n")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("hash-object a: %v", err)
+		}
+		return strings.TrimSpace(string(out))
+	}()
+	blobB := func() string {
+		t.Helper()
+		cmd := exec.Command("git", "hash-object", "-w", "--stdin")
+		cmd.Dir = root
+		cmd.Stdin = strings.NewReader("beta-bytes\n")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("hash-object b: %v", err)
+		}
+		return strings.TrimSpace(string(out))
+	}()
+	missing1 := strings.Repeat("0", 40)
+	missing2 := strings.Repeat("f", 40)
+
+	got := map[string]blobRead{}
+	// withBlobsBatch takes repo.mu itself; do not hold it here.
+	repo.withBlobsBatch(ctx, []string{missing1, blobA, missing2, blobB}, func(sha string, res blobRead) {
+		got[sha] = res
+	})
+
+	if res := got[blobA]; !res.Found || res.TooLarge || string(res.Data) != "alpha-bytes\n" {
+		t.Fatalf("blobA = %+v, want its exact bytes", res)
+	}
+	if res := got[blobB]; !res.Found || res.TooLarge || string(res.Data) != "beta-bytes\n" {
+		t.Fatalf("blobB = %+v, want its exact bytes", res)
+	}
+	for _, missing := range []string{missing1, missing2} {
+		if res := got[missing]; res.Found || len(res.Data) != 0 {
+			t.Fatalf("missing sha %s read back %+v, want Found=false", missing, res)
+		}
+	}
+}
+
+// TestShellLedgerTreeMoverLedgerOnly pins D4: a whole-command git tree move
+// keeps the card's skipped marker with no files, while the ledger records
+// exactly what the move did to the working tree. A second ledger run for the
+// same command records nothing more.
+func TestShellLedgerTreeMoverLedgerOnly(t *testing.T) {
+	root := newShellDiffRepo(t)
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitRun("checkout", "-q", "-b", "other")
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("commit", "-qam", "other")
+	gitRun("checkout", "-q", "main")
+
+	st := NewState(root)
+	st.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	rec := &recordingShellLedger{}
+	st.SetFileChangeRecorder(rec)
+	ctx := WithConversationSessionID(WithProjectRoot(WithProjectType(context.Background(), "coding"), root), "sess-tree")
+	ctx = WithTurnAnchorMessageID(ctx, 42)
+
+	// The command is spelled the way beginShellEditDiff sees it (the shell
+	// tool's rewrite inserts --no-pager before this classification, so the
+	// mover contract is exercised at the run's own boundary).
+	command := "git checkout other"
+	run := beginShellEditDiff(ctx, command, root, false, root)
+	if run == nil || !run.skipped {
+		t.Fatalf("tree mover run = %+v, want a skipped run with watches", run)
+	}
+	// The checkout actually moves the working tree between the branches,
+	// inside the run's window.
+	gitRun("checkout", "-q", "other")
+	if diff := run.finish(ctx, command, 0, nil); diff == nil || !diff.Skipped || len(diff.Files) != 0 {
+		t.Fatalf("tree mover card = %+v, want the skipped marker with no files", diff)
+	}
+	st.recordShellLedger(ctx, command, run)
+	rows, gaps := rec.snapshot()
+	if len(gaps) != 0 {
+		t.Fatalf("gaps = %+v, want none", gaps)
+	}
+	found := false
+	for _, row := range rows {
+		if filepath.Base(row.Path) == "a.txt" && row.ExistedBefore && !row.Deleted {
+			found = true
+			snap, err := os.ReadFile(row.BeforeSnapshot)
+			if err != nil || string(snap) != "a\nb\n" {
+				t.Fatalf("a.txt before snapshot = %q err=%v, want the pre-checkout bytes", snap, err)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the checkout recorded %+v, want an a.txt row with the savepoint bytes", rows)
+	}
+	// A second ledger pass for the same command is a no-op.
+	st.recordShellLedger(ctx, "git checkout other", nil)
+	rows2, gaps2 := rec.snapshot()
+	if len(rows2) != len(rows) || len(gaps2) != len(gaps) {
+		t.Fatalf("a second ledger run grew rows %d->%d gaps %d->%d", len(rows), len(rows2), len(gaps), len(gaps2))
+	}
+}
+
+// TestShellLedgerSymlinkDirGap pins D6: paths under a symlinked directory are
+// classified as skipped (never indexed, never shown), and the ledger records
+// them as symlinked_dir gaps while the card carries no Unavailable flag from
+// them.
+func TestShellLedgerSymlinkDirGap(t *testing.T) {
+	root := newShellDiffRepo(t)
+	ctx := context.Background()
+	repo := shellDiffRepoFor(ctx, root)
+	if repo == nil {
+		t.Fatal("repository not registered")
+	}
+	realDir := filepath.Join(root, "realdir")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "a.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Join(root, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("classify", func(t *testing.T) {
+		kept, newLarge, symlinkSkipped := repo.classifyChanged(map[string]struct{}{"linkdir/a.txt": {}})
+		if len(kept) != 0 || len(newLarge) != 0 {
+			t.Fatalf("kept = %v large = %v, want nothing kept for a symlinked dir", kept, newLarge)
+		}
+		if !symlinkSkipped["linkdir/a.txt"] {
+			t.Fatalf("symlinkSkipped = %v, want linkdir/a.txt", symlinkSkipped)
+		}
+	})
+	t.Run("ledger-gap", func(t *testing.T) {
+		st := NewState(root)
+		st.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+		rec := &recordingShellLedger{}
+		st.SetFileChangeRecorder(rec)
+		gatedCtx := WithConversationSessionID(WithProjectRoot(WithProjectType(context.Background(), "coding"), root), "sess-link")
+		gatedCtx = WithTurnAnchorMessageID(gatedCtx, 7)
+
+		run := &shellEditDiffRun{token: &shellDiffToken{}, startedAt: time.Now()}
+		repo.mu.Lock()
+		snap, err := repo.snapshot(ctx)
+		repo.mu.Unlock()
+		if err != nil {
+			t.Fatalf("baseline snapshot: %v", err)
+		}
+		run.watches = []shellDiffWatch{{
+			repo:       repo,
+			before:     snap.tree,
+			beforeSnap: shellSnapState{tree: snap.tree, large: map[string]string{}, symlink: map[string]bool{}},
+			beforeAtMs: time.Now().UnixMilli(),
+			cwd:        root,
+		}}
+		run.watchResults = []*watchDiffResult{{
+			largeRel:      nil,
+			largeDeltaRel: nil,
+			beforeLarge:   map[string]string{},
+			afterSymlink:  map[string]bool{"linkdir/a.txt": true},
+			afterLarge:    map[string]string{},
+		}}
+		run.mu.Lock()
+		run.finished = true
+		run.lastExternal = map[string]struct{}{}
+		run.mu.Unlock()
+
+		st.recordShellLedger(gatedCtx, "cmd", run)
+		rows, gaps := rec.snapshot()
+		if len(rows) != 0 {
+			t.Fatalf("rows = %+v, want none", rows)
+		}
+		found := false
+		for _, g := range gaps {
+			// addGap canonicalizes through resolveForLedger, which resolves
+			// the parent symlink: the gap is recorded under realdir/a.txt.
+			if g.Reason == "symlinked_dir" && strings.HasSuffix(g.Path, "realdir"+string(filepath.Separator)+"a.txt") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("gaps = %+v, want a symlinked_dir gap for the canonical path", gaps)
+		}
+		// The symlink alone never marks a card unavailable.
+		run.mu.Lock()
+		fin := run.finished
+		run.mu.Unlock()
+		if fin && run.cachedDiff != nil && run.cachedDiff.Unavailable {
+			t.Fatalf("the symlink gap set the card's Unavailable flag: %+v", run.cachedDiff)
+		}
+	})
+}
+
+// TestShellDiffNestedRepoNoDoubleCount pins NF5: an outer non-git root with a
+// nested git repository counts the nested file exactly once — on the card,
+// in MoreFiles, and in the ledger.
+func TestShellDiffNestedRepoNoDoubleCount(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	outer := t.TempDir()
+	sub := filepath.Join(outer, "subrepo")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = sub
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitRun("init", "-q")
+	gitRun("config", "user.email", "t@t")
+	gitRun("config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(sub, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "-A")
+	gitRun("commit", "-qm", "init")
+	top := strings.TrimSpace(gitOutput(t, sub, "rev-parse", "--show-toplevel"))
+	t.Cleanup(func() { forgetShellDiffRepo(top); forgetShellDiffRepo(outer) })
+
+	ctx := context.Background()
+	run := beginShellEditDiff(ctx, "printf 'v2\\n' > a.txt", sub, false, outer)
+	if run == nil {
+		t.Fatal("beginShellEditDiff returned nil")
+	}
+	if len(run.watches) != 2 {
+		t.Fatalf("watches = %d, want the nested repo and the outer standalone root", len(run.watches))
+	}
+	if err := os.WriteFile(filepath.Join(sub, "a.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff := run.finish(ctx, "printf 'v2\\n' > a.txt", 0, nil)
+	if diff == nil {
+		t.Fatal("finish returned nil")
+	}
+	count := 0
+	for _, p := range diff.ChangedFiles {
+		if p == filepath.Join(top, "a.txt") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("ChangedFiles mentions subrepo/a.txt %d times (%v)", count, diff.ChangedFiles)
+	}
+	files := 0
+	for _, f := range diff.Files {
+		if f.Path == filepath.Join(top, "a.txt") {
+			files++
+		}
+	}
+	if files != 1 {
+		t.Fatalf("Files mentions subrepo/a.txt %d times (%+v)", files, diff.Files)
+	}
+	if diff.MoreFiles != 0 {
+		t.Fatalf("MoreFiles = %d, want 0", diff.MoreFiles)
+	}
+}

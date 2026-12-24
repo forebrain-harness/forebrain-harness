@@ -2012,24 +2012,111 @@ func (s *State) refreshWriteBaseline(absPath string) {
 	s.RememberWrite(absPath, fi.ModTime(), fi.Size(), raw)
 }
 
-// recordFileChange reports one file-tool write to the recorder, stamped with
-// the conversation, run, step and anchor message the context carries. A state
-// with no recorder, or a context with no conversation, records nothing. The
-// write itself already landed, so a failed ledger append is not turned into a
-// failed tool call.
-func (s *State) recordFileChange(ctx context.Context, c state.FileChange) {
-	rec := s.FileChangeRecorder()
-	if rec == nil {
-		return
-	}
+// savepointEnabled reports whether this state records the savepoint ledger at
+// all: a recorder installed, and a conversation whose project has a root and
+// is not a batch project. Batch conversations and rootless ones write no
+// ledger rows and no pre-write snapshots — their rewinds are chat-only.
+func (s *State) savepointEnabled(ctx context.Context) bool {
+	return s != nil && s.FileChangeRecorder() != nil &&
+		state.SavepointScopeSupported(ProjectTypeFromContext(ctx), ProjectRootFromContext(ctx))
+}
+
+// stampFileChange stamps the conversation identity the context carries onto a
+// ledger row and canonicalizes its path the way the ledger and the shell
+// recorder both spell it.
+func (s *State) stampFileChange(ctx context.Context, c *state.FileChange) {
 	c.SessionID = strings.TrimSpace(ConversationSessionIDFromContext(ctx))
-	if c.SessionID == "" {
-		return
-	}
 	c.RunID = RunIDFromContext(ctx)
 	c.StepID = ToolStepIDFromContext(ctx)
 	c.AnchorMessageID = TurnAnchorMessageIDFromContext(ctx)
-	_ = rec.RecordFileChange(ctx, c)
+	c.Path = resolveForLedger(c.Path)
+}
+
+// recordFileChange reports one file-tool write to the recorder, stamped with
+// the conversation, run, step and anchor message the context carries. A state
+// with no recorder, a non-gated conversation, or a context with no
+// conversation records nothing. The write itself already landed, so a failed
+// ledger append is not turned into a failed tool call.
+func (s *State) recordFileChange(ctx context.Context, c state.FileChange) {
+	if !s.savepointEnabled(ctx) {
+		return
+	}
+	if strings.TrimSpace(c.Origin) == "" {
+		c.Origin = "file_tool"
+	}
+	s.stampFileChange(ctx, &c)
+	if strings.TrimSpace(c.SessionID) == "" {
+		return
+	}
+	_ = s.FileChangeRecorder().RecordFileChange(ctx, c)
+}
+
+// fileChangeBatchRecorder is the batch write the store offers; a recorder
+// that only implements the single-row port gets the loop.
+type fileChangeBatchRecorder interface {
+	RecordFileChanges(context.Context, []state.FileChange) error
+}
+
+// savepointGapRecorder is the port a store implements to persist the paths a
+// savepoint's snapshot tracking could not cover.
+type savepointGapRecorder interface {
+	RecordSavepointGaps(context.Context, string, []state.SavepointGap) error
+}
+
+// writeShellLedgerRows stamps a shell command's ledger rows with the
+// conversation identity the caller's (still live) context carries and writes
+// them, batched when the recorder supports it.
+func (s *State) writeShellLedgerRows(ctx context.Context, rows []state.FileChange) error {
+	rec := s.FileChangeRecorder()
+	if rec == nil || len(rows) == 0 {
+		return nil
+	}
+	for i := range rows {
+		s.stampFileChange(ctx, &rows[i])
+	}
+	if batch, ok := rec.(fileChangeBatchRecorder); ok {
+		return batch.RecordFileChanges(ctx, rows)
+	}
+	for _, row := range rows {
+		if err := rec.RecordFileChange(ctx, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeShellLedgerGaps persists the savepoint gaps a shell command reported,
+// stamped with the turn's anchor message.
+func (s *State) writeShellLedgerGaps(ctx context.Context, gaps []state.SavepointGap) error {
+	rec := s.FileChangeRecorder()
+	if rec == nil || len(gaps) == 0 {
+		return nil
+	}
+	gapRec, ok := rec.(savepointGapRecorder)
+	if !ok {
+		return nil
+	}
+	for i := range gaps {
+		gaps[i].AnchorMessageID = TurnAnchorMessageIDFromContext(ctx)
+	}
+	return gapRec.RecordSavepointGaps(ctx, strings.TrimSpace(ConversationSessionIDFromContext(ctx)), gaps)
+}
+
+// beforeRegularFileMode reads the git-style mode a file-tool row records:
+// the regular-file permissions of the file whose bytes the tool snapshotted
+// (os.Stat follows a symlink, matching both the snapshot and the atomic
+// write that replaces the link with a regular file). A new, unreadable or
+// non-regular path records as 0100644; never 0120000, since the snapshot
+// holds regular bytes, not a link target.
+func beforeRegularFileMode(path string, existed bool) int {
+	if !existed {
+		return 0o100644
+	}
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0o100644
+	}
+	return int(fi.Mode().Perm()) | 0o100000
 }
 
 // sha256Hex is the hex sha256 a file change records for what a tool wrote.
@@ -2910,7 +2997,12 @@ func pathWithinAny(target string, roots []string) bool {
 // Snapshots live under a per-conversation directory — the conversation id from
 // ctx, the same source the plan files and file changes use — so a rewind reads
 // only its own conversation's history; a context with no conversation id keeps
-// the flat layout older callers wrote.
+// the flat layout older callers wrote. The file is named by the sha256 of the
+// content, so the same bytes snapshot once and every later call reuses the
+// same file: a rewind's undo snapshots and the tools' pre-write snapshots of
+// one state dedupe to a single copy. The hard link is created atomically
+// (create-if-absent); an existing target is reused only when it holds exactly
+// these bytes.
 func (s *State) SnapshotBeforeWrite(ctx context.Context, absPath string, content []byte, existed bool) (string, error) {
 	if s == nil || !existed {
 		return "", nil
@@ -2928,8 +3020,32 @@ func (s *State) SnapshotBeforeWrite(ctx context.Context, absPath string, content
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return "", err
 	}
-	target := filepath.Join(targetDir, fmt.Sprintf("%d.snapshot", time.Now().UnixNano()))
-	if err := os.WriteFile(target, content, 0o600); err != nil {
+	contentSum := sha256.Sum256(content)
+	target := filepath.Join(targetDir, hex.EncodeToString(contentSum[:])+".snapshot")
+	tmp, err := os.CreateTemp(targetDir, ".snap-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Link(tmpName, target); err != nil {
+		if os.IsExist(err) {
+			if fi, statErr := os.Stat(target); statErr == nil && fi.Size() == int64(len(content)) {
+				return target, nil
+			}
+			return "", fmt.Errorf("snapshot %s exists with a different size", target)
+		}
 		return "", err
 	}
 	return target, nil

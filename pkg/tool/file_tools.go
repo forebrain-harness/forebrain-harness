@@ -1177,9 +1177,14 @@ func NewFileWriteTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				before = append([]byte(nil), prev...)
 				existed = true
 			}
-			snapshotPath, err := st.SnapshotBeforeWrite(ctx, abs, before, existed)
-			if err != nil {
-				return "", err
+			beforeMode := beforeRegularFileMode(abs, existed)
+			snapshotPath := ""
+			if st.savepointEnabled(ctx) {
+				var err error
+				snapshotPath, err = st.SnapshotBeforeWrite(ctx, abs, before, existed)
+				if err != nil {
+					return "", err
+				}
 			}
 			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 				return "", err
@@ -1192,6 +1197,8 @@ func NewFileWriteTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				ExistedBefore:  existed,
 				BeforeSnapshot: snapshotPath,
 				AfterSHA256:    sha256Hex([]byte(in.Content)),
+				BeforeMode:     beforeMode,
+				Origin:         "file_tool",
 			})
 			st.RecordPlanWrite(ctx, abs)
 			fi, err := statFile(abs)
@@ -1433,9 +1440,14 @@ func NewFileEditToolWithOptions(st *State, opts FileEditOptions) (*llm.Tool, err
 			if err != nil {
 				return "", err
 			}
-			snapshotPath, err := st.SnapshotBeforeWrite(ctx, abs, raw, true)
-			if err != nil {
-				return "", err
+			beforeMode := beforeRegularFileMode(abs, true)
+			snapshotPath := ""
+			if st.savepointEnabled(ctx) {
+				var err error
+				snapshotPath, err = st.SnapshotBeforeWrite(ctx, abs, raw, true)
+				if err != nil {
+					return "", err
+				}
 			}
 			cnt := len(matches)
 			if err := atomicWrite(abs, []byte(out), 0o644); err != nil {
@@ -1446,6 +1458,8 @@ func NewFileEditToolWithOptions(st *State, opts FileEditOptions) (*llm.Tool, err
 				ExistedBefore:  true,
 				BeforeSnapshot: snapshotPath,
 				AfterSHA256:    sha256Hex([]byte(out)),
+				BeforeMode:     beforeMode,
+				Origin:         "file_tool",
 			})
 			st.RecordPlanWrite(ctx, abs)
 			fi2, err := statFile(abs)
@@ -2037,12 +2051,22 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 		if plan.MoveAbs != "" {
 			moveExisted = fileExists(plan.MoveAbs)
 		}
-		absSnapshot, snapErr := st.SnapshotBeforeWrite(ctx, abs, plan.Before, absExisted)
-		if snapErr != nil {
-			return "", snapErr
+		// The pre-write modes are read before any write too, and the
+		// snapshots are only taken for gated conversations: a rewind whose
+		// ledger records nothing must not leave snapshots behind either.
+		absBeforeMode := beforeRegularFileMode(abs, absExisted)
+		moveBeforeMode := beforeRegularFileMode(plan.MoveAbs, moveExisted)
+		absSnapshot := ""
+		if st.savepointEnabled(ctx) {
+			var snapErr error
+			absSnapshot, snapErr = st.SnapshotBeforeWrite(ctx, abs, plan.Before, absExisted)
+			if snapErr != nil {
+				return "", snapErr
+			}
 		}
 		moveSnapshot := ""
-		if plan.MoveAbs != "" {
+		if plan.MoveAbs != "" && st.savepointEnabled(ctx) {
+			var snapErr error
 			if moveSnapshot, snapErr = st.SnapshotBeforeWrite(ctx, plan.MoveAbs, plan.MoveBefore, moveExisted); snapErr != nil {
 				return "", snapErr
 			}
@@ -2058,6 +2082,8 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 				ExistedBefore:  absExisted,
 				BeforeSnapshot: absSnapshot,
 				Deleted:        true,
+				BeforeMode:     absBeforeMode,
+				Origin:         "file_tool",
 			})
 		} else {
 			writePath := abs
@@ -2098,12 +2124,16 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 					ExistedBefore:  absExisted,
 					BeforeSnapshot: absSnapshot,
 					Deleted:        true,
+					BeforeMode:     absBeforeMode,
+					Origin:         "file_tool",
 				})
 				st.recordFileChange(ctx, state.FileChange{
 					Path:           plan.MoveAbs,
 					ExistedBefore:  moveExisted,
 					BeforeSnapshot: moveSnapshot,
 					AfterSHA256:    sha256Hex(plan.After),
+					BeforeMode:     moveBeforeMode,
+					Origin:         "file_tool",
 				})
 			} else {
 				changes = append(changes, FileChange{AbsPath: writePath, Before: plan.Before, After: plan.After})
@@ -2112,6 +2142,8 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 					ExistedBefore:  absExisted,
 					BeforeSnapshot: absSnapshot,
 					AfterSHA256:    sha256Hex(plan.After),
+					BeforeMode:     absBeforeMode,
+					Origin:         "file_tool",
 				})
 			}
 		}

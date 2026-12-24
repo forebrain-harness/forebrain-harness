@@ -753,7 +753,7 @@ func TestDraftWriteRecordsFileChange(t *testing.T) {
 	if _, err := readTool.Handle(context.Background(), `{"file_path":"`+escapeJSONPath(formal)+`"}`); err != nil {
 		t.Fatalf("read_file: %v", err)
 	}
-	ctx := WithConversationSessionID(context.Background(), "sess-draft")
+	ctx := WithProjectRoot(WithProjectType(WithConversationSessionID(context.Background(), "sess-draft"), "coding"), root)
 	if _, err := writeTool.Handle(ctx, `{"file_path":"`+escapeJSONPath(formal)+`","content":"---\nname: gateway-ops\ndescription: runbook\n---\n\nv2 body\n"}`); err != nil {
 		t.Fatalf("write_file: %v", err)
 	}

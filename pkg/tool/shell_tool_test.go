@@ -1,15 +1,18 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
@@ -2614,5 +2618,326 @@ func TestShellToolRecordsChangesForRewind(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("shell recorded no made.txt row: %+v", rec.got)
+	}
+}
+
+// recordingShellLedger captures the batch rows and gaps the shell ledger
+// writes, the way the real session store implements all three ports.
+type recordingShellLedger struct {
+	mu   sync.Mutex
+	rows []state.FileChange
+	gaps []state.SavepointGap
+}
+
+func (r *recordingShellLedger) RecordFileChange(_ context.Context, c state.FileChange) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows = append(r.rows, c)
+	return nil
+}
+
+func (r *recordingShellLedger) RecordFileChanges(_ context.Context, rows []state.FileChange) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows = append(r.rows, rows...)
+	return nil
+}
+
+func (r *recordingShellLedger) RecordSavepointGaps(_ context.Context, _ string, gaps []state.SavepointGap) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gaps = append(r.gaps, gaps...)
+	return nil
+}
+
+func (r *recordingShellLedger) snapshot() ([]state.FileChange, []state.SavepointGap) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]state.FileChange(nil), r.rows...), append([]state.SavepointGap(nil), r.gaps...)
+}
+
+// newLedgerShellTool builds a full-access shell tool over a non-gated-free
+// state: recorder installed, history dir set, and the conversation ctx
+// carrying a coding project root the ledger gates on.
+func newLedgerShellTool(t *testing.T, root string) (*State, *recordingShellLedger, *llm.Tool, context.Context) {
+	t.Helper()
+	st := NewState(root)
+	st.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	rec := &recordingShellLedger{}
+	st.SetFileChangeRecorder(rec)
+	shellTool, err := NewShellTool(st, &AgentToolRuntime{
+		Home: t.TempDir(),
+		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
+	})
+	if err != nil {
+		t.Fatalf("NewShellTool: %v", err)
+	}
+	ctx := WithConversationSessionID(WithProjectRoot(WithProjectType(context.Background(), "coding"), root), "sess-shell")
+	ctx = WithTurnAnchorMessageID(ctx, 42)
+	t.Cleanup(func() { forgetShellDiffRepo(root) })
+	return st, rec, shellTool, ctx
+}
+
+// TestShellLedgerRecordsUntruncatedModesAndLarge pins the ledger's breadth:
+// more files than the card shows, an executable bit captured through a
+// mode-only chmod, a six-megabyte binary's exact bytes, and a deleted file's
+// snapshot — all in one command's ledger rows.
+func TestShellLedgerRecordsUntruncatedModesAndLarge(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := t.TempDir()
+	_, rec, shellTool, ctx := newLedgerShellTool(t, root)
+
+	// Seed the tree, then let one command index it as the savepoint baseline.
+	if err := os.WriteFile(filepath.Join(root, "s.sh"), []byte("v1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "gone.txt"), []byte("bye\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bigSeed := bytes.Repeat([]byte("a"), 6_000_000)
+	if err := os.WriteFile(filepath.Join(root, "big.bin"), bigSeed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shellTool.Handle(ctx, `{"command":"printf 'base\\n' > base.txt"}`); err != nil {
+		t.Fatalf("baseline command: %v", err)
+	}
+
+	// The real command: twenty files (far past the card's five), a mode-only
+	// chmod to strip the executable bit, a delete, and a six-megabyte binary
+	// overwrite.
+	var b strings.Builder
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&b, "printf 'f%d\\n' > f%02d.txt && ", i, i)
+	}
+	b.WriteString("printf 'v2\\n' > s.sh && rm gone.txt && chmod 644 s.sh && head -c 6000000 /dev/zero > big.bin")
+	if _, err := shellTool.Handle(ctx, `{"command":`+mustJSON(t, b.String())+`}`); err != nil {
+		t.Fatalf("command: %v", err)
+	}
+
+	rows, gaps := rec.snapshot()
+	if len(gaps) != 0 {
+		t.Fatalf("gaps = %+v, want none", gaps)
+	}
+	byPath := map[string]state.FileChange{}
+	for _, row := range rows {
+		byPath[row.Path] = row
+	}
+	if len(rows) < 23 {
+		t.Fatalf("rows = %d, want the 20 files plus s.sh, gone.txt and big.bin", len(rows))
+	}
+	for i := 0; i < 20; i++ {
+		p := filepath.Join(root, fmt.Sprintf("f%02d.txt", i))
+		row, ok := byPath[resolveForLedger(p)]
+		if !ok || row.ExistedBefore {
+			t.Fatalf("f%02d row = %+v, want a created-file row", i, row)
+		}
+	}
+	sRow, ok := byPath[resolveForLedger(filepath.Join(root, "s.sh"))]
+	if !ok {
+		t.Fatalf("s.sh missing from %+v", byPath)
+	}
+	if sRow.BeforeMode != 0o100755 {
+		t.Fatalf("s.sh BeforeMode = %o, want the savepoint's 0100755 even though the command chmod'd 644", sRow.BeforeMode)
+	}
+	if sRow.Origin != "shell" || !sRow.ExistedBefore || sRow.Deleted {
+		t.Fatalf("s.sh row = %+v, want an existing-file update from the shell", sRow)
+	}
+	snap, err := os.ReadFile(sRow.BeforeSnapshot)
+	if err != nil || string(snap) != "v1\n" {
+		t.Fatalf("s.sh before snapshot = %q err=%v, want v1", snap, err)
+	}
+	bRow, ok := byPath[resolveForLedger(filepath.Join(root, "big.bin"))]
+	if !ok {
+		t.Fatalf("big.bin missing from %+v", byPath)
+	}
+	bigSnap, err := os.ReadFile(bRow.BeforeSnapshot)
+	if err != nil {
+		t.Fatalf("big.bin snapshot: %v", err)
+	}
+	if !bytes.Equal(bigSnap, bigSeed) {
+		t.Fatalf("big.bin snapshot = %d bytes, want the exact %d seed bytes", len(bigSnap), len(bigSeed))
+	}
+	gRow, ok := byPath[resolveForLedger(filepath.Join(root, "gone.txt"))]
+	if !ok || !gRow.Deleted || gRow.BeforeSnapshot == "" {
+		t.Fatalf("gone.txt row = %+v, want a deleted row with a snapshot", gRow)
+	}
+	if gRow.BeforeMode != 0o100644 {
+		t.Fatalf("gone.txt BeforeMode = %o, want 0100644", gRow.BeforeMode)
+	}
+}
+
+// TestShellLedgerBeforeLargeFileNeverDeletedOnShrink pins the before-large
+// guard on all four shapes of a large file crossing the window: shrink,
+// untracked delete, grow-then-delete with a stale index blob, and an earlier
+// watch's before map surviving later snapshots untouched. A large file never
+// becomes a created-file row and never silently disappears.
+func TestShellLedgerBeforeLargeFileNeverDeletedOnShrink(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Cleanup(func() { shellDiffMaxHashBytes = int64(20_000_000) })
+	shellDiffMaxHashBytes = 1024
+	big := bytes.Repeat([]byte("L"), 4096)
+
+	t.Run("shrink", func(t *testing.T) {
+		root := t.TempDir()
+		_, rec, shellTool, ctx := newLedgerShellTool(t, root)
+		if err := os.WriteFile(filepath.Join(root, "huge.log"), big, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := shellTool.Handle(ctx, `{"command":"printf 'base\\n' > base.txt"}`); err != nil {
+			t.Fatalf("baseline: %v", err)
+		}
+		// The earlier watch's before map keeps its key even after later
+		// snapshots prune the repo's own copy.
+		if _, err := shellTool.Handle(ctx, `{"command":"echo x > huge.log"}`); err != nil {
+			t.Fatalf("shrink: %v", err)
+		}
+		rows, gaps := rec.snapshot()
+		for _, row := range rows {
+			if filepath.Base(row.Path) == "huge.log" {
+				t.Fatalf("huge.log produced a ledger row (%+v); a large file must only gap", row)
+			}
+		}
+		if !savepointGapFor(t, gaps, "huge.log", "large_or_unreadable") {
+			t.Fatalf("shrink gaps = %+v, want a large_or_unreadable gap for huge.log", gaps)
+		}
+	})
+
+	t.Run("untracked-delete", func(t *testing.T) {
+		root := t.TempDir()
+		_, rec, shellTool, ctx := newLedgerShellTool(t, root)
+		if err := os.WriteFile(filepath.Join(root, "huge.log"), big, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := shellTool.Handle(ctx, `{"command":"printf 'base\\n' > base.txt"}`); err != nil {
+			t.Fatalf("baseline: %v", err)
+		}
+		if _, err := shellTool.Handle(ctx, `{"command":"rm huge.log"}`); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		rows, gaps := rec.snapshot()
+		for _, row := range rows {
+			if filepath.Base(row.Path) == "huge.log" {
+				t.Fatalf("huge.log produced a ledger row (%+v); an invisible deletion must only gap", row)
+			}
+		}
+		if !savepointGapFor(t, gaps, "huge.log", "large_or_unreadable") {
+			t.Fatalf("delete gaps = %+v, want a large_or_unreadable gap for huge.log", gaps)
+		}
+	})
+
+	t.Run("grow-then-delete", func(t *testing.T) {
+		root := t.TempDir()
+		_, rec, shellTool, ctx := newLedgerShellTool(t, root)
+		if err := os.WriteFile(filepath.Join(root, "huge.log"), []byte("tiny\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := shellTool.Handle(ctx, `{"command":"printf 'base\\n' > base.txt"}`); err != nil {
+			t.Fatalf("baseline: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "huge.log"), big, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// git diff-tree now reports D with a stale ten-byte blob sha; the
+		// stale blob must never be restored.
+		if _, err := shellTool.Handle(ctx, `{"command":"rm huge.log"}`); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		rows, gaps := rec.snapshot()
+		for _, row := range rows {
+			if filepath.Base(row.Path) == "huge.log" {
+				t.Fatalf("huge.log produced a ledger row (%+v); a stale sha1 must only gap", row)
+			}
+		}
+		if !savepointGapFor(t, gaps, "huge.log", "large_or_unreadable") {
+			t.Fatalf("grow-delete gaps = %+v, want a large_or_unreadable gap for huge.log", gaps)
+		}
+	})
+}
+
+func savepointGapFor(t *testing.T, gaps []state.SavepointGap, base, reason string) bool {
+	t.Helper()
+	for _, g := range gaps {
+		if filepath.Base(g.Path) == base && g.Reason == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// TestShellLedgerCancelledCommandStillRecorded pins the deferred hook: a
+// command cancelled or timed out after its writes landed still records them.
+func TestShellLedgerCancelledCommandStillRecorded(t *testing.T) {
+	root := t.TempDir()
+	_, rec, shellTool, ctx := newLedgerShellTool(t, root)
+	cctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	_, _ = shellTool.Handle(cctx, `{"command":"echo hi > out.txt && sleep 5","timeout_ms":600000}`)
+	rows, _ := rec.snapshot()
+	found := false
+	for _, row := range rows {
+		if filepath.Base(row.Path) == "out.txt" && !row.ExistedBefore {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("cancelled command recorded %+v, want an out.txt row", rows)
+	}
+}
+
+// TestShellLedgerCapOverflowWritesGaps pins the candidate completeness rule:
+// every path a command touched lands in the ledger or in the gaps, and the
+// cap overflow lands in the gaps.
+func TestShellLedgerCapOverflowWritesGaps(t *testing.T) {
+	t.Cleanup(func() { shellLedgerMaxPaths = 2000 })
+	shellLedgerMaxPaths = 5
+	root := t.TempDir()
+	_, rec, shellTool, ctx := newLedgerShellTool(t, root)
+	var b strings.Builder
+	for i := 0; i < 10; i++ {
+		fmt.Fprintf(&b, "printf 'seed%d\\n' > c%d.txt && ", i, i)
+	}
+	b.WriteString("true")
+	if _, err := shellTool.Handle(ctx, `{"command":`+mustJSON(t, b.String())+`}`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	rowsBefore, gapsBefore := rec.snapshot()
+	var cmd strings.Builder
+	for i := 0; i < 10; i++ {
+		fmt.Fprintf(&cmd, "printf 'x%d\\n' >> c%d.txt && ", i, i)
+	}
+	cmd.WriteString("true")
+	if _, err := shellTool.Handle(ctx, `{"command":`+mustJSON(t, cmd.String())+`}`); err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	rowsAfter, gapsAfter := rec.snapshot()
+	rows := rowsAfter[len(rowsBefore):]
+	gaps := gapsAfter[len(gapsBefore):]
+	if len(rows) != 5 {
+		t.Fatalf("rows = %d, want exactly the capped 5", len(rows))
+	}
+	capGaps := 0
+	for _, g := range gaps {
+		if g.Reason == "command_path_cap" {
+			capGaps++
+		}
+	}
+	if capGaps != 5 {
+		t.Fatalf("command_path_cap gaps = %d, want 5 (gaps %+v)", capGaps, gaps)
+	}
+	covered := map[string]bool{}
+	for _, row := range rows {
+		covered[filepath.Base(row.Path)] = true
+	}
+	for _, g := range gaps {
+		covered[filepath.Base(g.Path)] = true
+	}
+	for i := 0; i < 10; i++ {
+		if !covered[fmt.Sprintf("c%d.txt", i)] {
+			t.Fatalf("c%d.txt appears in neither the ledger nor the gaps", i)
+		}
 	}
 }

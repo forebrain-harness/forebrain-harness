@@ -16,6 +16,7 @@ import (
 	"image/png"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1147,7 +1148,7 @@ func TestEditFileWithoutPriorReadSucceedsAndRegistersBaseline(t *testing.T) {
 	dir := t.TempDir()
 	hist := filepath.Join(t.TempDir(), "history")
 	store := resumeProofStore(t, "unread-editor")
-	ctx := WithConversationSessionID(context.Background(), "unread-editor")
+	ctx := WithProjectRoot(WithProjectType(WithConversationSessionID(context.Background(), "unread-editor"), "coding"), dir)
 	path, st, tool := editFileNoBaseline(t, dir, "notes.md", "alpha\nbeta\n")
 	st.SetHistoryDir(hist)
 	st.SetReadStateStore(store)
@@ -1589,7 +1590,7 @@ func snapshotTestState(t *testing.T, dir, hist string) (*State, *recordingFileCh
 	st.SetHistoryDir(hist)
 	rec := &recordingFileChanges{}
 	st.SetFileChangeRecorder(rec)
-	return st, rec, WithConversationSessionID(context.Background(), "parent")
+	return st, rec, WithProjectRoot(WithProjectType(WithConversationSessionID(context.Background(), "parent"), "coding"), dir)
 }
 
 // TestEditFileFailedMatchDoesNotWriteSnapshot pins the recovery half of the
@@ -2232,6 +2233,7 @@ func TestFileToolsRecordChangesForRewind(t *testing.T) {
 	ctx = llm.WithAgentSessionID(ctx, "worker")
 	ctx = WithRunID(ctx, "run-1")
 	ctx = WithTurnAnchorMessageID(ctx, 42)
+	ctx = WithProjectRoot(WithProjectType(ctx, "coding"), dir)
 
 	readTool, err := NewFileReadTool(st)
 	if err != nil {
@@ -3962,7 +3964,7 @@ func TestWriteFileOverwriteWithoutPriorReadSucceedsAndRegistersBaseline(t *testi
 	dir := t.TempDir()
 	hist := filepath.Join(t.TempDir(), "history")
 	store := resumeProofStore(t, "unread-writer")
-	ctx := WithConversationSessionID(context.Background(), "unread-writer")
+	ctx := WithProjectRoot(WithProjectType(WithConversationSessionID(context.Background(), "unread-writer"), "coding"), dir)
 	path := filepath.Join(dir, "notes.md")
 	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -4443,5 +4445,250 @@ func TestPlanProvenanceSkipsIndexAndNonPlanFiles(t *testing.T) {
 	}
 	if len(stamped) != 0 {
 		t.Fatalf("stamped non-plan files: %v", stamped)
+	}
+}
+
+// TestFileToolsBeforeModePreserved pins the file-tool mode rows: an edit over
+// an executable script records the savepoint's 0100755 (the edit restores the
+// executable bit later), and a write through a symlink records the regular
+// file mode the atomic write actually replaces the link with — never 0120000.
+func TestFileToolsBeforeModePreserved(t *testing.T) {
+	dir := t.TempDir()
+	hist := filepath.Join(t.TempDir(), "history")
+	st, rec, ctx := snapshotTestState(t, dir, hist)
+	readTool, err := NewFileReadTool(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTool, err := NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editTool, err := NewFileEditTool(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	script := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(script, []byte("echo one\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTool.Handle(ctx, `{"file_path":"`+escapeJSONPath(script)+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	editArgs, err := json.Marshal(FileEditInput{FilePath: script, OldString: "one", NewString: "two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := editTool.Handle(ctx, string(editArgs)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.got) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rec.got))
+	}
+	row := rec.got[0]
+	if row.BeforeMode != 0o100755 {
+		t.Fatalf("BeforeMode = %o, want 0100755 (%d)", row.BeforeMode, 0o100755)
+	}
+	if row.Origin != "file_tool" {
+		t.Fatalf("Origin = %q, want file_tool", row.Origin)
+	}
+	if row.Path != resolveForLedger(script) {
+		t.Fatalf("Path = %q, want the canonical %q", row.Path, resolveForLedger(script))
+	}
+
+	// A symlink whose target is a regular file: os.Stat reads the target's
+	// mode; the write replaces the link with a regular file.
+	rec.got = nil
+	target := filepath.Join(dir, "target.txt")
+	link := filepath.Join(dir, "link.txt")
+	if err := os.WriteFile(target, []byte("old\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	writeArgs, err := json.Marshal(FileWriteInput{FilePath: link, Content: "new\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeTool.Handle(ctx, string(writeArgs)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.got) != 1 {
+		t.Fatalf("symlink rows = %d, want 1", len(rec.got))
+	}
+	sym := rec.got[0]
+	if sym.BeforeMode&0o170000 == 0o120000 {
+		t.Fatalf("symlink row BeforeMode = %o, want a regular-file mode", sym.BeforeMode)
+	}
+	if sym.BeforeMode&0o777 != 0o640 {
+		t.Fatalf("symlink row BeforeMode = %o, want the target's 0640", sym.BeforeMode)
+	}
+}
+
+// TestFileToolLedgerSkipsNonGated pins the gate on the tool side: a batch
+// conversation and a rootless one record no ledger rows and leave no
+// pre-write snapshots behind.
+func TestFileToolLedgerSkipsNonGated(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"batch":     WithProjectRoot(WithProjectType(WithConversationSessionID(context.Background(), "batch-sess"), "batch"), t.TempDir()),
+		"no-root":   WithProjectType(WithConversationSessionID(context.Background(), "rootless"), "coding"),
+		"no-record": context.Background(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			hist := filepath.Join(t.TempDir(), "history")
+			st := NewState(dir)
+			st.SetHistoryDir(hist)
+			rec := &recordingFileChanges{}
+			st.SetFileChangeRecorder(rec)
+			writeTool, err := NewFileWriteTool(st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "made.txt")
+			args, err := json.Marshal(FileWriteInput{FilePath: target, Content: "x\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writeTool.Handle(ctx, string(args)); err != nil {
+				t.Fatal(err)
+			}
+			if len(rec.got) != 0 {
+				t.Fatalf("non-gated write recorded %+v, want nothing", rec.got)
+			}
+			snapshots, err := filepath.Glob(filepath.Join(hist, "*", "*", "*.snapshot"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(snapshots) != 0 {
+				t.Fatalf("non-gated write left snapshots %v, want none", snapshots)
+			}
+		})
+	}
+}
+
+// TestSnapshotBeforeWriteContentAddressed pins the content-addressed
+// snapshots: the same bytes snapshot once (same path for every caller,
+// including concurrent ones), different bytes get their own file, and the
+// file holds the bytes exactly.
+func TestSnapshotBeforeWriteContentAddressed(t *testing.T) {
+	dir := t.TempDir()
+	st := NewState(dir)
+	st.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	ctx := WithConversationSessionID(context.Background(), "sess-snap")
+
+	first, err := st.SnapshotBeforeWrite(ctx, "/repo/a.txt", []byte("same\n"), true)
+	if err != nil || first == "" {
+		t.Fatalf("first snapshot: %q %v", first, err)
+	}
+	second, err := st.SnapshotBeforeWrite(ctx, "/repo/a.txt", []byte("same\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("same content snapshotted to %q and %q, want one file", first, second)
+	}
+	other, err := st.SnapshotBeforeWrite(ctx, "/repo/a.txt", []byte("different\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other == first {
+		t.Fatal("different content reused the same snapshot file")
+	}
+	got, err := os.ReadFile(first)
+	if err != nil || string(got) != "same\n" {
+		t.Fatalf("snapshot content = %q err=%v", got, err)
+	}
+
+	var wg sync.WaitGroup
+	paths := make([]string, 8)
+	errs := make([]error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			p, err := st.SnapshotBeforeWrite(ctx, "/repo/concurrent.txt", []byte("race\n"), true)
+			paths[i], errs[i] = p, err
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < 8; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent snapshot %d: %v", i, errs[i])
+		}
+		if paths[i] != paths[0] {
+			t.Fatalf("concurrent snapshot %d = %q, want %q", i, paths[i], paths[0])
+		}
+	}
+}
+
+// TestLedgerPathNormalizationSameFile pins that the file-tool ledger and the
+// shell ledger spell one file the same way: a conversation whose project root
+// is reached through a symlink records the canonical path both ways.
+func TestLedgerPathNormalizationSameFile(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	realDir := t.TempDir()
+	linkRoot := filepath.Join(t.TempDir(), "link-root")
+	if err := os.Symlink(realDir, linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	st := NewState(linkRoot)
+	st.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	rec := &recordingShellLedger{}
+	st.SetFileChangeRecorder(rec)
+	shellTool, err := NewShellTool(st, &AgentToolRuntime{
+		Home: t.TempDir(),
+		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(linkRoot, "a.txt")
+	ctx := WithProjectRoot(WithProjectType(WithConversationSessionID(context.Background(), "sess-link"), "coding"), linkRoot)
+	ctx = WithTurnAnchorMessageID(ctx, 5)
+	if err := os.WriteFile(target, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTool, err := NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(FileWriteInput{FilePath: target, Content: "v2\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeTool.Handle(ctx, string(args)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shellTool.Handle(ctx, `{"command":"printf 'v3\\n' > a.txt"}`); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := rec.snapshot()
+	if len(rows) < 2 {
+		t.Fatalf("rows = %+v, want the file-tool row and the shell row", rows)
+	}
+	paths := map[string]int{}
+	for _, row := range rows {
+		if filepath.Base(row.Path) == "a.txt" {
+			paths[row.Path]++
+		}
+	}
+	if len(paths) != 1 {
+		t.Fatalf("a.txt recorded under %v, want one canonical spelling", paths)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := filepath.Join(resolvedDir, "a.txt")
+	for p := range paths {
+		if p != canonical {
+			t.Fatalf("recorded path = %q, want the symlink-resolved %q", p, canonical)
+		}
 	}
 }
