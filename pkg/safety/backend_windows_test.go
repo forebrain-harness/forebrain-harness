@@ -3,7 +3,11 @@
 package safety
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 )
@@ -72,5 +76,41 @@ func TestWindowsDoctorStatesBatchReadsAreNotIsolated(t *testing.T) {
 	}
 	if words := SandboxReasonInWords("windows_batch_reads_not_isolated"); words == "windows_batch_reads_not_isolated" {
 		t.Fatal("the batch read caveat needs a sentence of its own")
+	}
+}
+
+// A sandbox this machine cannot start is not a reason to make the command
+// unavailable: the Windows backend reports the process was never created, and
+// the manager runs the command on the host with the failure in the decision.
+func TestSandboxStartFailureRunsTheCommandOnTheHost(t *testing.T) {
+	if reason := windowsSandboxUnavailableReason(); reason != "" {
+		t.Skipf("this machine has no Windows sandbox API: %s", reason)
+	}
+	// Settle the cached shell-compatibility probe on "usable", so the request
+	// reaches the sandbox starter instead of taking the MSYS fallback.
+	_ = shellSandboxIncompatibleReason()
+	previousReason := windowsShellCompat.reason
+	windowsShellCompat.reason = ""
+	t.Cleanup(func() { windowsShellCompat.reason = previousReason })
+
+	previousRunner := sandboxCommandRunner
+	sandboxCommandRunner = func(context.Context, BackendName, *appcfg.Root, CommandRequest, string) (CommandResult, error) {
+		return CommandResult{}, &SandboxStartError{Reason: "windows_sandbox_start_failed", Err: errors.New("token refused")}
+	}
+	t.Cleanup(func() { sandboxCommandRunner = previousRunner })
+
+	result, decision, err := NewManager().RunCommand(context.Background(), &appcfg.Root{
+		SandboxMode: appcfg.SandboxModeWorkspaceWrite,
+	}, CommandRequest{
+		Command: "echo host-ran", ToolKind: ToolKindShell, Timeout: 10 * time.Second, WorkDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("RunCommand: %v", err)
+	}
+	if !strings.Contains(result.Stdout, "host-ran") {
+		t.Fatalf("the command did not run on the host: stdout=%q stderr=%q", result.Stdout, result.Stderr)
+	}
+	if decision.UseSandbox || decision.Reason != "sandbox_unavailable" || decision.UnavailableReason != "windows_sandbox_start_failed" {
+		t.Fatalf("decision = %+v, want the host fallback with the start failure named", decision)
 	}
 }
