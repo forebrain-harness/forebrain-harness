@@ -609,9 +609,7 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 		// A file rewind this conversation cannot run (no root, batch
 		// project, root directory gone): a distinct conflict the surfaces
 		// translate into their own copy, not the busy signal.
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": "savepoint_unsupported"})
+		http.Error(w, "savepoint_unsupported", http.StatusConflict)
 		return
 	}
 	if err != nil {

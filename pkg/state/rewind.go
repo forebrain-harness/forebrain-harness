@@ -531,7 +531,7 @@ func (s *SessionStore) querySavepointGaps(ctx context.Context, q dbx.SQL, args .
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("savepoint gaps: session store unavailable")
 	}
-	rows, err := s.db.QueryContext(ctx, q.For(dbx.DialectOf(s.db)), args...)
+	rows, err := s.db.QueryContext(ctx, dbx.Rebind(dbx.DialectOf(s.db), q.For(dbx.DialectOf(s.db))), args...)
 	if err != nil {
 		return nil, err
 	}
