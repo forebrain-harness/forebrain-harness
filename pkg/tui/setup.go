@@ -4557,11 +4557,11 @@ func startupJudgeConfig(rt process.Context) (appcfg.Root, error) {
 //
 // The criterion is the main agent's LLM configuration, not the config file's
 // existence: home.Ensure seeds an incomplete forebrain.yaml (empty provider
-// and model) the first time anything resolves the runtime — inside this very
-// launch, before the first-setup check, the project-MCP consent already does.
-// File existence therefore cannot tell a fresh home from a configured one;
-// the LLM fields can, and they are the same fields onboarding itself and
-// StartupConfigError judge by.
+// and model) the first time anything resolves the runtime — in a terminal
+// launch, the resolve below is what does it, before this gate judges
+// anything. File existence therefore cannot tell a fresh home from a
+// configured one; the LLM fields can, and they are the same fields onboarding
+// itself and StartupConfigError judge by.
 func NeedsFirstSetup() (bool, error) {
 	rt, err := process.Resolve()
 	if err != nil {

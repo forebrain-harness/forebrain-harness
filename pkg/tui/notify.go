@@ -1749,9 +1749,11 @@ func subagentToolStepMsg(evt event.RunEvent, stepID, toolName, summary string, m
 // OpenChatSessionForProjectCards opens the session a terminal serves, with
 // the facts-first card renderer (plan 521C) the composition edge injects. The
 // renderer travels as the tool.StepCardViews interface this package consumes,
-// so the terminal itself never imports its implementation.
-func OpenChatSessionForProjectCards(ctx context.Context, cwd string, cards tool.StepCardViews) (*ChatSession, error) {
-	return openProcessChatSession(ctx, nil, cwd, cards)
+// so the terminal itself never imports its implementation. onSchemaMigration
+// observes the writable state schema stages the open performs (plan 566); nil
+// is a no-op.
+func OpenChatSessionForProjectCards(ctx context.Context, cwd string, cards tool.StepCardViews, onSchemaMigration func(state.SchemaMigrationEvent)) (*ChatSession, error) {
+	return openProcessChatSessionObserved(ctx, nil, cwd, cards, onSchemaMigration)
 }
 
 // tuiFirstTokenStore records each run's one first-token wait through the state
@@ -1773,6 +1775,13 @@ func (s tuiFirstTokenStore) StampRunFirstToken(ctx context.Context, runID string
 }
 
 func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, cards tool.StepCardViews) (*ChatSession, error) {
+	return openProcessChatSessionObserved(ctx, cfg, cwd, cards, nil)
+}
+
+// openProcessChatSessionObserved is openProcessChatSession with a schema
+// observer riding process.Open (plan 566). cfg, cwd and cards keep the
+// meanings the callers above give them.
+func openProcessChatSessionObserved(ctx context.Context, cfg *config.Root, cwd string, cards tool.StepCardViews, onSchemaMigration func(state.SchemaMigrationEvent)) (*ChatSession, error) {
 	env, err := process.Open(ctx, process.OpenOptions{
 		Config: cfg,
 		// The TUI's launch directory IS its project root (R2): resolve it as
@@ -1788,6 +1797,9 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, c
 		// The facts-first card renderer (plan 521C) the composition edge
 		// injects; nil keeps every card on its legacy renderer.
 		StepCards: cards,
+		// The startup surface's schema observer (plan 566); nil keeps the
+		// open's migrations unobserved.
+		OnSchemaMigration: onSchemaMigration,
 	})
 	if err != nil {
 		return nil, err
