@@ -1038,9 +1038,9 @@ func TestAuditSkillCoversEveryWorkflow(t *testing.T) {
 		"issues on bare invocation":    "--issues may follow any planning variant to publish each plan written, and may also follow a bare or effort-only invocation.",
 		"effort on non-audit variants": "On plan and review-plan the effort word scales investigation depth; independent plan review and execute's review are never reduced.",
 		"independent plan review":      "## Independent plan review and convergence",
-		"cold reviewer dispatch":       "`subagent_run(subagent_type=\"plan\")`",
-		"original reviewer closure":    "Use `subagent_continue` on the original reviewer",
-		"final verification dispatch":  "`subagent_run(subagent_type=\"verification\")`",
+		"cold reviewer dispatch":       "`subagent_send(subagent_type=\"plan\")`",
+		"original reviewer closure":    "Use `subagent_continue` on the original reviewer with `run_in_background=true`",
+		"final verification dispatch":  "`subagent_send(subagent_type=\"verification\")`",
 		"cross-plan closure":           "individual plan approvals do not close it implicitly",
 		"no fourth full round":         "Never start a fourth full round for that approach",
 		"replan instead of task end":   "BLOCKED ends only the old approach, never the task by itself.",
@@ -1065,6 +1065,11 @@ func TestAuditSkillCoversEveryWorkflow(t *testing.T) {
 		if !strings.Contains(categoryLine, category) {
 			t.Errorf("category line does not name %q", category)
 		}
+	}
+	// Review and investigation dispatches must stay off blocking subagent_run:
+	// an advisor blocked inside a tool call cannot read peer messages.
+	if strings.Contains(sk.Body, "subagent_run(subagent_type") || strings.Contains(sk.Body, "`subagent_run` with") {
+		t.Errorf("audit skill still instructs blocking subagent_run dispatch:\n%s", sk.Body)
 	}
 }
 

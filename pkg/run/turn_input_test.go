@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -1100,4 +1101,35 @@ func TestASteerAfterTheRetryWaitDoesNotInterrupt(t *testing.T) {
 		t.Fatalf("abort called %d times after the wait ended; want 0", aborted)
 	}
 	rt.endCall()
+}
+
+// SteerArrived is the signal wait tools select on: only steer entries ring it,
+// and a steer waiting when a wait begins is visible through HasSteers before
+// any signal is read.
+func TestTurnInputRuntimeSteerArrivedSignalsSteersOnly(t *testing.T) {
+	var nilRT *TurnInputRuntime
+	if ch := nilRT.SteerArrived(); ch != nil {
+		t.Fatal("nil runtime SteerArrived must be a nil channel")
+	}
+	rt := &TurnInputRuntime{} // zero-value literal, not the constructor
+	ch := rt.SteerArrived()
+	rt.Enqueue(TurnInputModeFollowUp, []llm.ContentPart{llm.Text("later")})
+	select {
+	case <-ch:
+		t.Fatal("a follow-up must not signal SteerArrived")
+	default:
+	}
+	rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("peer letter")})
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("a steer must signal SteerArrived promptly")
+	}
+	if !rt.HasSteers() {
+		t.Fatal("the steer is still pending until drained")
+	}
+	rt.DrainSteers()
+	if rt.HasSteers() {
+		t.Fatal("DrainSteers must leave no pending steers")
+	}
 }

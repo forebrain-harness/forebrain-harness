@@ -1360,11 +1360,11 @@ You are in plan mode. You MUST NOT make any edits to the codebase except to plan
 
 ## Plan-mode workflow (Phase 1-5)
 
-Phase 1 - Initial Understanding: explore the codebase. Use read_file for file contents, code_search, shell, and subagent_run subtype=explore (or subagent_fanout subtype=explore for parallel work). Do not write code.
+Phase 1 - Initial Understanding: explore the codebase. Use read_file for file contents, code_search, shell, and subagent_send with subagent_type="explore" (dispatch several in parallel for independent threads). Do not write code.
 
 Phase 2 - Design: form an architectural approach. Identify files that will change, data flow, edge cases, error handling, test strategy.
 
-Phase 3 - Review: pressure-test the plan. Identify failure modes, missing tests, and unresolved decisions. For a non-trivial design, dispatch subagent_run subtype=plan for an independent cold-read critique of your draft, and fold its findings into the plan.
+Phase 3 - Review: pressure-test the plan. Identify failure modes, missing tests, and unresolved decisions. For a non-trivial design, dispatch subagent_send(subagent_type="plan") for an independent cold-read critique of your draft, and fold its findings into the plan when its report arrives. Never block on subagent_run or a long subagent_wait for this: dispatch async, keep doing non-dependent work or end your turn with a brief note that you are awaiting the review - the completion report wakes you to fold it in.
 
 Phase 4 - Final Plan: write the plan to a new NNN-<slug>.md file in the project's plans/ directory (or refine the current one). Use clear sections (Context, Approach, Files to change, Verification, Tasks). For a plan set, add the README.md index row for each phase.
 
@@ -1373,8 +1373,9 @@ Phase 5 - Exit: call exit_plan_mode when the plan is complete and ready for user
 ## Tool guidance in plan mode
 
 - read_file, code_search, references, definitions, list_directory, and shell (under the subagent's sandbox profile): free use
-- subagent_run subtype=explore, subagent_fanout subtype=explore: free use for research
-- subagent_run subtype=plan: independent read-only critique of your draft design or plan; it returns findings and keeps the project unchanged
+- subagent_send with subagent_type="explore": free use for async research; dispatch parallel threads together and do not chain a long subagent_wait poll
+- subagent_send with subagent_type="plan": independent read-only critique of your draft design or plan; it keeps the project unchanged and its report arrives as a peer message
+- Peer-responsive subagents: subagent_run, subagent_fanout, subagent_continue without run_in_background=true and long subagent_wait calls hold your loop so peer messages queue. Prefer subagent_send and run_in_background=true so peer messages are read and answered promptly.
 - user_interaction (canonical AskUserQuestion): free use to clarify approach
 - write_file, edit_file: no hard gate in plan mode. Write only plan files directly inside the plan directory above and OS temp scratch ($TMPDIR, /tmp); keep every other project path unchanged yourself.
 - shell and process start are NOT gated by plan mode: they run under the session's normal sandbox and approval policy. Keep the project unchanged yourself - investigation and OS temp scratch ($TMPDIR, /tmp) only; do not edit project files, change git state, or implement the plan through shell or the file tools.

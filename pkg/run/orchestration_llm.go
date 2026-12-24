@@ -2533,6 +2533,9 @@ func (w *toolOrchestrationLLM) executeOneToolCall(
 	}
 	toolCtx := withToolStepCapture(tool.WithToolUseID(ctx, strings.TrimSpace(call.ID)), stepID)
 	toolCtx = tool.WithToolStepStartedAt(toolCtx, startedAt)
+	if rt := TurnInputRuntimeFromContext(toolCtx); rt != nil {
+		toolCtx = tool.WithProcessSteerWaiter(toolCtx, rt)
+	}
 	rawResult, parts, timing, err := executeToolHandler(toolCtx, toolMap, call)
 	if errors.Is(err, tool.ErrDeferToStreamEnd) {
 		// Not a completion: the call re-runs after the stream. Its started

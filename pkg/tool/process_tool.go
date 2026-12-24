@@ -43,7 +43,7 @@ type ProcessInput struct {
 	Tail         int    `json:"tail,omitempty" jsonschema:"description=log: last N lines. Default 200."`
 }
 
-const processToolDescription = "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` blocks until a port, an HTTP status or a log line says it is ready, `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. Readiness takes the probe mode in `wait` (tcp/http/log) and the target in `address`: {\"action\":\"wait\",\"id\":1,\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}; `wait log` takes a `pattern` instead. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`. Background processes report their exit to you proactively on completion and start returns immediately, so using process instead of a blocking shell call for long commands keeps you responsive to peer messages."
+const processToolDescription = "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` polls until a port, an HTTP status or a log line says it is ready (returns early with steer_pending=true on an incoming peer or user message, process still running), `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. Readiness takes the probe mode in `wait` (tcp/http/log) and the target in `address`: {\"action\":\"wait\",\"id\":1,\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}; `wait log` takes a `pattern` instead. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`. Background processes report their exit to you proactively on completion and start returns immediately, so using process instead of a blocking shell call for long commands keeps you responsive to peer messages. Subagents too: a background exit note is steered to the subagent that started the process."
 
 // defaultProcessWaitTimeout bounds a readiness wait when the caller names none,
 // and defaultProcessTail bounds the log lines a failed wait carries.
@@ -1078,8 +1078,41 @@ func validateReadinessTarget(in *ProcessInput, mode string) error {
 	return nil
 }
 
+// ProcessSteerWaiter lets a blocking process readiness wait yield to an
+// incoming peer or user message without killing the process. pkg/tool defines
+// the consumer-side port and pkg/run injects its turn input runtime into the
+// tool context, so pkg/tool imports no higher-layer package.
+type ProcessSteerWaiter interface {
+	HasSteers() bool
+	SteerArrived() <-chan struct{}
+}
+
+type processSteerWaiterCtxKey struct{}
+
+// WithProcessSteerWaiter carries the turn's steer-arrival signal into process
+// waits. A nil waiter leaves ctx unchanged.
+func WithProcessSteerWaiter(ctx context.Context, waiter ProcessSteerWaiter) context.Context {
+	if ctx == nil || waiter == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, processSteerWaiterCtxKey{}, waiter)
+}
+
+// ProcessSteerWaiterFromContext returns the steer port attached to a tool
+// call's context, or nil when the caller is outside an orchestrated turn.
+func ProcessSteerWaiterFromContext(ctx context.Context) ProcessSteerWaiter {
+	if ctx == nil {
+		return nil
+	}
+	waiter, _ := ctx.Value(processSteerWaiterCtxKey{}).(ProcessSteerWaiter)
+	return waiter
+}
+
 // processReadiness runs the readiness poll for one process and reports what it
-// found. Every branch that ends not-ready carries the log tail.
+// found. Every branch that ends not-ready carries the log tail. When a peer or
+// user message is waiting for the turn, it ends early with steer_pending=true
+// and leaves the process running (plan 518's finishWait still hands an exit
+// that lands after this return to the normal exit-note path).
 func processReadiness(ctx context.Context, rec *processRecord, in *ProcessInput) (map[string]any, error) {
 	if err := normalizeReadiness(in); err != nil {
 		return nil, err
@@ -1101,7 +1134,19 @@ func processReadiness(ctx context.Context, rec *processRecord, in *ProcessInput)
 	startedAt := time.Now()
 	deadline := startedAt.Add(budget)
 	interval := 100 * time.Millisecond
+	steerWaiter := ProcessSteerWaiterFromContext(ctx)
+	steerPendingResult := func() map[string]any {
+		return map[string]any{
+			"ready": false, "exited": false, "steer_pending": true,
+			"elapsed_ms": time.Since(startedAt).Milliseconds(),
+			"tail":       logTail(rec.logPath, defaultProcessTail),
+			"note":       "Returned early because a peer or user message arrived; the process is still running in the background.",
+		}
+	}
 	for {
+		if steerWaiter != nil && steerWaiter.HasSteers() {
+			return steerPendingResult(), nil
+		}
 		ready := false
 		switch mode {
 		case "tcp":
@@ -1138,9 +1183,19 @@ func processReadiness(ctx context.Context, rec *processRecord, in *ProcessInput)
 		if elapsed > 2*time.Second {
 			interval = 500 * time.Millisecond
 		}
+		var steerCh <-chan struct{}
+		if steerWaiter != nil {
+			steerCh = steerWaiter.SteerArrived()
+			select {
+			case <-steerCh:
+			default:
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-steerCh:
+			continue
 		case <-time.After(interval):
 		}
 	}

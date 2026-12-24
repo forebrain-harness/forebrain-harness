@@ -376,7 +376,7 @@ func TestSubagentWaitReturnsWhenASubagentWrites(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	done := make(chan subagentWaitResult, 1)
-	go func() { done <- awaitSubagent(handle, waitCtx, "conv-peer-wait") }()
+	go func() { done <- awaitSubagent(handle, waitCtx, "conv-peer-wait", nil) }()
 	time.Sleep(20 * time.Millisecond)
 	signalPeerMessage("conv-peer-wait")
 
@@ -394,6 +394,102 @@ func TestSubagentWaitReturnsWhenASubagentWrites(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("the wait did not return when a subagent wrote")
 	}
+}
+
+// Screenshot regression: subagent_wait with a large timeout_ms (the screenshot
+// ran 7m15s) must not sleep through a cross-process peer message, background
+// report or user steer, all of which land through InputQueue.Steer and never
+// touch peerInbox. The wait ends non-destructively and leaves the steer queued
+// for the turn's next boundary.
+func TestSubagentWaitReturnsEarlyOnIncomingSteer(t *testing.T) {
+	type waitOutcome struct {
+		text string
+		err  error
+	}
+	runWait := func(t *testing.T, ctx context.Context, registered *llm.Tool, taskID string) <-chan waitOutcome {
+		t.Helper()
+		out := make(chan waitOutcome, 1)
+		go func() {
+			raw, err := registered.Handle(ctx, fmt.Sprintf(`{"task_id":%q,"timeout_ms":30000}`, taskID))
+			text, _ := raw.(string)
+			out <- waitOutcome{text: text, err: err}
+		}()
+		return out
+	}
+
+	t.Run("steer arriving during the wait ends it within a second", func(t *testing.T) {
+		f := newPeerFixture(t, state.ProjectTypeCoding)
+		entry := f.record(t, "task-wait-steer", "conv-wait-steer", agent.StatusRunning)
+		agent.RegistryFor(f.fac.subagentScopeRoot()).Start(entry, func() {})
+		registered, ok := aToolByName(f.agent, "subagent_wait")
+		if !ok {
+			t.Fatal("subagent_wait not registered")
+		}
+		rt := NewTurnInputRuntime()
+		q := NewInputQueue()
+		q.Attach(rt)
+		t.Cleanup(q.Detach)
+
+		out := runWait(t, WithTurnInputRuntime(primaryContext("conv-wait-steer"), rt), registered, "task-wait-steer")
+		select {
+		case res := <-out:
+			t.Fatalf("wait returned before any message arrived: %v %s", res.err, res.text)
+		case <-time.After(80 * time.Millisecond):
+		}
+		started := time.Now()
+		if !q.Steer(Input{Text: `<agent-message from="peer-2">are you free?</agent-message>`, Origin: state.MessageOriginPeer}) {
+			t.Fatal("InputQueue.Steer refused a peer message on an attached queue")
+		}
+		select {
+		case res := <-out:
+			if res.err != nil {
+				t.Fatalf("subagent_wait error: %v", res.err)
+			}
+			answer := decodePeerAnswer(t, res.text)
+			if answer["message_pending"] != true {
+				t.Fatalf("answer = %#v, want message_pending=true", answer)
+			}
+			if _, ok := answer["record"]; !ok {
+				t.Fatalf("answer missing record: %#v", answer)
+			}
+			if elapsed := time.Since(started); elapsed > time.Second {
+				t.Fatalf("wait took %v to yield to a peer message", elapsed)
+			}
+			if !rt.HasSteers() {
+				t.Fatal("subagent_wait swallowed the steer instead of leaving it for the tool boundary")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("subagent_wait kept blocking on timeout_ms despite an incoming peer steer")
+		}
+	})
+
+	t.Run("a steer already queued returns at once", func(t *testing.T) {
+		f := newPeerFixture(t, state.ProjectTypeCoding)
+		entry := f.record(t, "task-wait-steer-pre", "conv-wait-steer-pre", agent.StatusRunning)
+		agent.RegistryFor(f.fac.subagentScopeRoot()).Start(entry, func() {})
+		registered, ok := aToolByName(f.agent, "subagent_wait")
+		if !ok {
+			t.Fatal("subagent_wait not registered")
+		}
+		rt := NewTurnInputRuntime()
+		q := NewInputQueue()
+		q.Attach(rt)
+		t.Cleanup(q.Detach)
+		q.Steer(Input{Text: "typed by user", Origin: ""})
+
+		out := runWait(t, WithTurnInputRuntime(primaryContext("conv-wait-steer-pre"), rt), registered, "task-wait-steer-pre")
+		select {
+		case res := <-out:
+			if res.err != nil {
+				t.Fatalf("subagent_wait error: %v", res.err)
+			}
+			if answer := decodePeerAnswer(t, res.text); answer["message_pending"] != true {
+				t.Fatalf("answer = %#v, want message_pending=true", answer)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("subagent_wait ignored a steer that was already pending when it started")
+		}
+	})
 }
 
 // A finished execution whose report already reached its dispatcher as a peer
@@ -540,9 +636,9 @@ func TestPeerToolDescriptionsAreTheStableText(t *testing.T) {
 	f := newPeerFixture(t, state.ProjectTypeCoding)
 	want := map[string]string{
 		"peer_list":       "List the agents you can message with peer_send, with each one's status and task. The name is the address: pass it to peer_send exactly as printed.",
-		"peer_send":       "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent. To exchange peer messages promptly, keep your main loop non-blocking: dispatch long subtasks with subagent_send and long commands with the process tool (background) instead of blocking calls - background tasks report back on completion.",
+		"peer_send":       "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent. To exchange peer messages promptly, keep your main loop non-blocking (and subagents too): dispatch long subtasks with subagent_send, and run long commands with the process tool (action=start) instead of blocking subagent_run/subagent_wait calls or long foreground shell commands - background tasks report back on completion.",
 		"subagent_status": "Use when checking on a subagent without interrupting it: returns its status and live progress (current step, recent steps, todos, latest message, token usage) by task_id or run_id. If both are empty, returns the latest scoped subagent.",
-		"subagent_wait":   "Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message. This call blocks up to the timeout. Avoid long waits when you must stay responsive to peer messages - a subagent's completion report arrives on its own.",
+		"subagent_wait":   "Occasional bounded check on a previously dispatched subagent (task_id or run_id), not a polling loop. Blocks up to timeout_ms (default 60000), but returns early as soon as any peer, subagent or user message arrives (message_pending or message_from_subagent=true), leaving the subagent running. Avoid waiting right after subagent_send - completion reports arrive on their own.",
 		"subagent_list":   "List recent subagents scoped to the current session and parent run when available, each with a short progress summary.",
 	}
 	for name, description := range want {
@@ -597,9 +693,12 @@ func TestToolDescriptionsSteerTowardBackground(t *testing.T) {
 		want string
 	}{
 		{tool: "subagent_send", want: "proactively"},
-		{tool: "subagent_wait", want: "blocks up to the timeout"},
+		{tool: "subagent_send", want: "Do not chain subagent_wait"},
+		{tool: "subagent_wait", want: "message_pending"},
+		{tool: "subagent_wait", want: "returns early as soon as any peer"},
 		{tool: "subagent_run", want: "subagent_send"},
 		{tool: "subagent_fanout", want: "subagent_send"},
+		{tool: "subagent_continue", want: "run_in_background=true"},
 	} {
 		registered, ok := aToolByName(f.agent, tt.tool)
 		if !ok {

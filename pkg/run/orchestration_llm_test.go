@@ -10438,6 +10438,58 @@ func (m *batchScriptLLM) Execute(context.Context, []llm.Message, []*llm.Tool) (*
 	return &llm.Result{Message: &msg}, nil
 }
 
+// The tool context a handler actually receives must carry the turn's steer
+// port: without executeOneToolCall's WithProcessSteerWaiter wiring a process
+// wait falls back to sleeping through peer messages to its timeout.
+func TestToolOrchestrationInjectsProcessSteerWaiterIntoToolContext(t *testing.T) {
+	st := toolpkg.NewState(t.TempDir())
+	rt := NewTurnInputRuntime()
+	ctx := WithTurnInputRuntime(context.Background(), rt)
+	probeResult := ""
+	probe, err := llm.NewTool("probe_process_steer", "probe", func(ctx context.Context, _ *struct{}) (string, error) {
+		w := toolpkg.ProcessSteerWaiterFromContext(ctx)
+		if w == nil {
+			probeResult = "missing"
+			return "missing", nil
+		}
+		select {
+		case <-w.SteerArrived():
+			probeResult = "arrived"
+			return "arrived", nil
+		case <-time.After(2 * time.Second):
+			probeResult = "timeout"
+			return "timeout", nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("tool: %v", err)
+	}
+	inner := &batchScriptLLM{calls: []llm.ToolCall{{
+		ID: "call-probe", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "probe_process_steer", Arguments: `{}`},
+	}}}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("peer message")})
+	}()
+	res, err := wrapToolOrchestrationLLM(inner, st).Execute(ctx,
+		[]llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{probe})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res == nil {
+		t.Fatal("Execute returned nil result")
+	}
+	if probeResult != "arrived" {
+		t.Fatalf("probe handler saw ProcessSteerWaiter result %q, want arrived", probeResult)
+	}
+	// Right after the tool returned, the loop's next boundary took the steer
+	// into its model request — it is no longer sitting unread in pending.
+	if rt.HasSteers() {
+		t.Fatal("after the steered wait ended, the loop did not deliver the queued steer at its boundary")
+	}
+}
+
 func dispatchCall(id, task string) llm.ToolCall {
 	return llm.ToolCall{ID: id, Type: llm.ToolTypeFunction, Function: llm.FunctionCall{
 		Name: "subagent_run", Arguments: fmt.Sprintf(`{"task":%q}`, task),

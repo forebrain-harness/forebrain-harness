@@ -1628,18 +1628,23 @@ func TestSubagentToolDescriptionsAreTheStableText(t *testing.T) {
 	}{
 		{
 			tool:  "subagent_run",
-			descA: "Run a bounded isolated agent for a subtask and return its final text output. This call blocks; for long tasks or to stay responsive to peer messages, prefer subagent_send.",
-			descB: "Use when delegating one self-contained subtask and you want to block until it finishes: runs a bounded isolated agent and returns its final text output. This call blocks. For a long task, or to stay responsive to incoming peer messages, prefer subagent_send (returns immediately; the subagent reports its result on completion).",
+			descA: "Run a bounded isolated agent for a subtask and return its final text output. Blocks your whole loop with no timeout until the child finishes, so peer messages wait. Reserve for short subtasks you must have back before any other step; for anything long, parallel or peer-interactive, prefer subagent_send (returns immediately and reports back on completion).",
+			descB: "Use for a short, tightly bounded subtask whose result you need immediately: runs an isolated agent and returns its final text output. Blocks with no timeout and delays peer and user messages until done. For long tasks, or to stay responsive to peer messages, prefer subagent_send (returns immediately; the report arrives on its own and wakes you if your turn ended).",
 		},
 		{
 			tool:  "subagent_send",
-			descA: "Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close. The subagent reports its final result to you proactively on completion, so you never need to block waiting for it and stay responsive to peer messages.",
-			descB: "Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close. The subagent reports its final result to you proactively on completion, so you never need to block waiting for it and stay responsive to peer messages.",
+			descA: "Start a subagent in the background so you keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers. The subagent reports its final result to you proactively as a message on completion (waking you even if your turn has ended). Do not chain subagent_wait right after subagent_send: continue other work or end your turn and stay responsive to peer messages.",
+			descB: "Start a subagent in the background so you keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers. The subagent reports its final result to you proactively as a message on completion (waking you even if your turn has ended). Do not chain subagent_wait right after subagent_send: continue other work or end your turn and stay responsive to peer messages.",
 		},
 		{
 			tool:  "subagent_fanout",
-			descA: "Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results. This call blocks until all subtasks finish; to stay responsive to peer messages, prefer multiple subagent_send dispatches.",
-			descB: "Use when running several independent subtasks at once: dispatches them concurrently in isolated agents and aggregates results. This call blocks until all subtasks finish. To stay responsive to peer messages, prefer multiple subagent_send dispatches (each reports back on completion).",
+			descA: "Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results. This call blocks until all subtasks finish; to stay responsive to peer messages, prefer multiple subagent_send dispatches (returns immediately, each reports back on its own).",
+			descB: "Run several independent subtasks concurrently and aggregate their results. Blocks until all subtasks finish, delaying peer messages meanwhile; for long tasks or peer responsiveness prefer multiple subagent_send dispatches instead (each returns immediately and reports back on completion).",
+		},
+		{
+			tool:  "subagent_continue",
+			descA: "Continue an existing subagent by task_id or run_id with a self-contained brief. By default blocks until the follow-up finishes; pass run_in_background=true to return immediately and run it like subagent_send (proactive report on completion, self-continuation on usage limits). Prefer run_in_background=true for non-trivial follow-ups to stay responsive to peer messages.",
+			descB: "Continue an existing subagent by task_id or run_id with a self-contained brief. By default blocks until the follow-up finishes; pass run_in_background=true to return immediately and run it like subagent_send (proactive report on completion, self-continuation on usage limits). Prefer run_in_background=true for non-trivial follow-ups to stay responsive to peer messages.",
 		},
 	} {
 		registered, ok := aToolByName(a, tt.tool)
@@ -1657,6 +1662,170 @@ func TestSubagentToolDescriptionsAreTheStableText(t *testing.T) {
 			t.Fatalf("%s catalog description =\n%q\nwant\n%q", tt.tool, meta.Description, tt.descB)
 		}
 	}
+}
+
+type backgroundContinueExecutor struct {
+	noopSubagentExecutor
+	started chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	ends    []SubagentExecutionEnd
+}
+
+func (e *backgroundContinueExecutor) RunSubagentExec(ctx context.Context, _ SubagentExecRequest) (string, error) {
+	e.started <- struct{}{}
+	select {
+	case <-e.release:
+		return "background continuation report", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (e *backgroundContinueExecutor) SubagentExecutionEnded(_ context.Context, end SubagentExecutionEnd) {
+	e.mu.Lock()
+	e.ends = append(e.ends, end)
+	e.mu.Unlock()
+}
+
+func (e *backgroundContinueExecutor) recordedEnds() []SubagentExecutionEnd {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]SubagentExecutionEnd(nil), e.ends...)
+}
+
+// A background subagent_continue must return as soon as the continuation's
+// handle is live (surviving past the tool call's own context), run with
+// AwaitedByDispatcher=false so its report arrives as a peer message and usage
+// limits self-continue, and refuse invalid targets synchronously.
+func TestSubagentContinueRunInBackgroundReturnsImmediately(t *testing.T) {
+	t.Run("returns at once, survives parent tool context, reports unawaited end", func(t *testing.T) {
+		f := newPeerFixture(t, state.ProjectTypeCoding)
+		f.record(t, "task-bg-cont", "conv-bg-cont", agent.StatusOK)
+		exec := &backgroundContinueExecutor{
+			started: make(chan struct{}, 4),
+			release: make(chan struct{}),
+		}
+		f.owner.SubagentExecutor = exec
+
+		// The tool call's own context is cancelled the moment it returns; a
+		// background continuation inheriting it would die before its first step.
+		parentCtx, cancelTool := context.WithCancel(WithTurnInputRuntime(
+			toolpkg.WithToolUseID(primaryContext("conv-bg-cont"), "call-bg-cont-1"), NewTurnInputRuntime()))
+		registered, ok := aToolByName(f.agent, "subagent_continue")
+		if !ok {
+			t.Fatal("subagent_continue not registered")
+		}
+		if contMeta, ok := f.fac.Tools.ToolMetaByName("subagent_continue"); !ok ||
+			!strings.Contains(string(contMeta.InputSchema), `"run_in_background"`) {
+			t.Fatalf("subagent_continue schema must expose run_in_background: %#v", contMeta.InputSchema)
+		}
+
+		type outcome struct {
+			text string
+			err  error
+		}
+		returned := make(chan outcome, 1)
+		go func() {
+			raw, err := registered.Handle(parentCtx, `{"task_id":"task-bg-cont","message":"follow up now","run_in_background":true}`)
+			text, _ := raw.(string)
+			returned <- outcome{text: text, err: err}
+		}()
+		var ack map[string]any
+		select {
+		case res := <-returned:
+			if res.err != nil {
+				t.Fatalf("background subagent_continue: %v", res.err)
+			}
+			if err := json.Unmarshal([]byte(res.text), &ack); err != nil {
+				t.Fatalf("decode ack: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("run_in_background=true subagent_continue blocked on the running continuation")
+		}
+		cancelTool()
+
+		if ack["background"] != true {
+			t.Fatalf("ack = %#v, want background=true", ack)
+		}
+		rec, _ := ack["record"].(map[string]any)
+		if rec == nil || rec["status"] != string(agent.StatusRunning) || rec["execution_id"] == "" {
+			t.Fatalf("ack record = %#v, want a running record with execution_id", rec)
+		}
+		if _, finished := rec["finished_at"]; finished {
+			t.Fatalf("running ack record must not carry finished_at: %#v", rec)
+		}
+
+		select {
+		case <-exec.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("background continuation never reached the executor after tool context ended")
+		}
+		close(exec.release) // let it finish cleanly
+
+		wantExecID := rec["execution_id"].(string)
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			ends := exec.recordedEnds()
+			if len(ends) > 0 {
+				if len(ends) != 1 || ends[0].AwaitedByDispatcher || ends[0].Err != nil ||
+					ends[0].Output != "background continuation report" || ends[0].ExecutionID != wantExecID {
+					t.Fatalf("end notification = %#v, want one unawaited successful end with the continuation's report", ends)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no SubagentExecutionEnded notification for the finished background continuation")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("subagent_close reaches a running background continuation", func(t *testing.T) {
+		f := newPeerFixture(t, state.ProjectTypeCoding)
+		f.record(t, "task-bg-close", "conv-bg-close", agent.StatusOK)
+		exec := &backgroundContinueExecutor{
+			started: make(chan struct{}, 4),
+			release: make(chan struct{}), // never closed: only stop ends it
+		}
+		defer close(exec.release) // unblocks even if the assertion fails
+		f.owner.SubagentExecutor = exec
+		ctx := toolpkg.WithToolUseID(primaryContext("conv-bg-close"), "call-bg-close")
+
+		_, err := f.call(t, ctx, "subagent_continue", map[string]any{
+			"task_id": "task-bg-close", "message": "work", "run_in_background": true,
+		})
+		if err != nil {
+			t.Fatalf("background continue: %v", err)
+		}
+		select {
+		case <-exec.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("background continuation never started")
+		}
+		if _, err := f.call(t, primaryContext("conv-bg-close"), "subagent_close", map[string]any{
+			"task_id": "task-bg-close",
+		}); err != nil {
+			t.Fatalf("subagent_close on running background continuation: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for len(exec.recordedEnds()) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("background continuation did not stop when subagent_close cancelled its handle")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("preflight refusal returns synchronously", func(t *testing.T) {
+		f := newPeerFixture(t, state.ProjectTypeCoding)
+		_, err := f.call(t, primaryContext("conv-bg-cont"), "subagent_continue", map[string]any{
+			"task_id": "task-does-not-exist", "message": "x", "run_in_background": true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "subagent not found") {
+			t.Fatalf("background continue on unknown subagent err = %v, want subagent not found", err)
+		}
+	})
 }
 
 func TestSubagentToolSchemasExposeSubtypeGuideToLLMAndToolMeta(t *testing.T) {

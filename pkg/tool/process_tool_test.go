@@ -110,12 +110,129 @@ func waitForProcessSettled(t *testing.T, rec *processRecord) {
 // model proactively, which is what lets the main loop stay free for peer
 // messages. The full text is pinned so the cached prompt prefix is stable.
 func TestProcessToolDescriptionIsTheStableText(t *testing.T) {
-	want := "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` blocks until a port, an HTTP status or a log line says it is ready, `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. Readiness takes the probe mode in `wait` (tcp/http/log) and the target in `address`: {\"action\":\"wait\",\"id\":1,\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}; `wait log` takes a `pattern` instead. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`. Background processes report their exit to you proactively on completion and start returns immediately, so using process instead of a blocking shell call for long commands keeps you responsive to peer messages."
+	want := "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` polls until a port, an HTTP status or a log line says it is ready (returns early with steer_pending=true on an incoming peer or user message, process still running), `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. Readiness takes the probe mode in `wait` (tcp/http/log) and the target in `address`: {\"action\":\"wait\",\"id\":1,\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}; `wait log` takes a `pattern` instead. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`. Background processes report their exit to you proactively on completion and start returns immediately, so using process instead of a blocking shell call for long commands keeps you responsive to peer messages. Subagents too: a background exit note is steered to the subagent that started the process."
 	if processToolDescription != want {
 		t.Fatalf("processToolDescription =\n%q\nwant\n%q", processToolDescription, want)
 	}
 	if !strings.Contains(processToolDescription, "Background processes report their exit to you proactively") {
 		t.Fatalf("processToolDescription must say the exit is reported to the model proactively: %q", processToolDescription)
+	}
+}
+
+type fakeProcessSteerWaiter struct {
+	mu      sync.Mutex
+	pending bool
+	ch      chan struct{}
+}
+
+func newFakeProcessSteerWaiter() *fakeProcessSteerWaiter {
+	return &fakeProcessSteerWaiter{ch: make(chan struct{}, 1)}
+}
+
+func (w *fakeProcessSteerWaiter) HasSteers() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pending
+}
+
+func (w *fakeProcessSteerWaiter) SteerArrived() <-chan struct{} { return w.ch }
+
+func (w *fakeProcessSteerWaiter) fire() {
+	w.mu.Lock()
+	w.pending = true
+	w.mu.Unlock()
+	select {
+	case w.ch <- struct{}{}:
+	default:
+	}
+}
+
+// A process wait with a long timeout_ms must yield to a peer message without
+// killing the process it was waiting on.
+func TestProcessWaitYieldsToSteerWithoutKillingProcess(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+
+	waiter := newFakeProcessSteerWaiter()
+	wctx := WithProcessSteerWaiter(ctx, waiter)
+	rawArgs, _ := json.Marshal(ProcessInput{
+		Action: "wait", ID: id, Wait: "log", Pattern: "NEVER_MATCHES_PEER_STEER_TEST", TimeoutMs: 30000,
+	})
+	type outcome struct {
+		raw any
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		raw, err := tl.Handle(wctx, string(rawArgs))
+		done <- outcome{raw, err}
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("process wait finished before the process exited or a steer arrived")
+	case <-time.After(80 * time.Millisecond):
+	}
+	startAt := time.Now()
+	waiter.fire()
+	select {
+	case out := <-done:
+		if out.err != nil {
+			t.Fatalf("process wait: %v", out.err)
+		}
+		text, _ := out.raw.(string)
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatalf("decode wait result: %v", err)
+		}
+		if payload["steer_pending"] != true || payload["exited"] != false || payload["ready"] != false {
+			t.Fatalf("wait payload = %#v, want steer_pending=true and still running", payload)
+		}
+		if time.Since(startAt) > 2*time.Second {
+			t.Fatal("process wait took too long to yield to a steer")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("process wait slept past an incoming steer until its 30s timeout")
+	}
+
+	alive, err := callProcess(t, tl, ctx, ProcessInput{Action: "log", ID: id})
+	if err != nil {
+		t.Fatalf("log after steer yield: %v", err)
+	}
+	if alive["running"] != true {
+		t.Fatalf("process after steer yield running = %v, want true (process must survive the yield)", alive)
+	}
+}
+
+// process start with a readiness wait also yields when a steer is already
+// waiting, returning the handle instead of losing the process or blocking.
+func TestProcessStartReadinessYieldsToAlreadyPendingSteer(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	waiter := newFakeProcessSteerWaiter()
+	waiter.fire()
+	res, err := callProcess(t, tl, WithProcessSteerWaiter(ctx, waiter), ProcessInput{
+		Action: "start", Command: "sleep 30", WorkDir: projectDir,
+		Wait: "log", Pattern: "NEVER_READY_PEER_STEER_TEST", TimeoutMs: 30000,
+	})
+	if err != nil {
+		t.Fatalf("start with readiness: %v", err)
+	}
+	if res["steer_pending"] != true || res["running"] != true {
+		t.Fatalf("start readiness result = %#v, want steer_pending=true and running=true", res)
+	}
+	id := processTestID(t, res)
+	alive, err := callProcess(t, tl, ctx, ProcessInput{Action: "log", ID: id})
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	if alive["running"] != true {
+		t.Fatalf("process from readiness start must still be running, got %#v", alive)
 	}
 }
 

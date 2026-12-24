@@ -134,6 +134,9 @@ type SubagentContinueInput struct {
 	// ReasoningEffort is fixed text; see SubagentInput.ReasoningEffort. The
 	// continuation keeps its current level when this is empty (owner 2026-11-20).
 	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema_description:"Optional thinking level for this continuation, one of the levels the subagent's model supports. Omit to keep the level the subagent already runs at."`
+	// RunInBackground runs the continuation with subagent_send's lifecycle
+	// instead of blocking this tool call until it ends.
+	RunInBackground bool `json:"run_in_background,omitempty" jsonschema_description:"When true, return immediately and run the continuation in the background: the final report arrives as a peer message on completion (waking you if your turn ended) and a usage-limit failure self-continues after reset. Use true for non-trivial follow-ups so peer messages stay prompt."`
 }
 
 type SubagentLookupInput struct {
@@ -147,7 +150,7 @@ type SubagentLookupInput struct {
 type SubagentWaitInput struct {
 	TaskID    string `json:"task_id,omitempty" jsonschema:"description=Async subagent task id returned by subagent_send or subagent_run."`
 	RunID     string `json:"run_id,omitempty" jsonschema:"description=Child run id when available."`
-	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"description=Optional wait timeout in milliseconds for subagent_wait (default 60000)."`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"description=Optional wait timeout in milliseconds for subagent_wait (default 60000). Returns earlier on any incoming peer or user message."`
 }
 
 type SubagentListInput struct {
@@ -396,6 +399,19 @@ func subagentQuerySource(agentKind, agentType, defSource string) string {
 	}
 }
 
+const (
+	// Blocking dispatches state their cost first and name subagent_send as the
+	// default for anything non-trivial, so a trailing hedge never competes with
+	// a positive "use when" instruction.
+	subagentRunDescription           = "Run a bounded isolated agent for a subtask and return its final text output. Blocks your whole loop with no timeout until the child finishes, so peer messages wait. Reserve for short subtasks you must have back before any other step; for anything long, parallel or peer-interactive, prefer subagent_send (returns immediately and reports back on completion)."
+	subagentRunCatalogDescription    = "Use for a short, tightly bounded subtask whose result you need immediately: runs an isolated agent and returns its final text output. Blocks with no timeout and delays peer and user messages until done. For long tasks, or to stay responsive to peer messages, prefer subagent_send (returns immediately; the report arrives on its own and wakes you if your turn ended)."
+	subagentFanoutDescription        = "Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results. This call blocks until all subtasks finish; to stay responsive to peer messages, prefer multiple subagent_send dispatches (returns immediately, each reports back on its own)."
+	subagentFanoutCatalogDescription = "Run several independent subtasks concurrently and aggregate their results. Blocks until all subtasks finish, delaying peer messages meanwhile; for long tasks or peer responsiveness prefer multiple subagent_send dispatches instead (each returns immediately and reports back on completion)."
+	subagentSendDescription          = "Start a subagent in the background so you keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers. The subagent reports its final result to you proactively as a message on completion (waking you even if your turn has ended). Do not chain subagent_wait right after subagent_send: continue other work or end your turn and stay responsive to peer messages."
+	subagentWaitDescription          = "Occasional bounded check on a previously dispatched subagent (task_id or run_id), not a polling loop. Blocks up to timeout_ms (default 60000), but returns early as soon as any peer, subagent or user message arrives (message_pending or message_from_subagent=true), leaving the subagent running. Avoid waiting right after subagent_send - completion reports arrive on their own."
+	subagentContinueDescription      = "Continue an existing subagent by task_id or run_id with a self-contained brief. By default blocks until the follow-up finishes; pass run_in_background=true to return immediately and run it like subagent_send (proactive report on completion, self-continuation on usage limits). Prefer run_in_background=true for non-trivial follow-ups to stay responsive to peer messages."
+)
+
 func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 	if a == nil {
 		return nil
@@ -414,7 +430,7 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 	}
 	t, err := llm.NewTool(
 		"subagent_run",
-		"Run a bounded isolated agent for a subtask and return its final text output. This call blocks; for long tasks or to stay responsive to peer messages, prefer subagent_send.",
+		subagentRunDescription,
 		func(ctx context.Context, in *SubagentInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_run"); err != nil {
 				return "", err
@@ -512,7 +528,7 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 	if fac.Tools != nil {
 		fac.Tools.RegisterToolMeta(event.ToolMeta{
 			Name:        "subagent_run",
-			Description: "Use when delegating one self-contained subtask and you want to block until it finishes: runs a bounded isolated agent and returns its final text output. This call blocks. For a long task, or to stay responsive to incoming peer messages, prefer subagent_send (returns immediately; the subagent reports its result on completion).",
+			Description: subagentRunCatalogDescription,
 			Category:    "subagent",
 			ReadOnly:    true,
 			// Each call runs its own isolated agent, so several calls of one
@@ -3634,44 +3650,7 @@ func applySubagentContinueModel(ctx context.Context, fac Factory, record agent.H
 }
 
 func continueSubagentExecution(ctx context.Context, fac Factory, in *SubagentContinueInput) (agent.HistoryEntry, error) {
-	msg := ""
-	if in != nil {
-		msg = strings.TrimSpace(in.Message)
-	}
-	if msg == "" {
-		return agent.HistoryEntry{}, fmt.Errorf("message required")
-	}
-	lookup := &SubagentLookupInput{}
-	if in != nil {
-		lookup.TaskID = strings.TrimSpace(in.TaskID)
-		lookup.RunID = strings.TrimSpace(in.RunID)
-	}
-	record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, lookup)
-	if err != nil {
-		return agent.HistoryEntry{}, err
-	}
-	if !ok {
-		return agent.HistoryEntry{}, fmt.Errorf("subagent not found")
-	}
-	if strings.TrimSpace(record.DefSource) == SubagentSourceCustom {
-		if err := refuseGoneCustomSubagent(fac, record); err != nil {
-			return agent.HistoryEntry{}, err
-		}
-		if _, rerr := SubagentCatalogFor(fac.appConfig(), fac.AgentName).ForProjectType(fac.projectType()).ResolvePublic(record.AgentType); rerr != nil {
-			return agent.HistoryEntry{}, rerr // disabled: the catalog's own reason
-		}
-	}
-	// A deleted worktree is refused here, by name: the continuation belongs in
-	// the tree the record names, and running it in the conversation's directory
-	// would leave its edits where nobody looks for them.
-	if err := subagentWorktreeMissing(record); err != nil {
-		return agent.HistoryEntry{}, err
-	}
-	// A continuation may re-pin the model and level it runs on (plan 336): the
-	// dispatcher's choice for this round, judged the way a fresh dispatch
-	// judges it. The record copy carries the choice into continueSubagentRecord,
-	// which pins from it and persists it on finish (finishSubagentExecution).
-	record, err = applySubagentContinueModel(ctx, fac, record, in)
+	record, msg, err := validateSubagentContinue(ctx, fac, in)
 	if err != nil {
 		return agent.HistoryEntry{}, err
 	}
@@ -3680,6 +3659,54 @@ func continueSubagentExecution(ctx context.Context, fac Factory, in *SubagentCon
 	// context it always did, derived from the record.
 	final, _, err := continueSubagentRecord(ctx, fac, record, msg, nil, nil)
 	return final, err
+}
+
+// validateSubagentContinue runs every refusal a subagent_continue call can
+// answer before any execution starts, shared by the blocking and the
+// background forms so both refuse the same inputs with the same error text.
+func validateSubagentContinue(ctx context.Context, fac Factory, in *SubagentContinueInput) (agent.HistoryEntry, string, error) {
+	msg := ""
+	if in != nil {
+		msg = strings.TrimSpace(in.Message)
+	}
+	if msg == "" {
+		return agent.HistoryEntry{}, "", fmt.Errorf("message required")
+	}
+	lookup := &SubagentLookupInput{}
+	if in != nil {
+		lookup.TaskID = strings.TrimSpace(in.TaskID)
+		lookup.RunID = strings.TrimSpace(in.RunID)
+	}
+	record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, lookup)
+	if err != nil {
+		return agent.HistoryEntry{}, "", err
+	}
+	if !ok {
+		return agent.HistoryEntry{}, "", fmt.Errorf("subagent not found")
+	}
+	if strings.TrimSpace(record.DefSource) == SubagentSourceCustom {
+		if err := refuseGoneCustomSubagent(fac, record); err != nil {
+			return agent.HistoryEntry{}, "", err
+		}
+		if _, rerr := SubagentCatalogFor(fac.appConfig(), fac.AgentName).ForProjectType(fac.projectType()).ResolvePublic(record.AgentType); rerr != nil {
+			return agent.HistoryEntry{}, "", rerr // disabled: the catalog's own reason
+		}
+	}
+	// A deleted worktree is refused here, by name: the continuation belongs in
+	// the tree the record names, and running it in the conversation's directory
+	// would leave its edits where nobody looks for them.
+	if err := subagentWorktreeMissing(record); err != nil {
+		return agent.HistoryEntry{}, "", err
+	}
+	// A continuation may re-pin the model and level it runs on (plan 336): the
+	// dispatcher's choice for this round, judged the way a fresh dispatch
+	// judges it. The record copy carries the choice into continueSubagentRecord,
+	// which pins from it and persists it on finish (finishSubagentExecution).
+	record, err = applySubagentContinueModel(ctx, fac, record, in)
+	if err != nil {
+		return agent.HistoryEntry{}, "", err
+	}
+	return record, msg, nil
 }
 
 // subagentPriorOutput returns the report the subagent's ledger holds when this
@@ -3725,9 +3752,22 @@ func subagentPriorOutput(fac Factory, record agent.HistoryEntry, executionID str
 // taken from the record's own context exactly as the tool path always did.
 // The returned outText is this round's reply alone; final.Output merges it
 // with everything before.
-func continueSubagentRecord(
-	ctx context.Context, fac Factory, record agent.HistoryEntry, msg string, parts []llm.ContentPart, approve tool.SubagentApprovalHook,
-) (final agent.HistoryEntry, outText string, err error) {
+// subagentContinuation is one validated follow-up round, prepared on the
+// caller's context before any background goroutine starts so preflight
+// failures (unknown subagent, deleted worktree, unresolvable model pin) reach
+// the model directly instead of failing silently inside a background run.
+type subagentContinuation struct {
+	record             agent.HistoryEntry
+	lifecycle          agent.HistoryEntry
+	msg                string
+	input              string
+	pin                SubagentModelOverride
+	parts              []llm.ContentPart
+	legacyConversation bool
+	started            time.Time
+}
+
+func prepareSubagentContinuation(ctx context.Context, fac Factory, record agent.HistoryEntry, msg string, parts []llm.ContentPart) (subagentContinuation, error) {
 	// The subagent's conversation lives in its worker session now. When the
 	// session holds history — every subagent this runtime births — the
 	// follow-up goes to that conversation as the message verbatim, and the
@@ -3746,7 +3786,7 @@ func continueSubagentRecord(
 	} else {
 		entries, lerr := own.SessionStore.ListTranscriptMessages(ctx, record.WorkerSessionID, 1)
 		if lerr != nil {
-			return record, "", lerr
+			return subagentContinuation{}, lerr
 		}
 		if len(entries) == 0 {
 			input = buildSubagentContinuePrompt(record, msg)
@@ -3755,7 +3795,7 @@ func continueSubagentRecord(
 			// and the stitched prompt needs the row to land in. EnsureAt is
 			// an upsert, so an already-born session is only touched.
 			if err := ensureSubagentSession(ctx, fac, record); err != nil {
-				return record, "", fmt.Errorf("persist subagent session: %w", err)
+				return subagentContinuation{}, fmt.Errorf("persist subagent session: %w", err)
 			}
 		}
 	}
@@ -3767,11 +3807,8 @@ func continueSubagentRecord(
 	// dispatch gets, rather than quietly running on another model.
 	pin, perr := subagentRecordPin(ctx, fac, record)
 	if perr != nil {
-		return record, "", perr
+		return subagentContinuation{}, perr
 	}
-	// The subagent's own input runtime is attached by runSubagentExecution; the
-	// dispatching agent's is not inherited.
-	hostCtx := subagentRecordContext(ctx, fac, record, pin)
 	executionID := uuid.NewString()
 	lifecycle := record
 	lifecycle.ExecutionID = executionID
@@ -3784,31 +3821,108 @@ func continueSubagentRecord(
 	lifecycle.Status = agent.StatusRunning
 	lifecycle.Error = ""
 	lifecycle.UpdatedAt = time.Now().Unix()
+	return subagentContinuation{
+		record: record, lifecycle: lifecycle, msg: msg, input: input, pin: pin,
+		parts: parts, legacyConversation: legacyConversation, started: time.Now(),
+	}, nil
+}
+
+type subagentContinuationRun struct {
+	fac       Factory
+	hostCtx   context.Context
+	runCtx    context.Context
+	cancelRun context.CancelCauseFunc
+	handle    *agent.Handle
+	prep      subagentContinuation
+	approve   tool.SubagentApprovalHook
+}
+
+func openSubagentContinuationRun(ctx context.Context, fac Factory, prep subagentContinuation, approve tool.SubagentApprovalHook) *subagentContinuationRun {
+	// The subagent's own input runtime is attached by runSubagentExecution; the
+	// dispatching agent's is not inherited.
+	hostCtx := subagentRecordContext(ctx, fac, prep.record, prep.pin)
 	// The continuation is in the live registry like every other execution:
 	// its handle is what the roster's stop, subagent_close and cancel-all
 	// reach, and without one they found nothing running. The handle cancels
 	// the execution's own context, so it stops it while it waits for the
 	// channel as surely as in any attempt.
 	runCtx, cancelRun := context.WithCancelCause(hostCtx)
-	defer cancelRun(nil)
-	handle := agent.RegistryFor(fac.subagentScopeRoot()).Start(lifecycle, func() { cancelRun(errSubagentStopped) })
-	// ran_for counts from the call, including time the continuation spent
-	// queued behind another execution: that wait is time the dispatcher spent
-	// on this call. The subagent's own view counts from the spawn, which the
-	// execution publishes when it actually starts.
-	started := time.Now()
-	if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
-		_ = fac.Owner.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning)
+	handle := agent.RegistryFor(fac.subagentScopeRoot()).Start(prep.lifecycle, func() { cancelRun(errSubagentStopped) })
+	if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(prep.record.RunID) != "" {
+		_ = fac.Owner.RunRT.SetStatus(hostCtx, prep.record.RunID, state.RunStatusRunning)
+	}
+	if approve == nil {
+		approve = tool.SubagentApprovalHookFromContext(hostCtx, factoryToolsState(fac))
+	}
+	return &subagentContinuationRun{
+		fac: fac, hostCtx: hostCtx, runCtx: runCtx, cancelRun: cancelRun,
+		handle: handle, prep: prep, approve: approve,
+	}
+}
+
+func continueSubagentRecord(
+	ctx context.Context, fac Factory, record agent.HistoryEntry, msg string, parts []llm.ContentPart, approve tool.SubagentApprovalHook,
+) (final agent.HistoryEntry, outText string, err error) {
+	prep, err := prepareSubagentContinuation(ctx, fac, record, msg, parts)
+	if err != nil {
+		return record, "", err
+	}
+	return openSubagentContinuationRun(ctx, fac, prep, approve).run(true)
+}
+
+// spawnBackgroundSubagentContinuation starts a follow-up round that outlives
+// this tool call. It returns once the round's live handle is registered, so
+// subagent_close/status immediately see it, and the round itself runs on
+// asyncSubagentContext without withSubagentAwaited: its report reaches the
+// dispatcher as a peer message on completion and a usage-limit failure
+// self-continues, the same lifecycle subagent_send has.
+func spawnBackgroundSubagentContinuation(ctx context.Context, fac Factory, record agent.HistoryEntry, msg string) (agent.HistoryEntry, error) {
+	prep, err := prepareSubagentContinuation(ctx, fac, record, msg, nil)
+	if err != nil {
+		return agent.HistoryEntry{}, err
+	}
+	run := openSubagentContinuationRun(asyncSubagentContext(ctx), fac, prep, nil)
+	go func() {
+		finished := false
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				telemetry.Log(fac.Home, "run.backgroundSubagentContinuation", recovered)
+				if !finished {
+					failed := prep.lifecycle
+					failed.Status = agent.StatusFailed
+					failed.FinishedAt = time.Now().Unix()
+					failed.Error = fmt.Sprintf("subagent panic: %v", recovered)
+					finishSubagentExecution(fac, run.handle, failed)
+				}
+			}
+		}()
+		_, _, _ = run.run(false)
+		finished = true
+	}()
+	ack := prep.lifecycle
+	ack.Output = ""
+	ack.StartedAt = time.Now().Unix()
+	ack.FinishedAt = 0
+	return ack, nil
+}
+
+func (r *subagentContinuationRun) run(awaited bool) (final agent.HistoryEntry, outText string, err error) {
+	defer r.cancelRun(nil)
+	record := r.prep.record
+	input := r.prep.input
+	lifecycle := r.prep.lifecycle
+	runCtx := r.runCtx
+	fac := r.fac
+	execCtx := runCtx
+	if awaited {
+		execCtx = withSubagentAwaited(runCtx)
 	}
 	subagentType := ""
 	if strings.TrimSpace(record.AgentKind) == "typed" {
 		subagentType = strings.TrimSpace(record.AgentType)
 	}
-	if approve == nil {
-		approve = tool.SubagentApprovalHookFromContext(hostCtx, factoryToolsState(fac))
-	}
 	var runFork func(context.Context, string) (string, error)
-	if strings.TrimSpace(record.AgentKind) == "fork" && !legacyConversation {
+	if strings.TrimSpace(record.AgentKind) == "fork" && !r.prep.legacyConversation {
 		// A fork with its own conversation continues on it: the system it
 		// was born with and the messages it holds, replayed as the inherited
 		// prefix so the continuation's cached bytes are the previous
@@ -3818,15 +3932,16 @@ func continueSubagentRecord(
 			return continueForkSubagent(attemptCtx, fac, record, input)
 		}
 	}
-	outText, runErr := runSubagentExecution(withSubagentAwaited(runCtx), fac, lifecycle, "", func(execCtx context.Context) (string, error) {
-		return runAcrossApprovals(execCtx, approve, record.RunID, "subagent continuation",
+	outText, runErr := runSubagentExecution(execCtx, fac, lifecycle, "", func(execCtx context.Context) (string, error) {
+		return runAcrossApprovals(execCtx, r.approve, record.RunID, "subagent continuation",
 			func(attemptCtx context.Context, superviseRunID string) (string, error) {
 				if runFork != nil {
 					return runFork(attemptCtx, superviseRunID)
 				}
-				return executeSubagent(attemptCtx, fac, record, input, parts, superviseRunID, record.ParentRunID, record.SessionID, record.WorkerSessionID, subagentType)
+				return executeSubagent(attemptCtx, fac, record, input, r.prep.parts, superviseRunID, record.ParentRunID, record.SessionID, record.WorkerSessionID, subagentType)
 			})
 	})
+	executionID := lifecycle.ExecutionID
 	previous := subagentPriorOutput(fac, record, executionID)
 	now := time.Now().Unix()
 	final = record
@@ -3854,10 +3969,10 @@ func continueSubagentRecord(
 	// round did: the earlier report is as much its output as this round's
 	// reply, and the dispatcher's next continuation reads it from here.
 	final.Output = mergeContinuationOutput(previous, outText)
-	finishSubagentExecution(fac, handle, final)
-	syncGeneralSubagentRunState(fac, hostCtx, final)
+	finishSubagentExecution(fac, r.handle, final)
+	syncGeneralSubagentRunState(fac, r.hostCtx, final)
 	ended := final
-	ended.Task = msg
+	ended.Task = r.prep.msg
 	ended.Output = outText
 	notifySubagentEndedDirect(fac, ended)
 	publishSubagentContextBudget(fac, final)
@@ -3865,7 +3980,7 @@ func continueSubagentRecord(
 		// A gate is a suspension and a cancellation was asked for; only an
 		// execution that ran and failed is the dispatcher's to pick up.
 		if final.Status == agent.StatusFailed && !isRequiresActionError(runErr) {
-			return final, outText, &subagentFailure{record: final, elapsed: time.Since(started), err: runErr}
+			return final, outText, &subagentFailure{record: final, elapsed: time.Since(r.prep.started), err: runErr}
 		}
 		if final.Status == agent.StatusCancelled && subagentStoppedBy(runCtx) {
 			return final, outText, &subagentStopped{record: final, err: runErr}
@@ -4045,7 +4160,7 @@ func mergeContinuationOutput(previous, next string) string {
 func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error {
 	t, err := llm.NewTool(
 		"subagent_fanout",
-		"Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results. This call blocks until all subtasks finish; to stay responsive to peer messages, prefer multiple subagent_send dispatches.",
+		subagentFanoutDescription,
 		func(ctx context.Context, in *FanoutInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_fanout"); err != nil {
 				return "", err
@@ -4233,7 +4348,7 @@ func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error 
 	if fac.Tools != nil {
 		fac.Tools.RegisterToolMeta(event.ToolMeta{
 			Name:            "subagent_fanout",
-			Description:     "Use when running several independent subtasks at once: dispatches them concurrently in isolated agents and aggregates results. This call blocks until all subtasks finish. To stay responsive to peer messages, prefer multiple subagent_send dispatches (each reports back on completion).",
+			Description:     subagentFanoutCatalogDescription,
 			Category:        "subagent",
 			ReadOnly:        true,
 			ConcurrencySafe: true,
@@ -4252,7 +4367,7 @@ func maxParallelSubagentsFromFactory(fac Factory) int {
 
 func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCatalog) error {
 	if err := addSubagentLifecycleTool(a, fac, cat, "subagent_send",
-		"Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close. The subagent reports its final result to you proactively on completion, so you never need to block waiting for it and stay responsive to peer messages.",
+		subagentSendDescription,
 		func(ctx context.Context, in *SubagentSendInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_send"); err != nil {
 				return "", err
@@ -4361,7 +4476,7 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 		return err
 	}
 	if err := addSubagentLifecycleTool(a, fac, cat, "subagent_wait",
-		"Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message. This call blocks up to the timeout. Avoid long waits when you must stay responsive to peer messages - a subagent's completion report arrives on its own.",
+		subagentWaitDescription,
 		func(ctx context.Context, in *SubagentWaitInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_wait"); err != nil {
 				return "", err
@@ -4387,7 +4502,7 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 				defer ch.removeWaiter()
 				waitCtx, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
-				wait := awaitSubagent(handle, waitCtx, tool.ConversationSessionIDFromContext(ctx))
+				wait := awaitSubagent(handle, waitCtx, tool.ConversationSessionIDFromContext(ctx), TurnInputRuntimeFromContext(ctx))
 				record, redacted := redactHandedSubagentReport(wait.record)
 				progress := buildSubagentProgress(ctx, fac, record)
 				if redacted {
@@ -4406,6 +4521,9 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 				}
 				if wait.messaged {
 					resp["message_from_subagent"] = true
+				}
+				if wait.steerPending {
+					resp["message_pending"] = true
 				}
 				b, _ := json.Marshal(resp)
 				return string(b), nil
@@ -4436,10 +4554,26 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 		return err
 	}
 	if err := addSubagentLifecycleTool(a, fac, cat, "subagent_continue",
-		"Use when giving an existing async subagent follow-up instructions: continues it by task_id or run_id with a self-contained brief.",
+		subagentContinueDescription,
 		func(ctx context.Context, in *SubagentContinueInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_continue"); err != nil {
 				return "", err
+			}
+			if in != nil && in.RunInBackground {
+				record, msg, err := validateSubagentContinue(ctx, fac, in)
+				if err != nil {
+					return "", err
+				}
+				ack, err := spawnBackgroundSubagentContinuation(ctx, fac, record, msg)
+				if err != nil {
+					return "", err
+				}
+				b, _ := json.Marshal(map[string]any{
+					"record":     ack,
+					"background": true,
+					"next":       "Continuation runs in the background; its report arrives as a peer message on completion. Do not poll with subagent_wait.",
+				})
+				return string(b), nil
 			}
 			record, err := continueSubagentExecution(ctx, fac, in)
 			if err != nil {

@@ -509,8 +509,11 @@ func TestEnterPlanModeNoSessionFails(t *testing.T) {
 }
 
 func TestEnterPlanModeDescriptionGuidesThePlanSubagent(t *testing.T) {
-	if !strings.Contains(enterPlanModeDescription, "subagent_run subtype=plan") {
-		t.Fatal("enter_plan_mode description must guide the plan subagent for non-trivial designs")
+	if !strings.Contains(enterPlanModeDescription, "subagent_send(subagent_type=\"plan\")") {
+		t.Fatal("enter_plan_mode description must guide the async plan subagent for non-trivial designs")
+	}
+	if strings.Contains(enterPlanModeDescription, "subagent_run subtype=") || strings.Contains(enterPlanModeDescription, "subagent_run with subtype=") {
+		t.Fatalf("enter_plan_mode description must not steer research to blocking subagent_run: %q", enterPlanModeDescription)
 	}
 }
 

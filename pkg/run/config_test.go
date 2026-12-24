@@ -2312,11 +2312,16 @@ func TestCodingPlanReminderUnchanged(t *testing.T) {
 	}
 	// The plan subagent is the design's independent cold-read critic; only the
 	// main agent can dispatch it, so the guidance lives in the full reminder.
-	if !strings.Contains(got, "dispatch subagent_run subtype=plan for an independent cold-read critique") {
-		t.Fatal("coding plan reminder must guide the plan subagent for non-trivial designs")
+	if !strings.Contains(got, "dispatch subagent_send(subagent_type=\"plan\") for an independent cold-read critique") {
+		t.Fatal("coding plan reminder must guide the async plan subagent for non-trivial designs")
 	}
-	if !strings.Contains(got, "- subagent_run subtype=plan: independent read-only critique") {
-		t.Fatal("coding plan reminder must name the plan subagent in tool guidance")
+	if !strings.Contains(got, "- subagent_send with subagent_type=\"plan\": independent read-only critique") {
+		t.Fatal("coding plan reminder must name subagent_send for the plan subagent in tool guidance")
+	}
+	for _, blocking := range []string{"subagent_run subtype=", "subagent_fanout subtype="} {
+		if strings.Contains(got, blocking) {
+			t.Fatalf("coding plan reminder must not instruct blocking dispatch %q: %q", blocking, got)
+		}
 	}
 	// `process start` runs a command too, and it obeys the same rules (plan 388):
 	// a reminder that named only shell would leave the model a second way to

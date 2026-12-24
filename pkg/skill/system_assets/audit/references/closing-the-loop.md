@@ -19,7 +19,7 @@ The founding rule survives unchanged: **the advisor never edits source code.** I
 
 ### Dispatch exactly one executor
 
-Call `subagent_run` with `subagent_type` "general-purpose" and `worktree` set to a short kebab-case name after the plan (the plan file name is the natural source). The dispatch creates `<main worktree>/.worktrees/<name>` on a new branch `<name>` from HEAD and runs the executor inside it: every read, edit, command and commit happens there. Your brief tells the executor it is already in that worktree; never ask it to create one.
+Call `subagent_send` (never blocking `subagent_run`) with `subagent_type` "general-purpose" and `worktree` set to a short kebab-case name after the plan (the plan file name is the natural source). It returns immediately with the task id and runs the executor asynchronously. The dispatch creates `<main worktree>/.worktrees/<name>` on a new branch `<name>` from HEAD and runs the executor inside it: every read, edit, command and commit happens there. Your brief tells the executor it is already in that worktree; never ask it to create one.
 
 Executor model: the one the user named if they named one (`execute 003 <model>`), otherwise the session's model or a configured cheaper model. Never substitute a model or thinking level the user named. If the host cannot dispatch a subagent into an isolated worktree, say so and hand the plan over for manual execution.
 
@@ -45,6 +45,10 @@ NOTES: deviations, surprises, judgment calls
 
 Note on fresh worktrees: they share history but not installed dependencies or build output — the executor must install what the verification commands need first, and a check that resolves from a built artifact may need one build even though the plan's command table (recon'd in the main tree) didn't mention it. Expect this; it isn't a deviation.
 
+### While the executor runs (never block the loop)
+
+Do not poll `subagent_status` or sit in `subagent_wait` after `subagent_send`. While the executor runs, keep the main loop free: handle incoming peer messages and user steers as they arrive, and once you have nothing non-dependent left to do, end your turn with one short line telling the user the executor is running and its completion report will resume review. The report arrives as a peer message and starts a new turn for you automatically — run the Review and Verdict steps then, never before the report is in.
+
 ### Review (the advisor's real job here)
 
 Run your checks inside the executor's worktree; it is isolated and disposable. Review like a tech lead reviewing a change against its spec — never fix anything yourself:
@@ -61,7 +65,7 @@ Run your checks inside the executor's worktree; it is isolated and disposable. R
 | Verdict | When | Action |
 |---|---|---|
 | **APPROVE** | Criteria pass in your own run, scope is clean, quality holds | Record the implementation in the plan and the index (see below). Present to the user: diff summary, worktree path and branch, anything from NOTES. |
-| **REVISE** | Fixable gaps | `subagent_continue` to the same executor with specific, actionable feedback ("criterion 3 fails: X; the error handling in `api.ts:90` swallows the error — use the Result pattern per the plan"). **Max 2 revision rounds**, then BLOCK. |
+| **REVISE** | Fixable gaps | `subagent_continue` with `run_in_background=true` to the same executor with specific, actionable feedback ("criterion 3 fails: X; the error handling in `api.ts:90` swallows the error — use the Result pattern per the plan"). It returns immediately and reports back like `subagent_send` — apply the same never-block rule (no `subagent_wait` polling) before reviewing the next report. **Max 2 revision rounds**, then BLOCK. |
 | **BLOCK** | A STOP condition was hit, scope was violated beyond repair, or the rounds ran out | Mark the plan BLOCKED in the index with the reason. Refine or rewrite the plan with what was learned. Tell the user what happened and what changed in the plan. |
 
 Running verification commands inside the executor's worktree is fine — it's isolated and disposable. The read-only rule protects the user's working tree, not the worktree.

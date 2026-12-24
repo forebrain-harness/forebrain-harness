@@ -33,7 +33,7 @@ const (
 	peerListLimit = 20
 
 	peerListDescription = "List the agents you can message with peer_send, with each one's status and task. The name is the address: pass it to peer_send exactly as printed."
-	peerSendDescription = "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent. To exchange peer messages promptly, keep your main loop non-blocking: dispatch long subtasks with subagent_send and long commands with the process tool (background) instead of blocking calls - background tasks report back on completion."
+	peerSendDescription = "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent. To exchange peer messages promptly, keep your main loop non-blocking (and subagents too): dispatch long subtasks with subagent_send, and run long commands with the process tool (action=start) instead of blocking subagent_run/subagent_wait calls or long foreground shell commands - background tasks report back on completion."
 )
 
 // PeerDirectory is the tools' port onto the agents in other processes on this
@@ -605,19 +605,22 @@ func SubagentReportHanded(executionID string) bool {
 }
 
 // subagentWaitResult is one wait's answer: the subagent's record, whether the
-// wait ran out of time, and whether a message from a subagent ended it early.
+// wait ran out of time, whether a message from a subagent ended it early, and
+// whether a peer or user steer ended it early.
 type subagentWaitResult struct {
-	record   agent.HistoryEntry
-	timedOut bool
-	messaged bool
+	record       agent.HistoryEntry
+	timedOut     bool
+	messaged     bool
+	steerPending bool
 }
 
 // awaitSubagent blocks until the subagent finishes, one of the conversation's
-// subagents writes to it, or the wait's own deadline passes. The message that
-// ends the wait early is already steered into the conversation — it reaches
-// the dispatching model at its next tool boundary — so the dispatcher stops
-// sleeping through its own subagent's report without losing what it said.
-func awaitSubagent(handle *agent.Handle, waitCtx context.Context, conversationSessionID string) subagentWaitResult {
+// subagents writes to it, a peer or user steer joins the turn's queue (rt), or
+// the wait's own deadline passes. Every message that ends the wait early is
+// already steered into the conversation — it reaches the dispatching model at
+// this tool's boundary — so the dispatcher stops sleeping through peer messages
+// without losing the subagent, which keeps running.
+func awaitSubagent(handle *agent.Handle, waitCtx context.Context, conversationSessionID string, rt *TurnInputRuntime) subagentWaitResult {
 	inbox := peerInbox(conversationSessionID)
 	// An arrival from before this wait was delivered into the turn that is
 	// asking; only what arrives from here on ends the block.
@@ -625,15 +628,32 @@ func awaitSubagent(handle *agent.Handle, waitCtx context.Context, conversationSe
 	case <-inbox:
 	default:
 	}
+	var steerCh <-chan struct{}
+	if rt != nil {
+		steerCh = rt.SteerArrived()
+		if rt.HasSteers() {
+			return subagentWaitResult{record: handle.Snapshot(), steerPending: true}
+		}
+		select {
+		case <-steerCh:
+		default:
+		}
+	}
 	done := make(chan subagentWaitResult, 1)
 	go func() {
 		record, err := handle.Wait(waitCtx)
 		done <- subagentWaitResult{record: record, timedOut: err != nil}
 	}()
-	select {
-	case result := <-done:
-		return result
-	case <-inbox:
-		return subagentWaitResult{record: handle.Snapshot(), messaged: true}
+	for {
+		select {
+		case result := <-done:
+			return result
+		case <-inbox:
+			return subagentWaitResult{record: handle.Snapshot(), messaged: true}
+		case <-steerCh:
+			if rt == nil || rt.HasSteers() {
+				return subagentWaitResult{record: handle.Snapshot(), steerPending: true}
+			}
+		}
 	}
 }

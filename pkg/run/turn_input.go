@@ -72,6 +72,12 @@ type TurnInputRuntime struct {
 	// while it runs ends it at once, so the message reaches the next request
 	// instead of waiting out a back-off that grows without a cap.
 	retryWait bool
+	// steerArrived is a capacity-1 signal posted whenever a steer joins pending.
+	// A wait tool that can yield without cancelling work (subagent_wait, a
+	// process readiness wait) selects on it so an incoming peer or user message
+	// ends the wait now instead of sleeping to its timeout. Lazily allocated
+	// under mu so a bare &TurnInputRuntime{} literal also signals.
+	steerArrived chan struct{}
 }
 
 func NewTurnInputRuntime() *TurnInputRuntime {
@@ -91,6 +97,15 @@ func (r *TurnInputRuntime) enqueueEntry(entry TurnInputEntry) {
 	cloned := append([]llm.ContentPart(nil), entry.Parts...)
 	r.mu.Lock()
 	r.pending = append(r.pending, TurnInputEntry{Mode: entry.Mode, Parts: cloned, Seq: entry.Seq, Display: entry.Display, SkillName: entry.SkillName, SkillPath: entry.SkillPath, Origin: entry.Origin})
+	if entry.Mode == TurnInputModeSteer {
+		if r.steerArrived == nil {
+			r.steerArrived = make(chan struct{}, 1)
+		}
+		select {
+		case r.steerArrived <- struct{}{}:
+		default:
+		}
+	}
 	// A steer typed while the call in flight sleeps between retry attempts
 	// ends that wait at once, the way Esc's interrupt-to-send does: the
 	// back-off is not work, and the message is what the next attempt is for.
@@ -656,6 +671,21 @@ func (r *TurnInputRuntime) Snapshot() []TurnInputEntry {
 		})
 	}
 	return out
+}
+
+// SteerArrived is the arrival signal for TurnInputModeSteer entries. Pair a
+// receive from it with HasSteers(): the channel only says "something arrived",
+// while HasSteers says whether a steer is still waiting to be delivered.
+func (r *TurnInputRuntime) SteerArrived() <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.steerArrived == nil {
+		r.steerArrived = make(chan struct{}, 1)
+	}
+	return r.steerArrived
 }
 
 func (r *TurnInputRuntime) HasSteers() bool {
