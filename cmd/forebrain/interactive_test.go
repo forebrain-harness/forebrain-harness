@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/home"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tui"
 	"github.com/spf13/cobra"
 )
@@ -42,7 +43,7 @@ func TestRunStreamingTerminalAutoRunsOnboardWhenNeeded(t *testing.T) {
 	}
 	interactiveStartupConfigError = func() error { return nil }
 	sessionOpened := false
-	interactiveOpenChatSession = func(context.Context, string) (*tui.ChatSession, error) {
+	interactiveOpenChatSession = func(context.Context, string, func(state.SchemaMigrationEvent)) (*tui.ChatSession, error) {
 		sessionOpened = true
 		return &tui.ChatSession{}, nil
 	}
@@ -101,7 +102,7 @@ func TestRunStreamingTerminalStopsWhenOnboardCancelled(t *testing.T) {
 	interactiveNeedsFirstSetup = func() (bool, error) { return true, nil }
 	interactiveRunOnboard = func(context.Context, io.Reader, io.Writer) error { return tui.ErrCancelled }
 	interactiveStartupConfigError = func() error { return nil }
-	interactiveOpenChatSession = func(context.Context, string) (*tui.ChatSession, error) {
+	interactiveOpenChatSession = func(context.Context, string, func(state.SchemaMigrationEvent)) (*tui.ChatSession, error) {
 		t.Fatal("chat session should not open after onboard cancellation")
 		return nil, nil
 	}
@@ -136,7 +137,7 @@ func TestResumeCommandUsesExplicitSessionID(t *testing.T) {
 	interactiveNeedsFirstSetup = func() (bool, error) { return false, nil }
 	interactiveRunOnboard = func(context.Context, io.Reader, io.Writer) error { return nil }
 	interactiveStartupConfigError = func() error { return nil }
-	interactiveOpenChatSession = func(context.Context, string) (*tui.ChatSession, error) {
+	interactiveOpenChatSession = func(context.Context, string, func(state.SchemaMigrationEvent)) (*tui.ChatSession, error) {
 		return &tui.ChatSession{}, nil
 	}
 	gotInitial := ""
@@ -176,7 +177,7 @@ func stubInteractiveLaunch(t *testing.T) {
 	interactiveNeedsFirstSetup = func() (bool, error) { return false, nil }
 	interactiveRunOnboard = func(context.Context, io.Reader, io.Writer) error { return nil }
 	interactiveStartupConfigError = func() error { return nil }
-	interactiveOpenChatSession = func(context.Context, string) (*tui.ChatSession, error) {
+	interactiveOpenChatSession = func(context.Context, string, func(state.SchemaMigrationEvent)) (*tui.ChatSession, error) {
 		return &tui.ChatSession{}, nil
 	}
 	interactiveTUIRun = func(context.Context, tui.Options) error { return nil }
@@ -238,5 +239,156 @@ func TestRunStreamingTerminalRefusesDataDirectoryLaunch(t *testing.T) {
 	err = runStreamingTerminal(&cobra.Command{})
 	if err == nil || !strings.Contains(err.Error(), "数据目录") {
 		t.Fatalf("launch inside the data directory must be refused with the data-directory message, got %v", err)
+	}
+}
+
+// TestRunStreamingTerminalPassesSchemaObserver pins the wiring plan 566 makes
+// between the launch and the startup screen: both phases hand a working
+// schema observer down, and a synthetic migration event travels through the
+// same mapping the real open uses.
+func TestRunStreamingTerminalPassesSchemaObserver(t *testing.T) {
+	stubInteractiveLaunch(t)
+
+	// The migrate stub is not one of stubInteractiveLaunch's saved stages:
+	// save and restore it here so later tests in the package run the real
+	// preflight.
+	prevMigrate := interactiveMigrateLegacyHome
+	t.Cleanup(func() { interactiveMigrateLegacyHome = prevMigrate })
+	migrateObserved := false
+	interactiveMigrateLegacyHome = func(ctx context.Context, onSchemaMigration func(state.SchemaMigrationEvent)) error {
+		if onSchemaMigration == nil {
+			t.Fatal("the first startup phase got no schema observer")
+		}
+		migrateObserved = true
+		onSchemaMigration(state.SchemaMigrationEvent{
+			Phase: state.SchemaPhaseUpgrading, Dialect: "sqlite",
+			FromVersion: 2, ToVersion: 3, Step: 1, Steps: 1,
+		})
+		return nil
+	}
+	openObserved := false
+	interactiveOpenChatSession = func(ctx context.Context, cwd string, onSchemaMigration func(state.SchemaMigrationEvent)) (*tui.ChatSession, error) {
+		if onSchemaMigration == nil {
+			t.Fatal("the session opener got no schema observer")
+		}
+		openObserved = true
+		// The same mapping the launch wires in must not panic on a real
+		// event shape.
+		reported := tui.StartupStatusForSchema(state.SchemaMigrationEvent{
+			Phase: state.SchemaPhaseCommitted, Dialect: "sqlite",
+			FromVersion: 2, ToVersion: 3, Committed: true,
+		})
+		if reported.Phase != tui.StartupPhaseCommitted {
+			t.Fatalf("StartupStatusForSchema mapped committed to %q", reported.Phase)
+		}
+		_ = onSchemaMigration
+		return &tui.ChatSession{}, nil
+	}
+	tuiRan := false
+	interactiveTUIRun = func(ctx context.Context, opts tui.Options) error {
+		tuiRan = true
+		if opts.Session == nil {
+			t.Fatal("the TUI received no session")
+		}
+		return nil
+	}
+
+	if err := runStreamingTerminal(&cobra.Command{}); err != nil {
+		t.Fatalf("runStreamingTerminal error: %v", err)
+	}
+	if !migrateObserved || !openObserved || !tuiRan {
+		t.Fatalf("phases did not all run: migrate=%v open=%v tui=%v", migrateObserved, openObserved, tuiRan)
+	}
+}
+
+// TestRunStreamingTerminalUpgradesDatabaseBeforeOnboard closes the onboarding
+// gap: a home with no configuration file but an outdated state database is
+// upgraded by the first startup phase, so the first-setup gate reads a
+// current schema, and a non-terminal launch paints nothing.
+func TestRunStreamingTerminalUpgradesDatabaseBeforeOnboard(t *testing.T) {
+	stubInteractiveLaunch(t)
+	root := os.Getenv("FOREBRAIN_HOME")
+
+	dbPath := state.StateDBPath(root)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db, err := state.Open(ctx, dbPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ddl := range []string{
+		`ALTER TABLE fb_file_changes DROP COLUMN before_mode`,
+		`ALTER TABLE fb_file_changes DROP COLUMN origin`,
+		`ALTER TABLE fb_rewinds DROP COLUMN keep_paths_json`,
+		`DROP TABLE fb_savepoint_gaps`,
+		`PRAGMA user_version = 2`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("rewind %q: %v", ddl, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The real preflight must have run by the time this gate fires: a
+	// read-only open succeeds only on a current schema.
+	gateSawCurrentSchema := false
+	interactiveNeedsFirstSetup = func() (bool, error) {
+		opened, err := state.OpenStateFromHomeWithOptions(ctx, root, "", &state.OpenOptions{ReadOnly: true})
+		if err == nil {
+			gateSawCurrentSchema = true
+			_ = opened.Close()
+		}
+		return true, nil
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runStreamingTerminal(cmd); err != nil {
+		t.Fatalf("runStreamingTerminal error: %v", err)
+	}
+	if !gateSawCurrentSchema {
+		t.Fatal("the first-setup gate still saw an outdated schema: the preflight did not run before it")
+	}
+	if s := out.String(); strings.Contains(s, "\x1b[?1049h") || strings.Contains(s, "\x1b[?1049l") {
+		t.Fatalf("a non-terminal launch painted a screen: %q", s)
+	}
+}
+
+// TestRunStreamingTerminalSkipsPreflightOnConfiguredHome pins the complement:
+// on a home with a configuration file the legacy migration opens the
+// database, so the no-configuration preflight must never open it a second
+// time.
+func TestRunStreamingTerminalSkipsPreflightOnConfiguredHome(t *testing.T) {
+	stubInteractiveLaunch(t)
+	root := os.Getenv("FOREBRAIN_HOME")
+
+	if err := os.WriteFile(filepath.Join(root, "forebrain.yaml"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	preflightRan := false
+	prevUpgrade := interactiveUpgradeStateSchema
+	t.Cleanup(func() { interactiveUpgradeStateSchema = prevUpgrade })
+	interactiveUpgradeStateSchema = func(ctx context.Context, root string, onSchemaMigration func(state.SchemaMigrationEvent)) error {
+		preflightRan = true
+		return nil
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runStreamingTerminal(cmd); err != nil {
+		t.Fatalf("runStreamingTerminal error: %v", err)
+	}
+	if preflightRan {
+		t.Fatal("the no-configuration preflight ran on a configured home")
+	}
+	if _, err := os.Stat(state.StateDBPath(root)); err != nil {
+		t.Fatalf("the legacy path did not open the database: %v", err)
 	}
 }

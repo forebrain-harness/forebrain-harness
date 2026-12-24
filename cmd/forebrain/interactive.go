@@ -36,30 +36,45 @@ var interactiveStartupConfigError = tui.StartupConfigError
 
 // interactiveMigrateLegacyHome runs the pre-plan-268 migrations before the
 // startup gate judges the configuration: a home that kept its model key in .env
-// reads as keyless until they have run (plan 268).
-var interactiveMigrateLegacyHome = func(ctx context.Context) error {
+// reads as keyless until they have run (plan 268). A home with no
+// configuration file has nothing to move but may still hold a state database
+// an earlier install left behind: its schema is upgraded here instead, because
+// first-time setup would otherwise open it writable after taking the terminal
+// (plan 566).
+var interactiveMigrateLegacyHome = func(ctx context.Context, onSchemaMigration func(state.SchemaMigrationEvent)) error {
 	root, err := home.Root()
 	if err != nil {
 		return err
 	}
 	cfgPath, err := home.ResolveConfigPath(root)
 	if err != nil {
-		return nil
+		return interactiveUpgradeStateSchema(ctx, root, onSchemaMigration)
 	}
-	if err := process.MigrateLegacyHome(ctx, root, cfgPath); err != nil {
+	if err := process.MigrateLegacyHomeWithOptions(ctx, root, cfgPath, process.MigrateLegacyHomeOptions{
+		OnSchemaMigration: onSchemaMigration,
+	}); err != nil {
 		return err
 	}
 	process.ResetResolve()
 	return nil
 }
-var interactiveOpenChatSession = func(ctx context.Context, cwd string) (*tui.ChatSession, error) {
+
+// interactiveUpgradeStateSchema is the no-configuration preflight: the
+// complement of the legacy migration's open, for a home whose configuration
+// file is gone but whose state database remains (plan 566). It creates
+// nothing — the first-setup gate still owns that.
+var interactiveUpgradeStateSchema = func(ctx context.Context, root string, onSchemaMigration func(state.SchemaMigrationEvent)) error {
+	return process.UpgradeStateSchema(ctx, process.Context{Home: root, ConfigPath: home.ConfigPath(root)}, onSchemaMigration)
+}
+
+var interactiveOpenChatSession = func(ctx context.Context, cwd string, onSchemaMigration func(state.SchemaMigrationEvent)) (*tui.ChatSession, error) {
 	// The session composes its own configuration from the file's startup
 	// sections and the database's runtime sections (plan 187); handing
 	// Resolve()'s file copy in would bypass exactly that. The card renderer
 	// (plan 521C) is this command's injection: the composition edge is where
 	// pkg/cardview enters the process, so the terminal and the gateway both
 	// serve facts-first cards from one wiring.
-	return tui.OpenChatSessionForProjectCards(ctx, cwd, cardview.StepCards{})
+	return tui.OpenChatSessionForProjectCards(ctx, cwd, cardview.StepCards{}, onSchemaMigration)
 }
 var interactiveTUIRun = tui.Run
 
@@ -96,20 +111,48 @@ func runStreamingTerminalWithInitialSessionID(cmd *cobra.Command, initialSession
 	if err != nil {
 		return launchDirRefusal(err)
 	}
-	caret := hideLaunchCaret(cmd.OutOrStdout())
-	defer caret.restore()
 	restoreLog := tui.RedirectProcessLoggingForTUI(root)
 	defer restoreLog()
+	// A bare cobra command carries a nil Context, and the tests launch with
+	// one: normalize before anything derives from it (plan 566).
+	baseCtx := cmd.Context()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	// One startup context owns Ctrl+C from here until the TUI takes over:
+	// SIGINT cancels it, and the running database work decides when it is
+	// safe to actually exit (plan 566). The context itself stays alive for
+	// the whole launch — the session's services run on it after the screen
+	// is gone — so its cancel runs last, with the deferred ones.
+	startupCtx, stopStartupSignals, cancelStartup := startupInterruptContext(baseCtx)
+	defer cancelStartup()
+	defer stopStartupSignals()
+	caret := hideLaunchCaret(cmd.OutOrStdout())
+	defer caret.restore()
+
+	startupOpts := tui.StartupOptions{
+		Out:              cmd.OutOrStdout(),
+		Version:          home.Version,
+		WorkingDirectory: launchRoot,
+		Home:             root,
+		LogsDir:          filepath.Join(root, home.LogsDir),
+	}
 	// The .env a pre-plan-268 home kept its values in is retired by the
 	// migrations, and the gates below judge the configuration before anything
-	// opens one (plan 268).
-	if err := interactiveMigrateLegacyHome(cmd.Context()); err != nil {
+	// opens one (plan 268). On a home with no configuration file this phase
+	// upgrades the schema of a database an earlier install left behind,
+	// before the first-setup gate can open it writable again (plan 566).
+	if err := tui.RunStartupTask(startupCtx, startupOpts, func(runCtx context.Context, report func(tui.StartupStatus)) error {
+		return interactiveMigrateLegacyHome(runCtx, func(ev state.SchemaMigrationEvent) {
+			report(tui.StartupStatusForSchema(ev))
+		})
+	}); err != nil {
 		return err
 	}
 	if needs, err := interactiveNeedsFirstSetup(); err != nil {
 		return err
 	} else if needs {
-		if err := interactiveRunOnboard(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+		if err := interactiveRunOnboard(startupCtx, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
 			return err
 		}
 		// Onboarding is the gateway's first-run setup too, so it ends by
@@ -125,7 +168,11 @@ func runStreamingTerminalWithInitialSessionID(cmd *cobra.Command, initialSession
 		return err
 	}
 	slog.Info("opening chat session for streaming terminal")
-	sess, err := interactiveOpenChatSession(cmd.Context(), launchRoot)
+	sess, err := tui.RunStartup(startupCtx, startupOpts, func(openCtx context.Context, report func(tui.StartupStatus)) (*tui.ChatSession, error) {
+		return interactiveOpenChatSession(openCtx, launchRoot, func(ev state.SchemaMigrationEvent) {
+			report(tui.StartupStatusForSchema(ev))
+		})
+	})
 	if err != nil {
 		return err
 	}
@@ -135,7 +182,7 @@ func runStreamingTerminalWithInitialSessionID(cmd *cobra.Command, initialSession
 	// as the wrong project. A fresh launch registers its directory inside the
 	// TUI, after the trust question there is answered.
 	if resumeID := strings.TrimSpace(initialSessionID); resumeID != "" {
-		if err := sess.ResumeOnLaunchProject(cmd.Context(), resumeID); err != nil {
+		if err := sess.ResumeOnLaunchProject(baseCtx, resumeID); err != nil {
 			return resumeRefusal(err)
 		}
 	}
@@ -146,8 +193,15 @@ func runStreamingTerminalWithInitialSessionID(cmd *cobra.Command, initialSession
 	if workspaceRoot == "" {
 		workspaceRoot = filepath.Join(root, home.WorkspaceDirName)
 	}
-	caret.handOff()
-	return interactiveTUIRun(cmd.Context(), tui.Options{
+	// A canceled launch that raced the session open ends here instead of
+	// starting the TUI. From this point the TUI owns interrupts: detach this
+	// launch's listener without canceling the context the session's services
+	// run on (plan 566).
+	if err := startupCtx.Err(); err != nil {
+		return tui.ErrCancelled
+	}
+	stopStartupSignals()
+	return interactiveTUIRun(baseCtx, tui.Options{
 		In:               cmd.InOrStdin(),
 		Out:              cmd.OutOrStdout(),
 		Err:              cmd.ErrOrStderr(),
@@ -209,27 +263,17 @@ const (
 // under the last prompt only claims the terminal wants typing when it does
 // not.
 //
-// Hiding it obliges the launch to bring it back on every way out. A return
-// does so through restore. An interrupt while the terminal is still cooked
-// would end the process with the shell left caretless, so one is caught and
-// ended the same way until the TUI, which handles interrupts itself, takes
-// the terminal.
+// Hiding it obliges the launch to bring it back on every way out, through
+// restore. Interrupts are not handled here: one startup context owns Ctrl+C
+// from before the caret is hidden until the TUI, which handles interrupts
+// itself, takes the terminal (plan 566).
 type launchCaret struct {
-	out     io.Writer
-	intr    chan os.Signal
-	handoff sync.Once
+	out io.Writer
 }
 
 func hideLaunchCaret(out io.Writer) *launchCaret {
-	c := &launchCaret{out: out, intr: make(chan os.Signal, 1)}
+	c := &launchCaret{out: out}
 	c.hide()
-	signal.Notify(c.intr, os.Interrupt)
-	go func() {
-		if _, ok := <-c.intr; ok {
-			c.show()
-			os.Exit(130)
-		}
-	}()
 	return c
 }
 
@@ -237,17 +281,35 @@ func (c *launchCaret) hide() { _, _ = io.WriteString(c.out, hideCaretSeq) }
 
 func (c *launchCaret) show() { _, _ = io.WriteString(c.out, showCaretSeq) }
 
-// handOff stops the launch's interrupt handling, leaving the TUI's own as
-// the only one. The caret stays hidden for the TUI to paint its own.
-func (c *launchCaret) handOff() {
-	c.handoff.Do(func() {
-		signal.Stop(c.intr)
-		close(c.intr)
-	})
-}
-
 // restore ends the launch's hold on the caret, however the launch ends.
 func (c *launchCaret) restore() {
-	c.handOff()
 	c.show()
+}
+
+// startupInterruptContext wires SIGINT to a cancellable context for the part
+// of an interactive launch that runs before the TUI. stopListening detaches
+// the signal listener WITHOUT canceling the context, so a Ctrl+C during the
+// session reaches the TUI's own handler and does not cancel the
+// browser/peer contexts riding this context; cancel ends the context after
+// the whole launch returns.
+func startupInterruptContext(parent context.Context) (ctx context.Context, stopListening func(), cancel func()) {
+	ctx, cancel = context.WithCancel(parent)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			cancel()
+		case <-done:
+		}
+	}()
+	var once sync.Once
+	stopListening = func() {
+		once.Do(func() {
+			signal.Stop(sig)
+			close(done)
+		})
+	}
+	return ctx, stopListening, cancel
 }
