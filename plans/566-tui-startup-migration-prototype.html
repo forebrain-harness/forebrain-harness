@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Forebrain Harness 启动迁移进度原型</title>
+<style>
+:root{
+  --paper:#f7f6f3; --panel:#ffffff; --ink:#14191f; --ink-2:#3d4750; --muted:#6f7a85;
+  --rule:#e5e2dc; --rule-2:#efece7; --accent:#0d6e9c; --brand:#5fafd7; --amber:#ffaf5f;
+  --ok:#1a7f5a; --bad:#b4453f;
+  --mono:"SF Mono",Menlo,"DejaVu Sans Mono",Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+  --display:"Iowan Old Style","Songti SC","Hoefler Text",Georgia,serif;
+  --screen-bg:#101318; --screen-bg-2:#141a21; --term-ink:#cfd9e2; --term-muted:#7d93a6;
+  --term-rule:#35506a; --term-title:#87c3ea; --term-accent:#87afd7; --term-dim:#6c7b8b;
+  --term-track:#3b4754; --term-ok:#5faf00; --term-bad:#ff5f5f; --term-warn:#ffaf00;
+  --lh:20px; --cw:8.4px;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--paper);color:var(--ink);font:14px/1.7 var(--sans);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:hidden;
+}
+button{font:inherit}
+.wrap{max-width:1380px;margin:0 auto;padding:0 32px 96px}
+.cover{padding:56px 0 32px;border-bottom:1px solid var(--rule)}
+.kicker{font:600 11px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin:0 0 18px}
+h1{font:400 44px/1.12 var(--display);letter-spacing:-.012em;margin:0;max-width:21ch}
+h1 em{font-style:normal;color:var(--accent)}
+.sub{margin:16px 0 0;max-width:78ch;color:var(--ink-2);font-size:15px}
+.sub b{font-weight:600;color:var(--ink)}
+.covermeta{display:flex;gap:28px;flex-wrap:wrap;margin:24px 0 0;padding-top:18px;border-top:1px solid var(--rule-2)}
+.covermeta div{font:11.5px/1.6 var(--mono);color:var(--muted)}
+.covermeta b{display:block;font:600 13px/1.6 var(--sans);color:var(--ink)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:28px;align-items:start;padding-top:28px}
+.stage{min-width:0}
+.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.bar h2{font:600 15px/1.4 var(--sans);margin:0 8px 0 0}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{
+  border:1px solid var(--rule);background:var(--panel);color:var(--ink-2);border-radius:999px;
+  padding:5px 11px;font-size:12.5px;cursor:pointer;transition:border-color .15s,color .15s,background .15s;
+}
+.seg button:hover{border-color:#b9c7d1;color:var(--ink)}
+.seg button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:#eef6fb;font-weight:600}
+.seg button:focus-visible,.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+.toolbar .lbl{font:11px/1.4 var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase;margin-right:2px}
+.toggle{border:1px solid var(--rule);background:var(--panel);color:var(--ink-2);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
+.toggle:hover{border-color:#b9c7d1}
+.term{
+  border-radius:12px;overflow:hidden;border:1px solid var(--rule);background:#fff;
+  box-shadow:0 20px 56px rgba(20,25,31,.10);
+}
+.thead{display:flex;align-items:center;gap:7px;padding:9px 13px;background:#e9ecef;border-bottom:1px solid #dde2e7}
+.thead .dot{width:8px;height:8px;border-radius:50%;background:#c6ced6}
+.thead .tt{margin-left:6px;font:11px/1 var(--mono);color:#61707e}
+.thead .kb{margin-left:auto;font:10.5px/1 var(--mono);color:#7b8995}
+.tscroll{overflow-x:auto;background:var(--screen-bg);padding:0}
+.gridwrap{min-width:max-content}
+.grid{
+  font-family:Menlo,"SF Mono","DejaVu Sans Mono",Consolas,monospace;font-size:13px;line-height:var(--lh);font-variant-ligatures:none;
+  font-feature-settings:"liga" 0,"calt" 0;
+  background:transparent;color:var(--term-ink);padding:10px 12px;margin:0 auto;
+}
+.term.light{--screen-bg:#eef2f5;--screen-bg-2:#e7edf2}
+.term.light .grid{color:#3d4750;
+  --term-ink:#3d4750;--term-muted:#6f8494;--term-rule:#b7c6d4;--term-title:#0d6e9c;
+  --term-accent:#0d6e9c;--term-dim:#70808d;--term-track:#c9d2da;--term-ok:#1a7f5a;--term-bad:#b4453f;
+}
+.grid .row{height:var(--lh);white-space:pre;overflow:hidden}
+.grid .row span{display:inline}
+.title{color:var(--term-title);font-weight:700}
+.muted{color:var(--term-muted)}
+.dim{color:var(--term-dim)}
+.border{color:var(--term-rule)}
+.accent{color:var(--term-accent);font-weight:700}
+.ok{color:var(--term-ok);font-weight:700}
+.bad{color:var(--term-bad);font-weight:700}
+.key{color:var(--term-title);font-weight:700}
+.path{color:var(--term-ink)}
+.track{color:var(--term-track)}
+.activity{color:var(--term-accent);font-weight:700}
+.mascot{display:inline-block;height:var(--lh);line-height:var(--lh);vertical-align:top;white-space:nowrap}
+.mascot i{display:inline-block;width:2ch;height:var(--lh);vertical-align:top}
+.px-F{background:#5fafd7}.px-P{background:#080808}.px-W{background:#ffffff}.px-A{background:#ffaf5f}
+.px-empty{background:transparent}
+.caption{margin-top:12px;color:var(--muted);font-size:13px;max-width:1000px;min-height:44px}
+.caption b{color:var(--ink);font-weight:600}
+.caption code{font:12px/1.5 var(--mono);color:var(--accent);background:#eef3f7;border:1px solid #dbe6ee;border-radius:4px;padding:1px 5px}
+.aside{background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:20px 20px 18px}
+.aside h3{font:600 12px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--accent);margin:0 0 12px}
+.aside h4{font:600 14px/1.4 var(--sans);margin:0 0 7px}
+.aside p{margin:0 0 14px;color:var(--ink-2);font-size:13px}
+.aside ul{margin:0;padding-left:18px;color:var(--ink-2);font-size:13px}
+.aside li{margin:7px 0}
+.aside li b{color:var(--ink);font-weight:600}
+.aside .rule{height:1px;background:var(--rule-2);margin:16px 0}
+.copyline{font:11.5px/1.55 var(--mono);color:var(--muted);word-break:break-word}
+.copyline strong{color:var(--ink);font-weight:600}
+.specs{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px;margin-top:30px}
+.spec{background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:18px 20px}
+.spec h3{font:600 13px/1.4 var(--sans);margin:0 0 10px;color:var(--ink)}
+.spec p,.spec li{color:var(--ink-2);font-size:13px;margin:0}
+.spec ul{padding-left:18px;margin:0}
+.spec li{margin:6px 0}
+.spec code{font:11.5px/1.5 var(--mono);color:var(--accent);background:#eef3f7;border:1px solid #dbe6ee;border-radius:3px;padding:1px 4px}
+.tablewrap{margin-top:28px;background:var(--panel);border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.tablehead{padding:15px 18px;border-bottom:1px solid var(--rule);display:flex;align-items:baseline;gap:12px}
+.tablehead h3{font:600 14px/1.4 var(--sans);margin:0}
+.tablehead span{font:11px/1.4 var(--mono);color:var(--muted)}
+.tablescroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:900px;font-size:12.5px}
+th,td{text-align:left;vertical-align:top;padding:10px 14px;border-bottom:1px solid var(--rule-2)}
+th{font:600 11px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:#fbfaf8}
+td{color:var(--ink-2)}
+td:first-child{font-weight:600;color:var(--ink);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td code{font:11.5px/1.5 var(--mono);color:var(--accent)}
+.footnote{margin-top:20px;color:var(--muted);font-size:12.5px}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .aside{order:-1}
+}
+@media(max-width:720px){
+  .wrap{padding:0 14px 60px}
+  .cover{padding:34px 0 24px}
+  h1{font-size:32px}
+  .term{border-radius:9px}
+  .grid{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){
+  *{scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="cover">
+    <p class="kicker">plans/566 / TUI startup design</p>
+    <h1>升级数据库时，<em>先让用户看见</em>发生了什么</h1>
+    <p class="sub">
+      版本升级后的第一次启动会把数据库 schema 从旧版本迁到当前版本。<b>迁移期间终端不再空白等待</b>：
+      Forebrain 先接管终端，显示当前阶段、已用时间与安全的取消方式，迁移完成后无停留地进入主界面。
+      本稿是 <code>plans/566-tui-startup-schema-migration-progress.md</code> 的视觉与交互契约。
+    </p>
+    <div class="covermeta">
+      <div><b>浏览方式</b>点状态、宽度与主题切换</div>
+      <div><b>原型范围</b>启动等待与迁移，不含 gateway / VS Code / web</div>
+      <div><b>关键约束</b>不伪造百分比，不伪造 ETA，成功不延时</div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-labelledby="stage-title">
+      <div class="bar">
+        <h2 id="stage-title">终端画面</h2>
+        <div class="seg" id="stateButtons" role="group" aria-label="选择启动状态"></div>
+      </div>
+      <div class="toolbar">
+        <span class="lbl">尺寸</span>
+        <div class="seg" id="sizeButtons" role="group" aria-label="选择终端尺寸"></div>
+        <span class="lbl" style="margin-left:8px">终端主题</span>
+        <button class="toggle" id="themeToggle" type="button" aria-pressed="false">切换为浅色终端</button>
+      </div>
+      <div class="term" id="term">
+        <div class="thead">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="tt">forebrain  startup</span>
+          <span class="kb" id="termMeta">120 × 32  dark</span>
+        </div>
+        <div class="tscroll">
+          <div class="gridwrap">
+            <div class="grid" id="grid" role="img" aria-label=""></div>
+          </div>
+        </div>
+      </div>
+      <div class="caption" id="caption"></div>
+    </section>
+
+    <aside class="aside" aria-labelledby="spec-title">
+      <h3 id="spec-title">这一屏在做什么</h3>
+      <h4 id="asideTitle">升级数据库 schema</h4>
+      <p id="asideBody"></p>
+      <div class="rule"></div>
+      <ul>
+        <li><b>诚实的不确定进度</b>：只显示阶段、步骤与已用时间。单个迁移事务内数据库给不出行级百分比，界面不编一个。</li>
+        <li><b>250ms 门槛</b>：正常启动和快速迁移不闪屏；超过门槛才接管终端。</li>
+        <li><b>Ctrl+C 可安全取消</b>：SQLite 未提交时回滚；MySQL / PostgreSQL 不承诺回滚；提交后的压缩阶段明确写着“升级已保存”。</li>
+        <li><b>成功零停留</b>：不画“完成”页，不额外等待，直接进入主 TUI。</li>
+        <li><b>失败留在滚动区</b>：退出全屏进度页后，用普通终端文本说明是否回滚、下一步和日志位置。</li>
+      </ul>
+      <div class="rule"></div>
+      <div class="copyline" id="copyline"></div>
+    </aside>
+  </main>
+
+  <section class="specs" aria-label="设计与实现约束">
+    <div class="spec">
+      <h3>画面与几何</h3>
+      <ul>
+        <li>卡宽 <code>clamp(cols - 4, 54, 96)</code>，水平居中；宽度低于 58 列时退回无框逐行文本（原型未模拟该回退）。高度足够时垂直居中，24 行终端不溢出。</li>
+        <li>卡宽达到 68 列才显示吉祥物；更窄时隐藏吉祥物，状态内容不缩成不可读的多列。</li>
+        <li>沿用启动卡的虚边框、树懒色与自适应配色；标题与边框在深浅终端各用既有 <code>bannerTitleColor</code> / <code>bannerBorderColor</code>。</li>
+        <li>阶段轨固定三项：<code>Check</code>、<code>Upgrade</code>、<code>Verify</code>。活动项用旋转指示符和高亮，完成项用 ✓，未开始用 ○，不只靠颜色区分。</li>
+        <li>活动线是“不确定进度”轨道，亮段来回移动；没有百分比数字，顶部也不写 ETA。</li>
+      </ul>
+    </div>
+    <div class="spec">
+      <h3>时序与终端生命周期</h3>
+      <ul>
+        <li>旧版 home 迁移与打开会话两段可写打开都在启动上下文和 <code>signal.NotifyContext</code> 之下，替代 <code>launchCaret</code> 的 Ctrl+C 直接 <code>os.Exit</code>。</li>
+        <li>超过 250ms 且启动仍未结束，才进入备用屏并绘制；不足 250ms 不输出任何转义序列。</li>
+        <li>画面每 120ms 推进一次指示符与活动线，每秒刷新已用时间；同时读取终端尺寸，变化时重排。</li>
+        <li>确认进入画面后，任何退出路径都先恢复普通屏幕状态；取消时等数据库操作真正返回后再退出，不在事务中强行结束进程。</li>
+        <li>离开启动页后，由现有 <code>tui.Run</code> 接管原始模式与备用屏，不复用启动页的输入读取器，不留后台读 stdin 的 goroutine。</li>
+      </ul>
+    </div>
+    <div class="spec">
+      <h3>文案与失败语义</h3>
+      <ul>
+        <li>界面文案用英文、句子大小写、无中点连接符；按键提示小写，如 <code>ctrl+c  cancel upgrade</code>。</li>
+        <li>SQLite 未提交失败：明确写升级已回滚，数据库仍停在旧版本。</li>
+        <li>MySQL / PostgreSQL 中途失败：不承诺回滚，提示部分改动可能已生效、再次运行重试，并给出日志目录。</li>
+        <li>提交后压缩失败或被取消：明确写升级已保存，下一步只需重新打开；首次建库用 <code>Database ready at vX</code>，不说成 upgraded。</li>
+        <li>错误块不包含数据库 URL 或凭据；只打印原错误原因与 <code>&lt;home&gt;/logs</code> 目录。</li>
+      </ul>
+    </div>
+    <div class="spec">
+      <h3>明确不做</h3>
+      <ul>
+        <li>不增加网关、Web、VS Code 的启动进度页；本次只改 TUI 启动链路。</li>
+        <li>不改 schema 迁移本身、不重新分批迁移、不改 VACUUM 策略、不改数据库锁等待总预算；仅把 SQLite 事务前的 BEGIN IMMEDIATE 等待切成 250ms 分片，让 Ctrl+C 能取消。</li>
+        <li>不做模拟百分比、剩余时间、逐行迁移日志滚屏，也不添加新的配置开关。</li>
+        <li>不做“升级完成”的确认页，不要求用户按键才能进入主界面。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="tablewrap" aria-label="状态与文案契约">
+    <div class="tablehead">
+      <h3>状态与文案契约</h3>
+      <span>执行器照此表实现，原型与计划必须逐字一致；原型用 ◐ 代替终端 Braille spinner</span>
+    </div>
+    <div class="tablescroll">
+      <table>
+        <thead>
+          <tr><th>状态</th><th>标题</th><th>副行</th><th>说明</th><th>底部</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Opening</td>
+            <td>Starting Forebrain</td>
+            <td>Loading your workspace</td>
+            <td>This usually takes only a moment.</td>
+            <td><code>ctrl+c  cancel</code></td>
+          </tr>
+          <tr>
+            <td>Preparing</td>
+            <td>Preparing database</td>
+            <td>First-time setup</td>
+            <td>Keep this window open.</td>
+            <td><code>ctrl+c  cancel</code></td>
+          </tr>
+          <tr>
+            <td>Waiting</td>
+            <td>Waiting for database access</td>
+            <td>Another Forebrain window or the gateway may be using it</td>
+            <td>Forebrain continues automatically when the database is free.</td>
+            <td><code>ctrl+c  cancel</code></td>
+          </tr>
+          <tr>
+            <td>Upgrading</td>
+            <td>Upgrading database schema</td>
+            <td>v2 → v3   step 1 of 1</td>
+            <td>Large databases can take a few minutes. Keep this window open.</td>
+            <td><code>ctrl+c  cancel upgrade</code></td>
+          </tr>
+          <tr>
+            <td>Verifying</td>
+            <td>Verifying database upgrade</td>
+            <td>v2 → v3   step 1 of 1</td>
+            <td>Checking that the upgraded database is consistent.</td>
+            <td><code>ctrl+c  cancel upgrade</code></td>
+          </tr>
+          <tr>
+            <td>Compacting</td>
+            <td>Compacting database file</td>
+            <td>v2 → v3   upgrade saved</td>
+            <td>The upgrade is saved. Reclaiming space can take a while.</td>
+            <td><code>ctrl+c  cancel cleanup</code></td>
+          </tr>
+          <tr>
+            <td>Committed (upgrade)</td>
+            <td>Opening Forebrain</td>
+            <td>Database upgraded to v3</td>
+            <td>Your database is ready. Loading your session.</td>
+            <td><code>ctrl+c  cancel</code></td>
+          </tr>
+          <tr>
+            <td>Committed (fresh)</td>
+            <td>Opening Forebrain</td>
+            <td>Database ready at v3</td>
+            <td>Your database is ready. Loading your session.</td>
+            <td><code>ctrl+c  cancel</code></td>
+          </tr>
+          <tr>
+            <td>Canceling (startup)</td>
+            <td>Canceling startup</td>
+            <td>Waiting for the database to stop</td>
+            <td>Keep this window open. Forebrain exits as soon as the current operation stops.</td>
+            <td>无按键提示</td>
+          </tr>
+          <tr>
+            <td>Canceling (SQLite upgrade)</td>
+            <td>Canceling database upgrade</td>
+            <td>Waiting for the rollback to finish</td>
+            <td>Keep this window open. Forebrain exits after the database rolls back safely.</td>
+            <td>无按键提示</td>
+          </tr>
+          <tr>
+            <td>Canceling (MySQL / PostgreSQL)</td>
+            <td>Canceling database upgrade</td>
+            <td>Waiting for the current step to stop</td>
+            <td>Keep this window open. Some changes may already be applied.</td>
+            <td>无按键提示</td>
+          </tr>
+          <tr>
+            <td>Canceling after commit</td>
+            <td>Canceling database upgrade</td>
+            <td>Stopping cleanup</td>
+            <td>The upgrade is already saved. Keep this window open until cleanup stops.</td>
+            <td>无按键提示</td>
+          </tr>
+          <tr>
+            <td>Failed</td>
+            <td colspan="4">退出备用屏后的普通终端文本：错误版本、原始原因、是否回滚、下一步与日志目录</td>
+          </tr>
+          <tr>
+            <td>Canceled</td>
+            <td colspan="4">退出备用屏后的普通终端提示：未提交写数据库仍在旧版本；已提交则写升级已保存</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <p class="footnote">说明：原型里的耗时、版本号与路径是固定样例；真实界面读取 <code>stateSchemaVersion</code>、实际迁移步数与本次启动计时。浅色终端下的配色由既有自适应色角色决定，不新增第二套品牌色。</p>
+</div>
+
+<script>
+'use strict';
+(function(){
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  // 浏览器字体里不一定有 Braille 字形；原型用四分之一圆表现同一个旋转节奏，生产实现复用 spinnerGlyphs。
+  const SPIN = ['◐','◓','◑','◒'];
+
+  const stateDefs = [
+    { id:'upgrading', label:'升级中', wide:true, phase:'upgrading', title:'Upgrading database schema',
+      detail:'v2 → v3   step 1 of 1', rail:['done','active','pending'], elapsed:12,
+      note:'Large databases can take a few minutes. Keep this window open.', key:'ctrl+c', hint:'cancel upgrade',
+      asideTitle:'升级数据库 schema',
+      asideBody:'默认场景。数据库报告存在待执行迁移后立即展示。标题旁的旋转指示符、阶段轨和活动线都在说明“仍在工作”，已用时间每秒更新，让长时间迁移不再看起来像卡死。',
+      caption:'真实入口：state 报告待迁移版本后进入本状态。成功时不在本画面停留，直接交给主 TUI。' },
+    { id:'waiting', label:'等待锁', wide:true, phase:'checking', title:'Waiting for database access',
+      detail:'Another Forebrain window or the gateway may be using it', rail:['active','pending','pending'], elapsed:18,
+      note:'Forebrain continues automatically when the database is free.', key:'ctrl+c', hint:'cancel',
+      asideTitle:'等待数据库访问',
+      asideBody:'启动页超过 250ms 门槛后仍处于数据库检查阶段时，就显示这里。用户知道不是自己操作错了，也不需要反复重启；同一时刻另一个 TUI 或 gateway 可能在写库。',
+      caption:'触发条件：启动页已显示（250ms 门槛已过）且仍处于检查阶段。没有新的迁移事件时保持本状态。' },
+    { id:'compacting', label:'压缩中', wide:true, phase:'compacting', title:'Compacting database file',
+      detail:'v2 → v3   upgrade saved', rail:['done','done','done'], elapsed:48,
+      note:'The upgrade is saved. Reclaiming space can take a while.', key:'ctrl+c', hint:'cancel cleanup',
+      asideTitle:'升级已保存，正在回收磁盘空间',
+      asideBody:'SQLite 迁移提交后可能执行 VACUUM。它不改变 schema 版本，但大库上可能很慢。此时界面明确写“upgrade saved”，避免用户误以为还在改数据，也让 Ctrl+C 的后果可理解。',
+      caption:'触发条件：迁移事务已提交且 freelist_count > 0。MySQL / PostgreSQL 没有这一步。' },
+    { id:'canceling', label:'取消中', wide:true, phase:'canceling', title:'Canceling database upgrade',
+      detail:'Waiting for the rollback to finish', rail:['done','active','pending'], elapsed:4,
+      note:'Keep this window open. Forebrain exits after the database rolls back safely.', key:'', hint:'',
+      asideTitle:'安全取消正在进行',
+      asideBody:'用户按 Ctrl+C 后，界面不立即退出，而是等数据库操作返回并完成回滚。没有按键提示，因为此时再按也不会更快；进程不会在事务未结束时被强行结束。',
+      caption:'这是 SQLite 未提交升级的取消画面。启动阶段或 MySQL / PostgreSQL 的取消文案见下表；同样等当前操作真正返回后才恢复终端并退出。' },
+    { id:'opening', label:'启动中', wide:false, phase:'opening', title:'Starting Forebrain',
+      detail:'Loading your workspace', rail:null, elapsed:3,
+      note:'This usually takes only a moment.', key:'ctrl+c', hint:'cancel',
+      asideTitle:'普通慢启动兜底',
+      asideBody:'会话打开前的其他步骤偶尔超过 250ms 时，先用这一屏兜底，避免短暂黑屏。它不是迁移专有；如果后续状态报告迁移，则在同一画面内切到升级状态。',
+      caption:'触发条件：250ms 门槛已到且尚无迁移事件。若会话在门槛前打开，则不显示任何画面。' },
+    { id:'failed', label:'失败后', wide:false, phase:'failed', raw:true, elapsed:0,
+      asideTitle:'失败后留在普通终端滚动区',
+      asideBody:'退出备用屏后由根命令打印结构化错误。SQLite 未提交时明确说已回滚；MySQL / PostgreSQL 不承诺回滚；提交后的失败说明升级已保存。错误原因原样保留，日志目录可操作。',
+      caption:'这是退出备用屏后的普通终端输出，因此会留在滚动区。错误文本通过返回值的 Error() 一次性打印，不重复打印。' },
+    { id:'canceled', label:'已取消', wide:false, phase:'canceled', raw:true, elapsed:0,
+      asideTitle:'取消后的一行结论',
+      asideBody:'取消也要给出结论：未提交时告诉用户数据库仍在旧版本；提交后则告诉用户升级已保存、只是清理被停止。用户回到 shell 后仍能看见这一行。',
+      caption:'这是退出备用屏后的普通终端输出。启动取消沿用现有 ErrCancelled 语义，不额外弹确认框。' }
+  ];
+
+  const sizes = [
+    { id:'120x32', cols:120, rows:32, label:'120 × 32' },
+    { id:'80x24', cols:80, rows:24, label:'80 × 24' },
+    { id:'68x24', cols:68, rows:24, label:'68 × 24' }
+  ];
+
+  const query = new URLSearchParams(location.search);
+  const frozen = query.get('static') === '1';
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const model = {
+    stateId: stateDefs.some((s) => s.id === query.get('state')) ? query.get('state') : 'upgrading',
+    sizeId: sizes.some((s) => s.id === query.get('size')) ? query.get('size') : '120x32',
+    light: query.get('theme') === 'light',
+    tick: 0,
+    startedAt: Date.now()
+  };
+
+  function currentState(){ return stateDefs.find((s) => s.id === model.stateId) || stateDefs[0]; }
+  function currentSize(){ return sizes.find((s) => s.id === model.sizeId) || sizes[0]; }
+
+  function elapsedText(base){
+    if (frozen) return base + 's';
+    const passed = Math.floor((Date.now() - model.startedAt) / 1000);
+    const total = base + passed;
+    if (total < 60) return total + 's';
+    const m = Math.floor(total / 60), s = total % 60;
+    return m + 'm ' + String(s).padStart(2, '0') + 's';
+  }
+
+  function spinner(){ return reduceMotion || frozen ? SPIN[0] : SPIN[Math.floor(model.tick / 2) % SPIN.length]; }
+
+  function wrapWords(text, width){
+    const words = text.split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      if (!line.length) { line = word; continue; }
+      if ((line.length + 1 + word.length) <= width) line += ' ' + word;
+      else { lines.push(line); line = word; }
+    }
+    if (line.length) lines.push(line);
+    return lines.length ? lines : [''];
+  }
+
+  function displayWidth(s){ return String(s).length; }
+
+  function padRight(plain, width){
+    return Math.max(0, width - displayWidth(plain));
+  }
+
+  function mascotHtml(){
+    const rows = [
+      '.FFFFFFFF.',
+      'FFFFAAFFFF',
+      'FFWPFFWPFF',
+      'FFPPFFPPFF',
+      '.FFFPPFFF.',
+      '..FF..FF..'
+    ];
+    return rows.map((line) => '<span class="mascot">' + Array.from(line).map((ch) => {
+      if (ch === '.') return '<i class="px-empty"></i>';
+      return '<i class="px-' + ch + '"></i>';
+    }).join('') + '</span>');
+  }
+
+  function contentRow(html, plainWidth, innerW){
+    const pad = Math.max(0, innerW - plainWidth);
+    return html + ' '.repeat(pad);
+  }
+
+  function cardLine(innerHtml, cardW){
+    return '<span class="border">┆</span>  ' + innerHtml + '  <span class="border">┆</span>';
+  }
+
+  function buildCardRows(st, size){
+    const cols = size.cols;
+    const cardW = Math.min(Math.max(54, cols - 4), 96);
+    const innerW = cardW - 6;
+    const useMascot = cardW >= 68;
+    const ph = st.phase;
+    const rail = st.rail;
+    const showRail = !!rail;
+    const glyph = spinner();
+    const markFor = (kind) => kind === 'done' ? '✓' : kind === 'active' ? glyph : '○';
+    const clsFor = (kind) => kind === 'done' ? 'ok' : kind === 'active' ? 'accent' : 'dim';
+    const phaseLabels = ['Check','Upgrade','Verify'];
+    let railHtml = '';
+    let railPlain = '';
+    if (showRail) {
+      phaseLabels.forEach((label, i) => {
+        const kind = rail[i] || 'pending';
+        const p = markFor(kind) + ' ' + label;
+        if (i) { railHtml += '   '; railPlain += '   '; }
+        railHtml += '<span class="' + clsFor(kind) + '">' + esc(markFor(kind)) + '</span> ' + esc(label);
+        railPlain += p;
+      });
+    }
+
+    const rows = [];
+    rows.push('<span class="border">╭' + '┄'.repeat(cardW - 2) + '╮</span>');
+    rows.push(cardLine(' '.repeat(innerW), cardW));
+
+    const workspace = '~' + '/workspace/atlas';
+    const version = 'v0.48.0';
+    const rule = '┄'.repeat(Math.max(8, innerW - (useMascot ? 23 : 0)));
+    if (useMascot) {
+      const art = mascotHtml();
+      const textW = innerW - 23;
+      const titlePlain = 'Forebrain Harness';
+      const titleGap = Math.max(1, textW - titlePlain.length - version.length);
+      const titleHtml = '<span class="title">Forebrain Harness</span>' + ' '.repeat(titleGap) + '<span class="muted">' + version + '</span>';
+      const textRows = [
+        titleHtml,
+        '<span class="border">' + rule + '</span>',
+        '<span class="path">' + esc(workspace) + '</span>'
+      ];
+      const textPlains = [titlePlain + ' '.repeat(titleGap) + version, rule, workspace];
+      const offsets = [0,1,2,3,4,5].map((i) => i >= 1 && i <= 3 ? (i - 1) : -1);
+      for (let r = 0; r < 6; r++) {
+        const ti = offsets[r];
+        const textHtml = ti >= 0 ? textRows[ti] : '';
+        const textPlain = ti >= 0 ? textPlains[ti] : '';
+        const right = '<span style="display:inline-block;width:' + textW + 'ch">' + textHtml + '</span>';
+        // The text column already has a fixed width; pad only if its plain text is shorter.
+        const plain = ' '.repeat(20) + '   ' + (textPlain || '');
+        rows.push(cardLine(art[r] + '   ' + right, cardW));
+      }
+    } else {
+      const titleGap = Math.max(1, innerW - 'Forebrain Harness'.length - version.length);
+      rows.push(cardLine('<span class="title">Forebrain Harness</span>' + ' '.repeat(titleGap) + '<span class="muted">' + esc(version) + '</span>', cardW));
+      rows.push(cardLine('<span class="border">' + '┄'.repeat(innerW) + '</span>', cardW));
+      rows.push(cardLine('<span class="path">' + esc(workspace) + '</span>', cardW));
+    }
+
+    rows.push(cardLine(' '.repeat(innerW), cardW));
+
+    const titleHtml = '<span class="accent">' + esc(glyph) + '</span> <span class="title">' + esc(st.title) + '</span>';
+    rows.push(cardLine(contentRow(titleHtml, glyph.length + 1 + st.title.length, innerW), cardW));
+
+    const detailLines = wrapWords(st.detail, innerW - 2);
+    detailLines.forEach((line) => {
+      rows.push(cardLine(contentRow('  <span class="muted">' + esc(line) + '</span>', 2 + line.length, innerW), cardW));
+    });
+
+    if (showRail) {
+      rows.push(cardLine(' '.repeat(innerW), cardW));
+      rows.push(cardLine(contentRow('  ' + railHtml, 2 + railPlain.length, innerW), cardW));
+    }
+
+    rows.push(cardLine(' '.repeat(innerW), cardW));
+
+    // Indeterminate activity rule: a moving bright segment on a quiet track. No percentage, no ETA.
+    const ruleW = Math.max(18, Math.min(innerW - 4, 54));
+    const segW = 5;
+    const pos = reduceMotion || frozen ? 12 : (model.tick * 2) % (ruleW + segW) - segW;
+    let act = '';
+    for (let i = 0; i < ruleW; i++) {
+      const on = i >= pos && i < pos + segW;
+      act += '<span class="' + (on ? 'activity' : 'track') + '">' + (on ? '━' : '─') + '</span>';
+    }
+    rows.push(cardLine(contentRow('  ' + act, 2 + ruleW, innerW), cardW));
+
+    rows.push(cardLine(' '.repeat(innerW), cardW));
+
+    const elapsed = 'Elapsed ' + elapsedText(st.elapsed);
+    rows.push(cardLine(contentRow('  <span class="muted">' + esc(elapsed) + '</span>', 2 + elapsed.length, innerW), cardW));
+
+    const noteLines = wrapWords(st.note, innerW - 2);
+    noteLines.forEach((line) => {
+      rows.push(cardLine(contentRow('  <span class="muted">' + esc(line) + '</span>', 2 + line.length, innerW), cardW));
+    });
+
+    if (st.key) {
+      rows.push(cardLine(' '.repeat(innerW), cardW));
+      const keyPlain = st.key + '  ' + st.hint;
+      rows.push(cardLine(contentRow('  <span class="key">' + esc(st.key) + '</span>  <span class="muted">' + esc(st.hint) + '</span>', 2 + keyPlain.length, innerW), cardW));
+    }
+
+    rows.push(cardLine(' '.repeat(innerW), cardW));
+    rows.push('<span class="border">╰' + '┄'.repeat(cardW - 2) + '╯</span>');
+
+    return { cardW, rows, showRail };
+  }
+
+  function wrapRaw(text, width){
+    const out = [];
+    let rest = text;
+    while (rest.length > width) {
+      let cut = rest.lastIndexOf(' ', width);
+      if (cut <= 0) cut = width;
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut).replace(/^ +/, '');
+    }
+    if (rest.length) out.push(rest);
+    return out.length ? out : [''];
+  }
+
+  function buildRawRows(st, size){
+    const lines = [];
+    const add = (text, cls) => {
+      const width = Math.max(16, size.cols - 2);
+      wrapRaw(text, width).forEach((safe) => {
+        lines.push({ html: cls ? '<span class="' + cls + '">' + esc(safe) + '</span>' : esc(safe), plain: safe });
+      });
+    };
+    if (st.id === 'canceled') {
+      add('Upgrade canceled. Your database is still at v2.');
+      return lines;
+    }
+    add('Forebrain could not finish the database upgrade.');
+    lines.push({ html: '', plain: '' });
+    add('  v2 → v3   step 1 of 1', 'muted');
+    add('  database is locked');
+    lines.push({ html: '', plain: '' });
+    add('The upgrade was rolled back. Your database is still at v2.');
+    add('Close other Forebrain windows, then run forebrain again.');
+    lines.push({ html: '', plain: '' });
+    add('Logs: ~/.forebrain/logs', 'muted');
+    return lines;
+  }
+
+  function renderTerminal(){
+    const st = currentState();
+    const size = currentSize();
+    const cols = size.cols, rows = size.rows;
+    const grid = $('#grid');
+    grid.style.width = 'calc(' + cols + 'ch + 24px)';
+    grid.style.height = 'calc(var(--lh) * ' + rows + ' + 20px)';
+
+    const out = [];
+    if (st.raw) {
+      const raw = buildRawRows(st, size);
+      out.push('');
+      raw.forEach((line) => out.push('  ' + line.html));
+      for (let i = out.length; i < rows; i++) out.push('');
+      grid.innerHTML = out.map((html) => '<div class="row">' + html + '</div>').join('');
+      grid.setAttribute('aria-label', st.id === 'canceled'
+        ? '取消后的普通终端输出：Upgrade canceled. Your database is still at v2.'
+        : '升级失败后的普通终端输出：错误、回滚说明、下一步与日志位置。');
+      return;
+    }
+
+    const card = buildCardRows(st, size);
+    const top = Math.max(0, Math.floor((rows - card.rows.length) / 2));
+    const left = Math.max(0, Math.floor((cols - card.cardW) / 2));
+    const right = Math.max(0, cols - left - card.cardW);
+    const prefix = ' '.repeat(left), suffix = ' '.repeat(right);
+
+    for (let i = 0; i < rows; i++) {
+      const ci = i - top;
+      if (ci < 0 || ci >= card.rows.length) out.push('');
+      else out.push(esc(prefix) + card.rows[ci] + esc(suffix));
+    }
+    grid.innerHTML = out.map((html) => '<div class="row">' + html + '</div>').join('');
+    grid.setAttribute('aria-label', st.title + '。' + st.detail + '。' + st.note);
+  }
+
+  function renderControls(){
+    const sb = $('#stateButtons');
+    sb.innerHTML = stateDefs.map((s) => '<button type="button" data-state="' + s.id + '" aria-pressed="' + (s.id === model.stateId) + '">' + esc(s.label) + '</button>').join('');
+    const zb = $('#sizeButtons');
+    zb.innerHTML = sizes.map((s) => '<button type="button" data-size="' + s.id + '" aria-pressed="' + (s.id === model.sizeId) + '">' + esc(s.label) + '</button>').join('');
+    $('#themeToggle').textContent = model.light ? '切换为深色终端' : '切换为浅色终端';
+    $('#themeToggle').setAttribute('aria-pressed', String(model.light));
+    $('#term').classList.toggle('light', model.light);
+  }
+
+  function renderMeta(){
+    const st = currentState();
+    const size = currentSize();
+    $('#termMeta').textContent = size.cols + ' × ' + size.rows + '  ' + (model.light ? 'light' : 'dark');
+    $('#caption').innerHTML = st.caption.replace(/`([^`]+)`/g, '<code>$1</code>');
+    $('#asideTitle').textContent = st.asideTitle;
+    $('#asideBody').textContent = st.asideBody;
+    const copy = st.phase === 'failed'
+      ? '普通终端错误块<br>版本 / 原因 / 回滚结论 / 下一步 / 日志目录'
+      : st.phase === 'canceled'
+        ? 'Upgrade canceled. Your database is still at v2.'
+        : '<strong>' + esc(st.title) + '</strong><br>' + esc(st.detail);
+    $('#copyline').innerHTML = copy;
+  }
+
+  function render(){
+    renderControls();
+    renderMeta();
+    renderTerminal();
+  }
+
+  function setState(id){
+    if (!stateDefs.some((s) => s.id === id)) return;
+    model.stateId = id;
+    model.startedAt = Date.now();
+    model.tick = 0;
+    render();
+  }
+  function setSize(id){
+    if (!sizes.some((s) => s.id === id)) return;
+    model.sizeId = id;
+    render();
+  }
+  function setLight(flag){
+    model.light = !!flag;
+    render();
+  }
+
+  $('#stateButtons').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-state]');
+    if (b) setState(b.dataset.state);
+  });
+  $('#sizeButtons').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-size]');
+    if (b) setSize(b.dataset.size);
+  });
+  $('#themeToggle').addEventListener('click', () => setLight(!model.light));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target && /^(BUTTON|INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    const idx = stateDefs.findIndex((s) => s.id === model.stateId);
+    if (e.key === 'ArrowRight') { setState(stateDefs[(idx + 1) % stateDefs.length].id); e.preventDefault(); }
+    if (e.key === 'ArrowLeft') { setState(stateDefs[(idx - 1 + stateDefs.length) % stateDefs.length].id); e.preventDefault(); }
+  });
+
+  render();
+  if (!frozen && !reduceMotion) {
+    setInterval(() => { model.tick += 1; renderTerminal(); }, 120);
+    setInterval(() => { if (!currentState().raw) renderTerminal(); }, 1000);
+  } else {
+    setInterval(() => { if (!currentState().raw) renderTerminal(); }, 1000);
+  }
+
+  window.startupPrototype = {
+    setState, setSize, setLight,
+    get state(){ return currentState().id; },
+    get size(){ return currentSize().id; },
+    get light(){ return model.light; },
+    states: stateDefs.map((s) => ({ id:s.id, title:s.title, detail:s.detail, note:s.note, key:s.key, hint:s.hint })),
+    textRows(){ return [...document.querySelectorAll('#grid .row')].map((r) => r.textContent); }
+  };
+})();
+</script>
+</body>
+</html>
