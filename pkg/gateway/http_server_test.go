@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,13 +14,18 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
+	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
 func TestRestServerRunReportsBusyPort(t *testing.T) {
@@ -402,4 +409,392 @@ func TestNewRestServerRoutesHTTPErrorsThroughSlog(t *testing.T) {
 	if NewRestServer("127.0.0.1:0").ErrorLog == nil {
 		t.Fatal("ErrorLog = nil, want the server's error reports routed through slog")
 	}
+}
+
+// ---- savepoint end-to-end (plan 565) ----
+// These tests drive the whole stack the way a turn does: a shell tool writes
+// files under a stamped conversation context, the ledger records them, and
+// the rewind engine restores the savepoint — over a git work tree and a
+// plain directory alike.
+
+// savepointFixture is one conversation with everything the rewind engine and
+// the shell tool need: a real state store, a project bound to the session,
+// and a tool state whose history dir and recorder are wired to it.
+type savepointFixture struct {
+	ctx      context.Context
+	db       *sql.DB
+	store    *state.SessionStore
+	projects *state.ProjectStore
+	tools    *tool.State
+	eng      *turn.RewindStore
+	root     string
+	sid      string
+}
+
+func setupSavepointSession(t *testing.T, projectType string, nonGit bool) *savepointFixture {
+	t.Helper()
+	if !nonGit {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available")
+		}
+	}
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	projects := state.NewProjectStore(db, "main")
+	root := t.TempDir()
+	// One spelling for everything: git and the snapshot walker both report
+	// the symlink-resolved root (macOS /var -> /private/var).
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	if !nonGit {
+		gitRun := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		gitRun("init", "-q")
+		gitRun("config", "user.email", "t@t")
+		gitRun("config", "user.name", "t")
+		if err := os.WriteFile(filepath.Join(root, "seed.txt"), []byte("seed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun("add", "-A")
+		gitRun("commit", "-qm", "init")
+	}
+	sid := "s-save-" + strings.ReplaceAll(t.Name(), "/", "-")
+	if err := store.Ensure(ctx, sid, sid); err != nil {
+		t.Fatal(err)
+	}
+	project, err := projects.Create(ctx, state.CreateProjectInput{Name: "p-" + sid, Root: root, ProjectType: projectType})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.BindSession(ctx, sid, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Freeze the session's project type the way session creation does.
+	if _, err := db.ExecContext(ctx, `UPDATE fb_sessions SET project_type=? WHERE id=?`, projectType, sid); err != nil {
+		t.Fatal(err)
+	}
+
+	tools := tool.NewState(root)
+	tools.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	tools.SetFileChangeRecorder(store)
+	eng := &turn.RewindStore{Store: store, Runs: &state.RunStore{DB: db}, Snap: tools, ProjectType: projectType, ProjectRoot: root}
+	t.Cleanup(tool.CloseShellDiffRepos)
+	return &savepointFixture{ctx: ctx, db: db, store: store, projects: projects, tools: tools, eng: eng, root: root, sid: sid}
+}
+
+// turnCtx stamps a user turn's context the way the runner does, so the shell
+// tool's ledger rows carry the conversation and the anchor.
+func (f *savepointFixture) turnCtx(t *testing.T, anchor int64) context.Context {
+	t.Helper()
+	return tool.WithTurnAnchorMessageID(tool.WithConversationSessionID(
+		tool.WithProjectRoot(tool.WithProjectType(context.Background(), f.eng.ProjectType), f.root), f.sid), anchor)
+}
+
+// appendUser appends one visible user message, the anchor a turn records
+// against.
+func (f *savepointFixture) appendUser(t *testing.T, text string) int64 {
+	t.Helper()
+	id, err := f.store.AppendMessageForRun(f.ctx, f.sid, "", "user", text, "", "", state.MessageExecTiming{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// runShell runs one command through the real shell tool with the fixture's
+// own tool state, so its writes land in the ledger the rewind reads.
+func (f *savepointFixture) runShell(t *testing.T, ctx context.Context, command string) (string, error) {
+	t.Helper()
+	shellTool, err := tool.NewShellTool(f.tools, &tool.AgentToolRuntime{
+		Home: t.TempDir(),
+		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
+	})
+	if err != nil {
+		t.Fatalf("NewShellTool: %v", err)
+	}
+	out, err := shellTool.Handle(ctx, `{"command":`+mustJSONString(t, command)+`}`)
+	text := ""
+	if out != nil {
+		text, _ = out.(string)
+	}
+	return text, err
+}
+
+func mustJSONString(t *testing.T, v string) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestRewindSavepointShellEndToEnd(t *testing.T) {
+	cases := []struct {
+		name       string
+		projectTyp string
+		nonGit     bool
+	}{
+		{name: "non-git coding", projectTyp: state.ProjectTypeCoding, nonGit: true},
+		{name: "non-git office", projectTyp: state.ProjectTypeOffice, nonGit: true},
+		{name: "git coding", projectTyp: state.ProjectTypeCoding, nonGit: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupSavepointSession(t, tc.projectTyp, tc.nonGit)
+			existing := filepath.Join(f.root, "existing.sh")
+			if err := os.WriteFile(existing, []byte("old\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			u1 := f.appendUser(t, "first task")
+			ctx1 := f.turnCtx(t, u1)
+			// Turn M1's shell: create three files, one executable.
+			if _, err := f.runShell(t, ctx1, "printf 'line1\\n' > made.txt && printf 'echo hi\\n' > script.sh && chmod 755 script.sh"); err != nil {
+				t.Fatalf("turn 1 shell: %v", err)
+			}
+			if tc.nonGit {
+				if _, err := os.Stat(filepath.Join(f.root, ".git")); !os.IsNotExist(err) {
+					t.Fatalf("the standalone watcher must never create <root>/.git: stat err = %v", err)
+				}
+			}
+
+			u2 := f.appendUser(t, "second task")
+			ctx2 := f.turnCtx(t, u2)
+			// Turn M2's shell: extend, overwrite, create, and strip the
+			// executable bit; a failing command still records its write.
+			if _, err := f.runShell(t, ctx2, "echo line2 >> made.txt && printf 'changed\\n' > existing.sh && echo extra > extra.txt && printf 'dirty\\n' > dirty.txt && chmod 644 script.sh"); err != nil {
+				t.Fatalf("turn 2 shell: %v", err)
+			}
+			if _, err := f.runShell(t, ctx2, "printf 'more\\n' > fail.txt; exit 3"); err != nil {
+				t.Logf("failing command returned: %v (its writes still land)", err)
+			}
+
+			preview, err := turn.PreviewRewind(f.ctx, f.eng, f.sid, u2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !preview.SavepointSupported {
+				t.Fatal("a live project root must support the savepoint")
+			}
+			names := func(files []turn.RewindFile) map[string]bool {
+				out := map[string]bool{}
+				for _, file := range files {
+					out[file.Path] = true
+				}
+				return out
+			}
+			want := []string{"made.txt", "existing.sh", "extra.txt", "dirty.txt", "fail.txt", "script.sh"}
+			got := names(preview.Files)
+			for _, name := range want {
+				path := filepath.Join(f.root, name)
+				if !got[path] {
+					t.Fatalf("preview misses %s (files: %v)", path, got)
+				}
+			}
+
+			if _, err := turn.Rewind(f.ctx, f.eng, f.sid, u2, turn.RewindModeBoth, nil); err != nil {
+				t.Fatal(err)
+			}
+			mustRead := func(name string) string {
+				t.Helper()
+				b, err := os.ReadFile(filepath.Join(f.root, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(b)
+			}
+			if got := mustRead("made.txt"); got != "line1\n" {
+				t.Fatalf("made.txt = %q, want the M1 state", got)
+			}
+			for _, name := range []string{"extra.txt", "dirty.txt", "fail.txt"} {
+				if _, err := os.Stat(filepath.Join(f.root, name)); !os.IsNotExist(err) {
+					t.Fatalf("%s still exists after the rewind", name)
+				}
+			}
+			if got := mustRead("existing.sh"); got != "old\n" {
+				t.Fatalf("existing.sh = %q, want the savepoint bytes", got)
+			}
+			fi, err := os.Stat(existing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != 0o755 {
+				t.Fatalf("existing.sh perm = %o, want the savepoint's 0755", fi.Mode().Perm())
+			}
+			// The mode-only chmod is undone: script.sh is executable again.
+			scriptFi, err := os.Stat(filepath.Join(f.root, "script.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scriptFi.Mode().Perm() != 0o755 {
+				t.Fatalf("script.sh perm = %o, want 0755 restored after the chmod 644", scriptFi.Mode().Perm())
+			}
+			msgs, err := f.store.ListVisibleUserMessages(f.ctx, f.sid, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(msgs) != 1 || msgs[0].RowID != u1 {
+				t.Fatalf("visible user messages after rewind = %+v, want only the first", msgs)
+			}
+
+			// Undo puts M2's world back, including script.sh's 0644.
+			if err := turn.UndoRewind(f.ctx, f.eng, f.sid); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustRead("made.txt"); !strings.Contains(got, "line2") {
+				t.Fatalf("made.txt after undo = %q, want line2 back", got)
+			}
+			for _, name := range []string{"extra.txt", "dirty.txt", "fail.txt"} {
+				if _, err := os.Stat(filepath.Join(f.root, name)); err != nil {
+					t.Fatalf("%s missing after undo: %v", name, err)
+				}
+			}
+			scriptFi, err = os.Stat(filepath.Join(f.root, "script.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scriptFi.Mode().Perm() != 0o644 {
+				t.Fatalf("script.sh perm after undo = %o, want the pre-rewind 0644", scriptFi.Mode().Perm())
+			}
+			msgs, err = f.store.ListVisibleUserMessages(f.ctx, f.sid, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(msgs) != 2 {
+				t.Fatalf("visible user messages after undo = %d, want both", len(msgs))
+			}
+
+			// A code rewind to the very first message removes what the
+			// conversation created while keeping every message visible.
+			if _, err := turn.Rewind(f.ctx, f.eng, f.sid, u1, turn.RewindModeCode, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"made.txt", "script.sh"} {
+				if _, err := os.Stat(filepath.Join(f.root, name)); !os.IsNotExist(err) {
+					t.Fatalf("%s still exists after the code rewind to u1", name)
+				}
+			}
+			msgs, err = f.store.ListVisibleUserMessages(f.ctx, f.sid, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(msgs) != 2 {
+				t.Fatalf("a code rewind must never hide messages, got %d visible", len(msgs))
+			}
+			if err := turn.UndoRewind(f.ctx, f.eng, f.sid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "made.txt")); err != nil {
+				t.Fatalf("made.txt missing after the undone code rewind: %v", err)
+			}
+			msgs, err = f.store.ListVisibleUserMessages(f.ctx, f.sid, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(msgs) != 2 {
+				t.Fatalf("messages must stay visible through a code rewind and its undo, got %d", len(msgs))
+			}
+		})
+	}
+}
+
+func TestRewindSavepointNonGatedAndGapsEndToEnd(t *testing.T) {
+	t.Run("non-gated batch session", func(t *testing.T) {
+		f := setupSavepointSession(t, state.ProjectTypeBatch, true)
+		u1 := f.appendUser(t, "batch work")
+		ctx := f.turnCtx(t, u1)
+		if _, err := f.runShell(t, ctx, "printf 'b\\n' > b.txt"); err != nil {
+			t.Fatalf("shell: %v", err)
+		}
+		rows, err := f.store.AllFileChanges(f.ctx, f.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("a batch session recorded %+v, want no ledger rows", rows)
+		}
+		if _, err := turn.Rewind(f.ctx, f.eng, f.sid, u1, turn.RewindModeBoth, nil); !errors.Is(err, turn.ErrSavepointUnsupported) {
+			t.Fatalf("batch rewind both err = %v, want ErrSavepointUnsupported", err)
+		}
+		if _, err := turn.Rewind(f.ctx, f.eng, f.sid, u1, turn.RewindModeChat, nil); err != nil {
+			t.Fatalf("batch chat rewind: %v", err)
+		}
+		if err := turn.UndoRewind(f.ctx, f.eng, f.sid); err != nil {
+			t.Fatalf("batch chat undo: %v", err)
+		}
+	})
+
+	t.Run("gaps round-trip and clear on revert", func(t *testing.T) {
+		f := setupSavepointSession(t, state.ProjectTypeCoding, true)
+		u1 := f.appendUser(t, "gap work")
+		tracked := filepath.Join(f.root, "tracked.txt")
+		if err := os.WriteFile(tracked, []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := f.tools.SnapshotBeforeWrite(f.turnCtx(t, u1), tracked, []byte("v1\n"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.RecordFileChange(f.ctx, state.FileChange{
+			SessionID: f.sid, AnchorMessageID: u1, Path: tracked,
+			ExistedBefore: true, BeforeSnapshot: snap, BeforeMode: 0o100644,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.RecordSavepointGaps(f.ctx, f.sid, []state.SavepointGap{
+			{Path: filepath.Join(f.root, "big.bin"), Reason: "large_or_unreadable", AnchorMessageID: u1},
+			{Path: tracked, Reason: "snapshot_failed", AnchorMessageID: u1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		preview, err := turn.PreviewRewind(f.ctx, f.eng, f.sid, u1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, g := range preview.Gaps {
+			if g.Path == filepath.Join(f.root, "big.bin") && g.Reason == "large_or_unreadable" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("preview gaps = %+v, want big.bin", preview.Gaps)
+		}
+		if _, err := turn.Rewind(f.ctx, f.eng, f.sid, u1, turn.RewindModeBoth, nil); err != nil {
+			t.Fatalf("rewind beside a gap: %v", err)
+		}
+		// Reverting the tracked path clears its ledger row and its gap.
+		if err := turn.RevertFile(f.ctx, f.eng, f.sid, tracked); err != nil {
+			t.Fatalf("revert: %v", err)
+		}
+		gaps, err := f.store.SavepointGapsForSession(f.ctx, f.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// RevertFile clears the reverted path's own gap; the other path's
+		// gap stays until its own revert.
+		if len(gaps) != 1 || gaps[0].Path != filepath.Join(f.root, "big.bin") {
+			t.Fatalf("gaps after revert = %+v, want only big.bin left", gaps)
+		}
+		rows, err := f.store.AllFileChanges(f.ctx, f.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("rows after revert = %+v, want none", rows)
+		}
+	})
 }
