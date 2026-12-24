@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,14 +34,14 @@ func SHA256Hex(content []byte) string {
 var (
 	fileChangeInsertSQL = dbx.SQL{
 		SQLite: `
-INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, created_at_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, before_mode, origin, created_at_ms)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		MySQL: `
-INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, created_at_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, before_mode, origin, created_at_ms)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		Postgres: `
-INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, created_at_ms)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, before_mode, origin, created_at_ms)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 	}
 	deleteFileChangePathSQL = dbx.SQL{
 		SQLite:   `DELETE FROM fb_file_changes WHERE session_id=? AND path=?`,
@@ -78,24 +79,24 @@ ORDER BY id DESC`,
 	}
 	insertRewindSQL = dbx.SQL{
 		SQLite: `
-INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms)
-VALUES(?,?,?,?,?,?,?,?)`,
+INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms, keep_paths_json)
+VALUES(?,?,?,?,?,?,?,?,?)`,
 		MySQL: `
-INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms)
-VALUES(?,?,?,?,?,?,?,?)`,
+INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms, keep_paths_json)
+VALUES(?,?,?,?,?,?,?,?,?)`,
 		Postgres: `
-INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms, keep_paths_json)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 	}
 	pendingRewindSQL = dbx.SQL{
 		SQLite: `
-SELECT id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms
+SELECT id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms, keep_paths_json
 FROM fb_rewinds WHERE session_id=? AND state='pending' ORDER BY created_at_ms DESC, id DESC LIMIT 1`,
 		MySQL: `
-SELECT id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms
+SELECT id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms, keep_paths_json
 FROM fb_rewinds WHERE session_id=? AND state='pending' ORDER BY created_at_ms DESC, id DESC LIMIT 1`,
 		Postgres: `
-SELECT id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms
+SELECT id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms, keep_paths_json
 FROM fb_rewinds WHERE session_id=$1 AND state='pending' ORDER BY created_at_ms DESC, id DESC LIMIT 1`,
 	}
 	fixPendingRewindsSQL = dbx.SQL{
@@ -132,6 +133,49 @@ FROM fb_session_events e
 WHERE e.session_id=$1 AND TRIM(COALESCE(e.run_id,'')) <> ''
   AND e.run_id = (SELECT TRIM(COALESCE(m.run_id,'')) FROM fb_messages m WHERE m.id=$2 AND m.session_id=$3)`,
 	}
+	// The statements below follow one placeholder rule: every arm is written
+	// with '?' and execution goes through dbx.Rebind(d, ...), which numbers
+	// the parameters for PostgreSQL and leaves the other two engines alone.
+	// The keep-path chunks appended to deleteAbandonedFileChangesBaseSQL are
+	// assembled at run time, so their placeholders are always '?' too and the
+	// whole statement is rebound once.
+	allPendingRewindsForFixSQL = dbx.SQL{
+		SQLite:   `SELECT mode, anchor_message_id, keep_paths_json FROM fb_rewinds WHERE session_id=? AND state='pending'`,
+		MySQL:    `SELECT mode, anchor_message_id, keep_paths_json FROM fb_rewinds WHERE session_id=? AND state='pending'`,
+		Postgres: `SELECT mode, anchor_message_id, keep_paths_json FROM fb_rewinds WHERE session_id=? AND state='pending'`,
+	}
+	deleteAbandonedFileChangesBaseSQL = dbx.SQL{
+		SQLite:   `DELETE FROM fb_file_changes WHERE session_id=? AND anchor_message_id>=?`,
+		MySQL:    `DELETE FROM fb_file_changes WHERE session_id=? AND anchor_message_id>=?`,
+		Postgres: `DELETE FROM fb_file_changes WHERE session_id=? AND anchor_message_id>=?`,
+	}
+	deleteAbandonedGapsSQL = dbx.SQL{
+		SQLite:   `DELETE FROM fb_savepoint_gaps WHERE session_id=? AND anchor_message_id>=? AND anchor_message_id>0`,
+		MySQL:    `DELETE FROM fb_savepoint_gaps WHERE session_id=? AND anchor_message_id>=? AND anchor_message_id>0`,
+		Postgres: `DELETE FROM fb_savepoint_gaps WHERE session_id=? AND anchor_message_id>=? AND anchor_message_id>0`,
+	}
+	deleteSavepointGapPathSQL = dbx.SQL{
+		SQLite:   `DELETE FROM fb_savepoint_gaps WHERE session_id=? AND path=?`,
+		MySQL:    `DELETE FROM fb_savepoint_gaps WHERE session_id=? AND path=?`,
+		Postgres: `DELETE FROM fb_savepoint_gaps WHERE session_id=? AND path=?`,
+	}
+	insertSavepointGapSQL = dbx.SQL{
+		SQLite:   `INSERT INTO fb_savepoint_gaps(session_id, anchor_message_id, path, reason, created_at_ms) VALUES(?,?,?,?,?)`,
+		MySQL:    `INSERT INTO fb_savepoint_gaps(session_id, anchor_message_id, path, reason, created_at_ms) VALUES(?,?,?,?,?)`,
+		Postgres: `INSERT INTO fb_savepoint_gaps(session_id, anchor_message_id, path, reason, created_at_ms) VALUES(?,?,?,?,?)`,
+	}
+	savepointGapsForSessionSQL = dbx.SQL{
+		SQLite:   `SELECT path, reason, anchor_message_id, created_at_ms FROM fb_savepoint_gaps WHERE session_id=? ORDER BY created_at_ms ASC, id ASC`,
+		MySQL:    `SELECT path, reason, anchor_message_id, created_at_ms FROM fb_savepoint_gaps WHERE session_id=? ORDER BY created_at_ms ASC, id ASC`,
+		Postgres: `SELECT path, reason, anchor_message_id, created_at_ms FROM fb_savepoint_gaps WHERE session_id=? ORDER BY created_at_ms ASC, id ASC`,
+	}
+	// anchor_message_id=0 rows are always shown: they carry no anchor to
+	// branch-prune against, so a preview keeps them whatever it rewinds to.
+	savepointGapsSinceSQL = dbx.SQL{
+		SQLite:   `SELECT path, reason, anchor_message_id, created_at_ms FROM fb_savepoint_gaps WHERE session_id=? AND (anchor_message_id>=? OR anchor_message_id=0) ORDER BY created_at_ms ASC, id ASC`,
+		MySQL:    `SELECT path, reason, anchor_message_id, created_at_ms FROM fb_savepoint_gaps WHERE session_id=? AND (anchor_message_id>=? OR anchor_message_id=0) ORDER BY created_at_ms ASC, id ASC`,
+		Postgres: `SELECT path, reason, anchor_message_id, created_at_ms FROM fb_savepoint_gaps WHERE session_id=? AND (anchor_message_id>=? OR anchor_message_id=0) ORDER BY created_at_ms ASC, id ASC`,
+	}
 )
 
 // The two changed-files reads share their column list and their FROM clause;
@@ -139,13 +183,22 @@ WHERE e.session_id=$1 AND TRIM(COALESCE(e.run_id,'')) <> ''
 // has always had, spelled with escapes so it survives as that text: MySQL
 // matches SQLite, and PostgreSQL numbers its session parameter.
 const (
-	changedFileColumns      = `SELECT id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, created_at_ms`
+	changedFileColumns      = `SELECT id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, before_mode, origin, created_at_ms`
 	changedFileFromSQLite   = "\n\t\t FROM fb_file_changes WHERE session_id=?"
 	changedFileFromPostgres = "\n\t\t FROM fb_file_changes WHERE session_id=$1"
 )
 
-// FileChange is one file write a file tool recorded. It is the value the tool
-// layer hands the store's recorder; the store never inspects the file itself.
+// SavepointScopeSupported reports whether a conversation's project gives its
+// rewinds a file half: any project type with a root directory works (coding
+// and office, git or not) — only batch conversations, which run unattended
+// behind their sandbox, rewind the conversation alone.
+func SavepointScopeSupported(projectType, projectRoot string) bool {
+	return strings.TrimSpace(projectRoot) != "" && NormalizeProjectType(projectType) != ProjectTypeBatch
+}
+
+// FileChange is one file write a file tool or shell command recorded. It is
+// the value the tool layer hands the store's recorder; the store never
+// inspects the file itself.
 type FileChange struct {
 	SessionID       string
 	RunID           string
@@ -160,6 +213,17 @@ type FileChange struct {
 	// deleted the file.
 	AfterSHA256 string
 	Deleted     bool
+	// BeforeMode is the git-style file mode the file had before the write:
+	// 0100644 (33188) for a plain file, 0100755 (33261) for an executable,
+	// 0120000 (33206) for a symlink whose snapshot holds the link target.
+	// Zero reads as 33188.
+	BeforeMode int
+	// Origin says what wrote the row: "file_tool" or "shell". Empty reads as
+	// "file_tool".
+	Origin string
+	// CreatedAtMs is when the write happened, in Unix milliseconds; zero
+	// reads as now.
+	CreatedAtMs int64
 }
 
 // FileChangeRow is a recorded file change read back, with its ledger id.
@@ -173,32 +237,88 @@ type FileChangeRow struct {
 	BeforeSnapshot  string
 	AfterSHA256     string
 	Deleted         bool
-	CreatedAtMs     int64
+	// BeforeMode and Origin read back the columns FileChange stores; a row
+	// written before v3 carries the defaults 33188 and "file_tool".
+	BeforeMode  int
+	Origin      string
+	CreatedAtMs int64
 }
 
-// RecordFileChange appends one file-tool write to the ledger. It is the
+// RecordFileChange appends one file write to the ledger. It is the
 // implementation of tool.FileChangeRecorder; a session with no id is refused
 // so a write can never land in the ledger without a conversation to belong to.
 func (s *SessionStore) RecordFileChange(ctx context.Context, c FileChange) error {
+	return s.RecordFileChanges(ctx, []FileChange{c})
+}
+
+// RecordFileChanges appends a batch of file writes to the ledger in one
+// transaction. Every row is validated before the transaction opens, so an
+// invalid input can never leave a partial batch behind; the per-row error
+// messages are the ones RecordFileChange has always returned.
+func (s *SessionStore) RecordFileChanges(ctx context.Context, changes []FileChange) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("record file change: session store unavailable")
 	}
-	sessionID := strings.TrimSpace(c.SessionID)
-	if sessionID == "" {
-		return fmt.Errorf("record file change: empty session id")
+	if len(changes) == 0 {
+		return nil
 	}
-	path := strings.TrimSpace(c.Path)
-	if path == "" {
-		return fmt.Errorf("record file change: empty path")
+	type normalizedChange struct {
+		sessionID   string
+		runID       string
+		stepID      string
+		anchor      int64
+		path        string
+		existed     int
+		snapshot    string
+		afterSHA    string
+		deleted     int
+		beforeMode  int
+		origin      string
+		createdAtMs int64
 	}
-	_, err := dbx.Exec(ctx, s.db, fileChangeInsertSQL.For(dbx.DialectOf(s.db)),
-		sessionID, strings.TrimSpace(c.RunID), strings.TrimSpace(c.StepID), c.AnchorMessageID, path,
-		boolToInt(c.ExistedBefore), strings.TrimSpace(c.BeforeSnapshot), strings.TrimSpace(c.AfterSHA256),
-		boolToInt(c.Deleted), time.Now().UnixMilli())
+	norm := make([]normalizedChange, 0, len(changes))
+	for _, c := range changes {
+		sessionID := strings.TrimSpace(c.SessionID)
+		if sessionID == "" {
+			return fmt.Errorf("record file change: empty session id")
+		}
+		path := strings.TrimSpace(c.Path)
+		if path == "" {
+			return fmt.Errorf("record file change: empty path")
+		}
+		origin := strings.TrimSpace(c.Origin)
+		if origin == "" {
+			origin = "file_tool"
+		}
+		beforeMode := c.BeforeMode
+		if beforeMode <= 0 {
+			beforeMode = 33188
+		}
+		createdAtMs := c.CreatedAtMs
+		if createdAtMs <= 0 {
+			createdAtMs = time.Now().UnixMilli()
+		}
+		norm = append(norm, normalizedChange{
+			sessionID: sessionID, runID: strings.TrimSpace(c.RunID), stepID: strings.TrimSpace(c.StepID),
+			anchor: c.AnchorMessageID, path: path,
+			existed: boolToInt(c.ExistedBefore), snapshot: strings.TrimSpace(c.BeforeSnapshot),
+			afterSHA: strings.TrimSpace(c.AfterSHA256), deleted: boolToInt(c.Deleted),
+			beforeMode: beforeMode, origin: origin, createdAtMs: createdAtMs,
+		})
+	}
+	tx, err := dbx.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("record file change: %w", err)
 	}
-	return nil
+	defer tx.Rollback()
+	for _, n := range norm {
+		if _, err := tx.ExecContext(ctx, fileChangeInsertSQL.For(dbx.DialectOf(tx)),
+			n.sessionID, n.runID, n.stepID, n.anchor, n.path,
+			n.existed, n.snapshot, n.afterSHA, n.deleted, n.beforeMode, n.origin, n.createdAtMs); err != nil {
+			return fmt.Errorf("record file change: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // FileChangesSince returns the recorded changes whose turn is at or after
@@ -206,9 +326,9 @@ func (s *SessionStore) RecordFileChange(ctx context.Context, c FileChange) error
 // everything it returns.
 func (s *SessionStore) FileChangesSince(ctx context.Context, sessionID string, anchorMessageID int64) ([]FileChangeRow, error) {
 	return s.queryFileChanges(ctx, dbx.SQL{
-		SQLite:   changedFileColumns + changedFileFromSQLite + ` AND anchor_message_id>=? ORDER BY id ASC`,
-		MySQL:    changedFileColumns + changedFileFromSQLite + ` AND anchor_message_id>=? ORDER BY id ASC`,
-		Postgres: changedFileColumns + changedFileFromPostgres + ` AND anchor_message_id>=$2 ORDER BY id ASC`,
+		SQLite:   changedFileColumns + changedFileFromSQLite + ` AND anchor_message_id>=? ORDER BY created_at_ms ASC, id ASC`,
+		MySQL:    changedFileColumns + changedFileFromSQLite + ` AND anchor_message_id>=? ORDER BY created_at_ms ASC, id ASC`,
+		Postgres: changedFileColumns + changedFileFromPostgres + ` AND anchor_message_id>=$2 ORDER BY created_at_ms ASC, id ASC`,
 	}, strings.TrimSpace(sessionID), anchorMessageID)
 }
 
@@ -216,9 +336,9 @@ func (s *SessionStore) FileChangesSince(ctx context.Context, sessionID string, a
 // first: the source of the workbench's changed-files list.
 func (s *SessionStore) AllFileChanges(ctx context.Context, sessionID string) ([]FileChangeRow, error) {
 	return s.queryFileChanges(ctx, dbx.SQL{
-		SQLite:   changedFileColumns + changedFileFromSQLite + ` ORDER BY id ASC`,
-		MySQL:    changedFileColumns + changedFileFromSQLite + ` ORDER BY id ASC`,
-		Postgres: changedFileColumns + changedFileFromPostgres + ` ORDER BY id ASC`,
+		SQLite:   changedFileColumns + changedFileFromSQLite + ` ORDER BY created_at_ms ASC, id ASC`,
+		MySQL:    changedFileColumns + changedFileFromSQLite + ` ORDER BY created_at_ms ASC, id ASC`,
+		Postgres: changedFileColumns + changedFileFromPostgres + ` ORDER BY created_at_ms ASC, id ASC`,
 	}, strings.TrimSpace(sessionID))
 }
 
@@ -323,7 +443,7 @@ func (s *SessionStore) queryFileChanges(ctx context.Context, q dbx.SQL, args ...
 	for rows.Next() {
 		var r FileChangeRow
 		var existed, deleted int
-		if err := rows.Scan(&r.ID, &r.RunID, &r.StepID, &r.AnchorMessageID, &r.Path, &existed, &r.BeforeSnapshot, &r.AfterSHA256, &deleted, &r.CreatedAtMs); err != nil {
+		if err := rows.Scan(&r.ID, &r.RunID, &r.StepID, &r.AnchorMessageID, &r.Path, &existed, &r.BeforeSnapshot, &r.AfterSHA256, &deleted, &r.BeforeMode, &r.Origin, &r.CreatedAtMs); err != nil {
 			return nil, err
 		}
 		r.ExistedBefore = existed != 0
@@ -340,6 +460,114 @@ func (s *SessionStore) DeleteFileChangePath(ctx context.Context, sessionID, path
 		return fmt.Errorf("delete file change: session store unavailable")
 	}
 	_, err := dbx.Exec(ctx, s.db, deleteFileChangePathSQL.For(dbx.DialectOf(s.db)),
+		strings.TrimSpace(sessionID), strings.TrimSpace(path))
+	return err
+}
+
+// SavepointGap is one path a savepoint's snapshot tracking cannot restore,
+// with the reason it fell outside: a file too large or unreadable to
+// snapshot, a snapshot that failed to save or read back, a path under a
+// symlinked directory, or a command that touched more paths than one ledger
+// batch may carry.
+type SavepointGap struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+	// AnchorMessageID and CreatedAtMs are the row's bookkeeping; they are not
+	// part of the JSON a preview serializes.
+	AnchorMessageID int64 `json:"-"`
+	CreatedAtMs     int64 `json:"-"`
+}
+
+// recordSavepointGapsMax is the most gaps one call may write; a longer list
+// is truncated rather than half-written.
+const recordSavepointGapsMax = 2000
+
+// RecordSavepointGaps replaces the stored gap of every path in gaps with the
+// given row, in one transaction. An empty call writes nothing.
+func (s *SessionStore) RecordSavepointGaps(ctx context.Context, sessionID string, gaps []SavepointGap) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("record savepoint gaps: session store unavailable")
+	}
+	if len(gaps) == 0 {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	deduped := make([]SavepointGap, 0, len(gaps))
+	seen := map[string]bool{}
+	for _, g := range gaps {
+		path := strings.TrimSpace(g.Path)
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		createdAt := g.CreatedAtMs
+		if createdAt <= 0 {
+			createdAt = time.Now().UnixMilli()
+		}
+		deduped = append(deduped, SavepointGap{Path: path, Reason: g.Reason, AnchorMessageID: g.AnchorMessageID, CreatedAtMs: createdAt})
+		if len(deduped) == recordSavepointGapsMax {
+			break
+		}
+	}
+	tx, err := dbx.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return fmt.Errorf("record savepoint gaps: %w", err)
+	}
+	defer tx.Rollback()
+	d := dbx.DialectOf(tx)
+	for _, g := range deduped {
+		if _, err := tx.ExecContext(ctx, dbx.Rebind(d, deleteSavepointGapPathSQL.For(d)), sid, g.Path); err != nil {
+			return fmt.Errorf("record savepoint gaps: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, dbx.Rebind(d, insertSavepointGapSQL.For(d)),
+			sid, g.AnchorMessageID, g.Path, g.Reason, g.CreatedAtMs); err != nil {
+			return fmt.Errorf("record savepoint gaps: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SessionStore) querySavepointGaps(ctx context.Context, q dbx.SQL, args ...any) ([]SavepointGap, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("savepoint gaps: session store unavailable")
+	}
+	rows, err := s.db.QueryContext(ctx, q.For(dbx.DialectOf(s.db)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SavepointGap, 0)
+	for rows.Next() {
+		var g SavepointGap
+		if err := rows.Scan(&g.Path, &g.Reason, &g.AnchorMessageID, &g.CreatedAtMs); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// SavepointGapsForSession returns every gap recorded for a conversation,
+// oldest first: the workbench's changed-files tab lists them beside the
+// ledger.
+func (s *SessionStore) SavepointGapsForSession(ctx context.Context, sessionID string) ([]SavepointGap, error) {
+	return s.querySavepointGaps(ctx, savepointGapsForSessionSQL, strings.TrimSpace(sessionID))
+}
+
+// SavepointGapsSince returns the gaps a rewind to before anchorMessageID
+// would show: those recorded at or after that anchor, plus every gap with no
+// anchor, which no rewind owns. Oldest first.
+func (s *SessionStore) SavepointGapsSince(ctx context.Context, sessionID string, anchorMessageID int64) ([]SavepointGap, error) {
+	return s.querySavepointGaps(ctx, savepointGapsSinceSQL, strings.TrimSpace(sessionID), anchorMessageID)
+}
+
+// DeleteSavepointGap drops the gap recorded for one path, as a single-file
+// revert does once it has restored the path itself.
+func (s *SessionStore) DeleteSavepointGap(ctx context.Context, sessionID, path string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("delete savepoint gap: session store unavailable")
+	}
+	_, err := dbx.Exec(ctx, s.db, dbx.Rebind(dbx.DialectOf(s.db), deleteSavepointGapPathSQL.For(dbx.DialectOf(s.db))),
 		strings.TrimSpace(sessionID), strings.TrimSpace(path))
 	return err
 }
@@ -444,6 +672,9 @@ type RewindRecord struct {
 	FilesJSON          string
 	State              string
 	CreatedAtMs        int64
+	// KeepPathsJSON is the JSON array of paths the person excluded from the
+	// restore; fixing the rewind in place keeps their ledger rows.
+	KeepPathsJSON string
 }
 
 // InsertRewind records a rewind.
@@ -453,7 +684,8 @@ func (s *SessionStore) InsertRewind(ctx context.Context, rec RewindRecord) error
 	}
 	_, err := dbx.Exec(ctx, s.db, insertRewindSQL.For(dbx.DialectOf(s.db)),
 		strings.TrimSpace(rec.ID), strings.TrimSpace(rec.SessionID), rec.AnchorMessageID,
-		strings.TrimSpace(rec.Mode), rec.HiddenEventSeqFrom, rec.FilesJSON, strings.TrimSpace(rec.State), rec.CreatedAtMs)
+		strings.TrimSpace(rec.Mode), rec.HiddenEventSeqFrom, rec.FilesJSON, strings.TrimSpace(rec.State), rec.CreatedAtMs,
+		strings.TrimSpace(rec.KeepPathsJSON))
 	if err != nil {
 		return fmt.Errorf("insert rewind: %w", err)
 	}
@@ -469,7 +701,7 @@ func (s *SessionStore) PendingRewind(ctx context.Context, sessionID string) (Rew
 	var rec RewindRecord
 	err := s.db.QueryRowContext(ctx, pendingRewindSQL.For(dbx.DialectOf(s.db)),
 		strings.TrimSpace(sessionID)).
-		Scan(&rec.ID, &rec.SessionID, &rec.AnchorMessageID, &rec.Mode, &rec.HiddenEventSeqFrom, &rec.FilesJSON, &rec.State, &rec.CreatedAtMs)
+		Scan(&rec.ID, &rec.SessionID, &rec.AnchorMessageID, &rec.Mode, &rec.HiddenEventSeqFrom, &rec.FilesJSON, &rec.State, &rec.CreatedAtMs, &rec.KeepPathsJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RewindRecord{}, false, nil
 	}
@@ -479,15 +711,113 @@ func (s *SessionStore) PendingRewind(ctx context.Context, sessionID string) (Rew
 	return rec, true, nil
 }
 
+// fixPendingRewindsKeepChunk is the largest keep-path set one NOT IN carries.
+// A larger list is split into several NOT IN chunks joined by AND in the same
+// DELETE, which keeps every engine's placeholder and packet limits safe; a
+// path is deleted only when it is absent from every chunk.
+const fixPendingRewindsKeepChunk = 400
+
+// fixPendingRewindsInTx fixes every pending rewind of a conversation in place
+// inside the caller's transaction, and prunes what the rewind made stale: the
+// ledger rows and savepoint gaps of the branch the rewind abandoned. A
+// rewind's undoable window closed the moment a new user message arrived, so
+// the file states it saved for that branch are dead weight — except for the
+// paths the person told the rewind to keep, whose rows survive so the
+// workbench's changed-files list stays truthful about them.
+//
+// The prunes run for every pending row's anchor before the rows are marked
+// fixed, and the gaps prune skips anchor 0: a gap with no anchor belongs to
+// no branch, so only RevertFile may clear it.
+func (s *SessionStore) fixPendingRewindsInTx(ctx context.Context, q dbtx, sessionID string) error {
+	d := dbx.DialectOf(q)
+	rows, err := q.QueryContext(ctx, dbx.Rebind(d, allPendingRewindsForFixSQL.For(d)), sessionID)
+	if err != nil {
+		return err
+	}
+	type pendingRewind struct {
+		mode     string
+		anchor   int64
+		keepJSON string
+	}
+	var pending []pendingRewind
+	for rows.Next() {
+		var r pendingRewind
+		if err := rows.Scan(&r.mode, &r.anchor, &r.keepJSON); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, r := range pending {
+		// The gaps of the abandoned branch go first: they carry the anchor
+		// themselves, whatever mode the rewind ran in.
+		if _, err := q.ExecContext(ctx, dbx.Rebind(d, deleteAbandonedGapsSQL.For(d)), sessionID, r.anchor); err != nil {
+			return err
+		}
+		if r.mode != "both" && r.mode != "code" {
+			// A chat-only rewind never touched the ledger; its rows belong to
+			// the live conversation.
+			continue
+		}
+		var keepRaw []string
+		if strings.TrimSpace(r.keepJSON) != "" {
+			if err := json.Unmarshal([]byte(r.keepJSON), &keepRaw); err != nil {
+				keepRaw = nil
+			}
+		}
+		keep := make([]string, 0, len(keepRaw))
+		seen := map[string]bool{}
+		for _, p := range keepRaw {
+			k := strings.TrimSpace(p)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			keep = append(keep, k)
+		}
+		query := strings.TrimSpace(deleteAbandonedFileChangesBaseSQL.For(d))
+		args := make([]any, 0, 2+len(keep))
+		args = append(args, sessionID, r.anchor)
+		for start := 0; start < len(keep); start += fixPendingRewindsKeepChunk {
+			end := start + fixPendingRewindsKeepChunk
+			if end > len(keep) {
+				end = len(keep)
+			}
+			chunk := keep[start:end]
+			query += " AND path NOT IN (" + strings.TrimRight(strings.Repeat("?,", len(chunk)), ",") + ")"
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+		}
+		if _, err := q.ExecContext(ctx, dbx.Rebind(d, query), args...); err != nil {
+			return err
+		}
+	}
+	_, err = q.ExecContext(ctx, fixPendingRewindsSQL.For(d), sessionID)
+	return err
+}
+
 // FixPendingRewinds fixes every pending rewind of a conversation in place: a
 // new user message has been sent, so the rewind can no longer be undone.
 func (s *SessionStore) FixPendingRewinds(ctx context.Context, sessionID string) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("fix pending rewinds: session store unavailable")
 	}
-	_, err := dbx.Exec(ctx, s.db, fixPendingRewindsSQL.For(dbx.DialectOf(s.db)),
-		strings.TrimSpace(sessionID))
-	return err
+	tx, err := dbx.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return fmt.Errorf("fix pending rewinds: %w", err)
+	}
+	defer tx.Rollback()
+	if err := s.fixPendingRewindsInTx(ctx, tx, strings.TrimSpace(sessionID)); err != nil {
+		return fmt.Errorf("fix pending rewinds: %w", err)
+	}
+	return tx.Commit()
 }
 
 // DeleteRewind removes a rewind record, as undo does once its files and rows

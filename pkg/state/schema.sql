@@ -153,6 +153,12 @@ CREATE TABLE fb_file_changes (
   -- sha256 of the file's bytes after the write; empty when the write deleted it.
   after_sha256 TEXT NOT NULL DEFAULT '',
   deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+  -- Git-style mode the file had before the write: 33188 (0100644) for a plain
+  -- file, 33261 (0100755) for an executable one, 33206 (0120000) for a
+  -- symlink whose snapshot holds the link target.
+  before_mode INTEGER NOT NULL DEFAULT 33188,
+  -- What wrote the row: a file tool ('file_tool') or a shell command ('shell').
+  origin TEXT NOT NULL DEFAULT 'file_tool',
   created_at_ms INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX idx_fb_file_changes_session_anchor ON fb_file_changes(session_id, anchor_message_id);
@@ -174,9 +180,25 @@ CREATE TABLE fb_rewinds (
   -- as they were just before the rewind (for undo) and whether it existed then.
   files_json TEXT NOT NULL DEFAULT '[]',
   state TEXT NOT NULL CHECK (state IN ('pending', 'fixed')),
-  created_at_ms INTEGER NOT NULL
+  created_at_ms INTEGER NOT NULL,
+  -- The paths the person excluded from the restore, so fixing the rewind in
+  -- place keeps the ledger rows of exactly those paths.
+  keep_paths_json TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX idx_fb_rewinds_session_state ON fb_rewinds(session_id, state);
+
+-- Paths a savepoint's snapshot tracking cannot restore, so the rewind dialog
+-- and the workbench can say what a rewind to before a message leaves alone.
+-- anchor_message_id 0 means "always shown": branch pruning never deletes it.
+CREATE TABLE fb_savepoint_gaps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES fb_sessions(id) ON DELETE CASCADE,
+  anchor_message_id INTEGER NOT NULL DEFAULT 0,
+  path TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX idx_fb_savepoint_gaps_session ON fb_savepoint_gaps (session_id, anchor_message_id);
 
 -- Surface-specific browsing state is deliberately separate from transcript
 -- and model context. Rebuilding history never mutates it, and clearing model

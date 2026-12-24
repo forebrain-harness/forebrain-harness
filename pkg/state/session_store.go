@@ -3248,8 +3248,10 @@ func (s *SessionStore) appendRowInTx(ctx context.Context, q dbtx, row messageRow
 		// A new user message fixes any undoable rewind of the conversation in
 		// place: once the conversation has moved on, the rewind can no longer
 		// be undone. This is the single write every surface's user turn goes
-		// through, so the rule lives here rather than in each surface.
-		if _, err := q.ExecContext(ctx, fixPendingRewindsSQL.For(dbx.DialectOf(q)), row.SessionID); err != nil {
+		// through, so the rule lives here rather than in each surface. The
+		// fix also prunes the ledger rows and savepoint gaps the abandoned
+		// branch left behind.
+		if err := s.fixPendingRewindsInTx(ctx, q, row.SessionID); err != nil {
 			return 0, err
 		}
 	}

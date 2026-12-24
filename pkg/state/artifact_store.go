@@ -176,9 +176,11 @@ SELECT 1
  LIMIT 1`,
 	}
 	// undeliveredTrackedPathsSQL names every path the conversation tracked and
-	// may still owe the user: each path the ledger holds a live write of, and
-	// each path registered under a turn that failed or was cancelled — the
-	// only place a shell step's file is found by, it having no ledger row.
+	// may still owe the user: each path the ledger holds a live write of (a
+	// file tool's or, since v3, a shell command's own), and each path
+	// registered under a turn that failed or was cancelled — the artifact
+	// half is kept for pre-v3 data and for failed or cancelled turns, whose
+	// shell steps still register there.
 	undeliveredTrackedPathsSQL = dbx.SQL{
 		SQLite: `
 SELECT path FROM fb_file_changes WHERE session_id=? AND deleted=0
@@ -394,10 +396,12 @@ func (s *SessionStore) HasDeliveredVersion(ctx context.Context, sessionID, path,
 
 // UndeliveredTrackedPaths returns the conversation's tracked paths the coding
 // top-up may still owe the user (owner 2026-12-05): every path the ledger
-// holds a live write of, and every path registered under a turn that failed or
-// was cancelled. It is a superset on purpose — most of these versions were
-// delivered under turns that ended done — and HasDeliveredVersion on the
-// file's current bytes is what tells the owed ones apart.
+// holds a live write of — a file tool's or, since v3, a shell command's own —
+// and every path registered under a turn that failed or was cancelled (the
+// fb_artifacts half, kept for pre-v3 data and for those turns). It is a
+// superset on purpose — most of these versions were delivered under turns
+// that ended done — and HasDeliveredVersion on the file's current bytes is
+// what tells the owed ones apart.
 func (s *SessionStore) UndeliveredTrackedPaths(ctx context.Context, sessionID string) ([]string, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("session store unavailable")

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -74,6 +75,24 @@ func stampSchemaVersion(t *testing.T, path string, version int) {
 	defer db.Close()
 	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// dropV3ColumnsForTest rewinds a database the current binary created back to
+// the pre-v3 shape, so a migration test at a lower stamp exercises the v3
+// migration against real old columns rather than a database already carrying
+// them.
+func dropV3ColumnsForTest(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, ddl := range []string{
+		`ALTER TABLE fb_file_changes DROP COLUMN before_mode`,
+		`ALTER TABLE fb_file_changes DROP COLUMN origin`,
+		`ALTER TABLE fb_rewinds DROP COLUMN keep_paths_json`,
+		`DROP TABLE fb_savepoint_gaps`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -292,6 +311,7 @@ func TestAttemptCacheColumnsMigrationFromV1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dropV3ColumnsForTest(t, db)
 	if _, err := db.Exec(`ALTER TABLE fb_llm_attempts DROP COLUMN cache_read_tokens`); err != nil {
 		t.Fatal(err)
 	}
@@ -395,6 +415,7 @@ func TestZCodeGLM54WindowCorrectionMigration(t *testing.T) {
 	if _, err := db.Exec(`ALTER TABLE fb_llm_attempts DROP COLUMN cache_creation_tokens`); err != nil {
 		t.Fatal(err)
 	}
+	dropV3ColumnsForTest(t, db)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -509,5 +530,213 @@ func TestDialectMigrationsMustImplementEveryDialect(t *testing.T) {
 	// The real table has to satisfy this for a database at the current version.
 	if err := requireDialectMigrations(stateSchemaMigrations, stateSchemaVersion); err != nil {
 		t.Fatalf("the current version needs a migration without a dialect implementation: %v", err)
+	}
+}
+
+// TestSavepointLedgerMigrationFromV2 carries a pre-v3 database forward: the
+// ledger rows it kept read back with the v3 defaults (mode 33188, origin
+// "file_tool"), a pending rewind reads back with no kept paths, and the new
+// gaps table accepts and returns a row.
+func TestSavepointLedgerMigrationFromV2(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewSessionStore(db, "main").Ensure(ctx, "s-v3", "s-v3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shape the file like a v2 binary left it: no v3 columns or gaps table,
+	// stamped at 2, with rows the old binary could have written.
+	stamp := func() *sql.DB {
+		t.Helper()
+		handle, err := sql.Open(sqliteDriverName(), sqliteDataSourceForStateFile(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handle
+	}
+	db = stamp()
+	dropV3ColumnsForTest(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, created_at_ms) VALUES('s-v3','r','',1,'/repo/a.txt',1,'/snap','abc',0,123)`,
+		`INSERT INTO fb_rewinds(id, session_id, anchor_message_id, mode, hidden_event_seq_from, files_json, state, created_at_ms) VALUES('rw-v3','s-v3',1,'both',0,'[]','pending',5)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stampSchemaVersion(t, path, 2)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("reopen at v2: %v", err)
+	}
+	defer reopened.Close()
+	requireSchemaVersion(ctx, t, reopened, stateSchemaVersion)
+	requireForeignKeysClean(ctx, t, reopened)
+
+	store := NewSessionStore(reopened, "main")
+	rows, err := store.AllFileChanges(ctx, "s-v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("ledger rows = %d, want 1", len(rows))
+	}
+	if rows[0].BeforeMode != 33188 || rows[0].Origin != "file_tool" {
+		t.Fatalf("migrated row mode/origin = %d/%q, want 33188/file_tool", rows[0].BeforeMode, rows[0].Origin)
+	}
+	rec, ok, err := store.PendingRewind(ctx, "s-v3")
+	if err != nil || !ok {
+		t.Fatalf("pending rewind ok=%v err=%v", ok, err)
+	}
+	if rec.KeepPathsJSON != "" {
+		t.Fatalf("migrated rewind keep_paths_json = %q, want empty", rec.KeepPathsJSON)
+	}
+	if err := store.RecordSavepointGaps(ctx, "s-v3", []SavepointGap{{Path: "/repo/big.bin", Reason: "large_or_unreadable", AnchorMessageID: 1}}); err != nil {
+		t.Fatalf("record gap after migration: %v", err)
+	}
+	gaps, err := store.SavepointGapsForSession(ctx, "s-v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gaps) != 1 || gaps[0].Path != "/repo/big.bin" || gaps[0].Reason != "large_or_unreadable" {
+		t.Fatalf("gaps after migration = %+v", gaps)
+	}
+}
+
+// createTableBlock returns the CREATE TABLE statement for one table, from a
+// schema script's text, through the line that closes the column list (which
+// is where MySQL's table options live).
+func createTableBlock(t *testing.T, body, table string) string {
+	t.Helper()
+	start := strings.Index(body, "CREATE TABLE "+table+" (")
+	if start < 0 {
+		t.Fatalf("script does not declare %s", table)
+	}
+	end := strings.Index(body[start:], "\n)")
+	if end < 0 {
+		t.Fatalf("script never closes %s", table)
+	}
+	block := body[start : start+end]
+	rest := body[start+end+1:]
+	if nl := strings.Index(rest, "\n"); nl >= 0 {
+		block += "\n" + rest[:nl]
+	} else {
+		block += "\n" + rest
+	}
+	return block
+}
+
+// createTableColumnNames reads a CREATE TABLE block's column names in order,
+// skipping comments, the closing line and table constraints.
+func createTableColumnNames(t *testing.T, block string) []string {
+	t.Helper()
+	var cols []string
+	for _, line := range strings.Split(block, "\n")[1:] {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "--") || strings.HasPrefix(trimmed, ")") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		switch strings.ToUpper(fields[0]) {
+		case "CHECK", "KEY", "PRIMARY", "UNIQUE", "FOREIGN", "CONSTRAINT":
+			continue
+		}
+		cols = append(cols, strings.TrimSuffix(fields[0], ","))
+	}
+	return cols
+}
+
+// TestSavepointSchemaScriptsOfflineParity pins the three schema scripts to the
+// same v3 shape without any database server: the gaps table and its index
+// exist in all three, the ledger's new columns sit in the same position with
+// the same defaults, and MySQL carries the foreign key in its ALTER TABLE
+// block as the file's convention demands.
+func TestSavepointSchemaScriptsOfflineParity(t *testing.T) {
+	scripts := map[string]string{
+		"schema.sql":          "",
+		"schema_mysql.sql":    "",
+		"schema_postgres.sql": "",
+	}
+	for file := range scripts {
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		scripts[file] = string(body)
+	}
+	for file, body := range scripts {
+		t.Run(file, func(t *testing.T) {
+			if !strings.Contains(body, "CREATE TABLE fb_savepoint_gaps") {
+				t.Fatal("the gaps table is missing")
+			}
+			if !strings.Contains(body, "keep_paths_json") || !strings.Contains(body, "before_mode") || !strings.Contains(body, "origin") {
+				t.Fatal("a v3 column is missing")
+			}
+			// The index exists with the two intended columns and no path index.
+			// The normalization spaces out the punctuation too, so all three
+			// scripts' spellings compare equal.
+			normalized := strings.Join(strings.Fields(strings.NewReplacer("(", " ( ", ",", " , ", ")", " ) ").Replace(body)), " ")
+			if !strings.Contains(normalized, "idx_fb_savepoint_gaps_session ON fb_savepoint_gaps ( session_id , anchor_message_id )") {
+				t.Fatal("the gaps index on (session_id, anchor_message_id) is missing")
+			}
+			for _, line := range strings.Split(body, "\n") {
+				if strings.Contains(line, "idx_fb_savepoint_gaps") && strings.Contains(line, "path") {
+					t.Fatalf("fb_savepoint_gaps carries a path index: %s", strings.TrimSpace(line))
+				}
+			}
+
+			cols := createTableColumnNames(t, createTableBlock(t, body, "fb_file_changes"))
+			at := -1
+			for i, c := range cols {
+				if c == "created_at_ms" {
+					at = i
+				}
+			}
+			if at < 2 {
+				t.Fatalf("created_at_ms misplaced among %v", cols)
+			}
+			if cols[at-2] != "before_mode" || cols[at-1] != "origin" {
+				t.Fatalf("before_mode/origin do not sit right before created_at_ms: %v", cols)
+			}
+			block := createTableBlock(t, body, "fb_file_changes")
+			if !strings.Contains(block, "DEFAULT 33188") {
+				t.Fatal("before_mode default is not 33188")
+			}
+			if !strings.Contains(block, "DEFAULT 'file_tool'") {
+				t.Fatal("origin default is not 'file_tool'")
+			}
+
+			rewinds := createTableBlock(t, body, "fb_rewinds")
+			if !strings.Contains(rewinds, "keep_paths_json") {
+				t.Fatal("fb_rewinds has no keep_paths_json")
+			}
+
+			gaps := createTableBlock(t, body, "fb_savepoint_gaps")
+			if file == "schema_mysql.sql" {
+				if strings.Contains(gaps, "FOREIGN KEY") || strings.Contains(gaps, "REFERENCES") {
+					t.Fatal("the MySQL gaps table declares its foreign key inline")
+				}
+				if !strings.Contains(gaps, "ENGINE=InnoDB") || !strings.Contains(gaps, "COLLATE=utf8mb4_bin") {
+					t.Fatal("the MySQL gaps table lost its InnoDB options")
+				}
+				if !strings.Contains(body, "ALTER TABLE fb_savepoint_gaps ADD CONSTRAINT fk_fb_savepoint_gaps_session_id FOREIGN KEY (session_id) REFERENCES fb_sessions(id) ON DELETE CASCADE") {
+					t.Fatal("the MySQL gaps foreign key ALTER TABLE is missing")
+				}
+			}
+		})
 	}
 }

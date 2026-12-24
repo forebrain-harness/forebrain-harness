@@ -2578,3 +2578,41 @@ func TestShellToolRunsTheScopedRetryAPersonApproved(t *testing.T) {
 		t.Fatalf("unexpected shell output: %v", out)
 	}
 }
+
+// TestShellToolRecordsChangesForRewind pins that a shell command's
+// working-tree writes land in the rewind ledger exactly like the file tools'
+// writes do, stamped with the conversation and anchor the turn carries.
+func TestShellToolRecordsChangesForRewind(t *testing.T) {
+	root := t.TempDir()
+	st := NewState(root)
+	st.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	rec := &recordingFileChanges{}
+	st.SetFileChangeRecorder(rec)
+	shellTool, err := NewShellTool(st, &AgentToolRuntime{
+		Home: t.TempDir(),
+		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
+	})
+	if err != nil {
+		t.Fatalf("NewShellTool: %v", err)
+	}
+	ctx := WithConversationSessionID(WithProjectRoot(WithProjectType(context.Background(), "coding"), root), "sess-shell")
+	ctx = WithTurnAnchorMessageID(ctx, 42)
+	if _, err := shellTool.Handle(ctx, `{"command":`+mustJSON(t, "printf 'hi\\n' > made.txt")+`}`); err != nil {
+		t.Fatalf("shell: %v", err)
+	}
+	found := false
+	for _, c := range rec.got {
+		if filepath.Base(c.Path) == "made.txt" {
+			found = true
+			if c.ExistedBefore {
+				t.Fatalf("made.txt ExistedBefore = true, want false: %+v", c)
+			}
+			if c.SessionID != "sess-shell" || c.AnchorMessageID != 42 {
+				t.Fatalf("made.txt identity = %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("shell recorded no made.txt row: %+v", rec.got)
+	}
+}
