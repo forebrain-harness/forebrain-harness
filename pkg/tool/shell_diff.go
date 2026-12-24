@@ -25,8 +25,8 @@ import (
 )
 
 // ShellEditDiff is the per-file diff of the working-tree changes one shell
-// command made (Claude Code's bashEditDiff). It rides the completion output the
-// surfaces render from and never reaches the model.
+// command made. It rides the completion output the surfaces render from and
+// never reaches the model.
 type ShellEditDiff struct {
 	Files        []ShellEditDiffFile `json:"files"`
 	MoreFiles    int                 `json:"more_files"`
@@ -91,7 +91,7 @@ func HookToolResponse(ctx context.Context, toolName string, out any) any {
 	return obj
 }
 
-// The knobs Claude Code's bashEditDiff carries as constants; they stay vars so
+// The snapshot diff's knobs as constants; they stay vars so
 // tests can shrink them.
 var (
 	shellDiffMaxFiles        = 5                      // files shown with hunks
@@ -156,19 +156,28 @@ var shellDiffRepos = struct {
 	m map[string]*shellDiffRepo
 }{m: map[string]*shellDiffRepo{}}
 
+// shellSnapState is one snapshot's full state: the private tree hash, the
+// signature map of the files too large to hash, and the rel paths skipped
+// because a parent directory is a symlink. Snapshots are values, so a watch's
+// before-state can never be mutated by a later snapshot on the same repo.
+type shellSnapState struct {
+	tree    string
+	large   map[string]string // rel path -> "size mtimeUnixNano" (or "unreadable")
+	symlink map[string]bool   // rel paths whose parent dirs are not all real
+}
+
 type shellDiffRepo struct {
-	mu           sync.Mutex // serializes every git call against the private index
-	top          string     // work tree root
-	seedIndex    string     // <git-dir>/index — the user's index, copied once as the seed
-	excludeFile  string     // <git-common-dir>/info/exclude
-	objects      string     // <git-common-dir>/objects
-	sha256       bool
-	private      string // private GIT_DIR; "" until set up
-	lastTree     string
-	large        map[string]string // rel path -> "size mtimeUnixNano" of files not hashed
-	largeChanged []string          // rel paths whose signature changed in the latest snapshot
-	failures     int
-	inflight     map[*shellDiffToken]bool // value: true once the token has seen another run
+	mu          sync.Mutex // serializes every git call against the private index
+	top         string     // work tree root
+	seedIndex   string     // <git-dir>/index — the user's index, copied once as the seed
+	excludeFile string     // <git-common-dir>/info/exclude
+	objects     string     // <git-common-dir>/objects; "" on a standalone repo
+	sha256      bool
+	standalone  bool   // a private repo over a non-git directory: no seed, no alternates
+	private     string // private GIT_DIR; "" until set up
+	lastSnap    shellSnapState
+	failures    int
+	inflight    map[*shellDiffToken]bool // value: true once the token has seen another run
 }
 
 // shellDiffScrubEnv returns os.Environ() without every GIT_* variable, so no
@@ -372,8 +381,10 @@ func (r *shellDiffRepo) setup(ctx context.Context, timeout time.Duration) error 
 	if err := shellDiffWriteFile(filepath.Join(private, "config"), []byte(config)); err != nil {
 		return err
 	}
-	if err := shellDiffWriteFile(filepath.Join(private, "objects", "info", "alternates"), []byte(r.objects+"\n")); err != nil {
-		return err
+	if r.objects != "" {
+		if err := shellDiffWriteFile(filepath.Join(private, "objects", "info", "alternates"), []byte(r.objects+"\n")); err != nil {
+			return err
+		}
 	}
 	// No working-tree transformation may ever run on snapshot content.
 	if err := shellDiffWriteFile(filepath.Join(private, "info", "attributes"), []byte("* -filter -working-tree-encoding -text -eol -ident !diff\n")); err != nil {
@@ -423,7 +434,10 @@ func (r *shellDiffRepo) setup(ctx context.Context, timeout time.Duration) error 
 	if _, err := r.commitTree(ctx, timeout, tree); err != nil {
 		return err
 	}
-	r.lastTree = tree
+	// Nil maps on purpose: the first snapshot after setup must run through
+	// classifyChanged, so the unchanged fast-path (which needs a large map)
+	// cannot fire on state no classification has filled in yet.
+	r.lastSnap = shellSnapState{tree: tree}
 	return nil
 }
 
@@ -484,9 +498,7 @@ func (r *shellDiffRepo) commitTree(ctx context.Context, timeout time.Duration, t
 func (r *shellDiffRepo) snapshotFailed(err error) {
 	os.RemoveAll(r.private)
 	r.private = ""
-	r.lastTree = ""
-	r.large = nil
-	r.largeChanged = nil
+	r.lastSnap = shellSnapState{}
 	r.failures++
 	slog.Debug("shell diff: snapshot failed", "repo", r.top, "err", err)
 	if r.failures == shellDiffGiveUpAfter {
@@ -505,13 +517,14 @@ func shellDiffTimeoutFor(first bool) time.Duration {
 }
 
 // snapshot records the work tree's state as a tree in the private repository
-// and returns the tree hash. The caller holds r.mu.
-func (r *shellDiffRepo) snapshot(ctx context.Context) (string, error) {
-	timeout := shellDiffTimeoutFor(r.lastTree == "")
+// and returns its full state: the tree hash plus the large-file and
+// symlink-skip maps the diff comparisons need. The caller holds r.mu.
+func (r *shellDiffRepo) snapshot(ctx context.Context) (shellSnapState, error) {
+	timeout := shellDiffTimeoutFor(r.lastSnap.tree == "")
 	if r.private == "" {
 		if err := r.setup(ctx, timeout); err != nil {
 			r.snapshotFailed(err)
-			return "", err
+			return shellSnapState{}, err
 		}
 	}
 	// A stale lock (this process died mid-update once) blocks every write.
@@ -520,7 +533,7 @@ func (r *shellDiffRepo) snapshot(ctx context.Context) (string, error) {
 		"status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignored=no", "--no-renames", "--ignore-submodules=all")
 	if err != nil {
 		r.snapshotFailed(err)
-		return "", err
+		return shellSnapState{}, err
 	}
 	changed := map[string]struct{}{}
 	deleted := map[string]struct{}{}
@@ -578,9 +591,26 @@ func (r *shellDiffRepo) snapshot(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	if len(changed) == 0 && len(deleted) == 0 && len(untrackedDirs) == 0 && r.lastTree != "" {
-		r.largeChanged = nil
-		return r.lastTree, nil
+	// Drop the cached large-file signatures of paths that no longer exist.
+	// git status cannot see a deleted untracked file, so without this prune
+	// a command that removed an untracked large file would compare against a
+	// stale signature and never report the deletion. A NEW map is installed:
+	// the previous snapshot's map — handed out to an earlier watch as its
+	// before-state — keeps the deleted key, which is exactly what the
+	// symmetric-difference comparison needs.
+	if len(r.lastSnap.large) > 0 {
+		liveLarge := make(map[string]string, len(r.lastSnap.large))
+		for k, sig := range r.lastSnap.large {
+			if _, err := os.Lstat(shellDiffAbsPath(r.top, k)); err == nil {
+				liveLarge[k] = sig
+			} else if !os.IsNotExist(err) {
+				liveLarge[k] = sig // keep on transient stat error rather than dropping
+			}
+		}
+		r.lastSnap.large = liveLarge
+	}
+	if len(changed) == 0 && len(deleted) == 0 && len(untrackedDirs) == 0 && r.lastSnap.tree != "" && r.lastSnap.large != nil {
+		return r.lastSnap, nil
 	}
 	// A deleted path that is a directory again is an untracked tree, not a
 	// removal.
@@ -592,48 +622,46 @@ func (r *shellDiffRepo) snapshot(ctx context.Context) (string, error) {
 	}
 	if err := r.expandUntrackedDirs(ctx, timeout, untrackedDirs, changed); err != nil {
 		r.snapshotFailed(err)
-		return "", err
+		return shellSnapState{}, err
 	}
-	if len(changed) == 0 && len(deleted) == 0 && r.lastTree != "" {
-		r.largeChanged = nil
-		return r.lastTree, nil
+	if len(changed) == 0 && len(deleted) == 0 && r.lastSnap.tree != "" && r.lastSnap.large != nil {
+		return r.lastSnap, nil
 	}
-	kept, newLarge, largeChanged := r.classifyChanged(changed)
-	r.large = newLarge
-	r.largeChanged = largeChanged
+	kept, newLarge, symlinkSkipped := r.classifyChanged(changed)
 	if len(deleted) > 0 {
 		paths := shellDiffSortedKeys(deleted)
 		if _, err := r.git(ctx, timeout, shellDiffNullJoin(paths), "update-index", "--force-remove", "-z", "--stdin"); err != nil {
 			r.snapshotFailed(err)
-			return "", err
+			return shellSnapState{}, err
 		}
 	}
 	if len(kept) > 0 {
 		if _, err := r.git(ctx, timeout, shellDiffNullJoin(kept), "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
 			r.snapshotFailed(err)
-			return "", err
+			return shellSnapState{}, err
 		}
 	}
 	treeOut, err := r.git(ctx, timeout, nil, "write-tree")
 	if err != nil {
 		r.snapshotFailed(err)
-		return "", err
+		return shellSnapState{}, err
 	}
 	tree := strings.TrimSpace(treeOut)
 	if !shellDiffHashRe.MatchString(tree) {
 		err := fmt.Errorf("shell diff: write-tree returned %q", tree)
 		r.snapshotFailed(err)
-		return "", err
+		return shellSnapState{}, err
 	}
-	if tree != r.lastTree {
+	if tree != r.lastSnap.tree {
 		if _, err := r.commitTree(ctx, timeout, tree); err != nil {
 			r.snapshotFailed(err)
-			return "", err
+			return shellSnapState{}, err
 		}
 	}
-	r.lastTree = tree
+	st := shellSnapState{tree: tree, large: newLarge, symlink: symlinkSkipped}
+	r.lastSnap = st
 	r.failures = 0
-	return tree, nil
+	return st, nil
 }
 
 func shellDiffSortedKeys(set map[string]struct{}) []string {
@@ -696,16 +724,20 @@ func (r *shellDiffRepo) expandUntrackedDirs(ctx context.Context, timeout time.Du
 }
 
 // classifyChanged decides which changed paths enter the private index, which
-// are too big to hash (tracked by size+mtime instead), and which are dropped
-// (non-files under invalid parents). It returns the kept rel paths, the new
-// large-file signature map, and the large paths whose signature moved.
-func (r *shellDiffRepo) classifyChanged(changed map[string]struct{}) (kept []string, newLarge map[string]string, largeChanged []string) {
+// are too big to hash (tracked by size+mtime instead), and which are skipped:
+// paths under a symlinked directory go into symlinkSkipped (they are reported
+// as savepoint gaps, never into the index or the card), and non-files under
+// invalid parents are dropped. It returns the kept rel paths, the new
+// large-file signature map, and the symlink-skipped rel paths.
+func (r *shellDiffRepo) classifyChanged(changed map[string]struct{}) (kept []string, newLarge map[string]string, symlinkSkipped map[string]bool) {
 	newLarge = map[string]string{}
+	symlinkSkipped = map[string]bool{}
 	dirCache := map[string]bool{}
 	kept = make([]string, 0, len(changed))
 	for _, rel := range shellDiffSortedKeys(changed) {
 		abs := filepath.Join(r.top, filepath.FromSlash(rel))
 		if !shellDiffParentDirsReal(abs, r.top, dirCache) {
+			symlinkSkipped[rel] = true
 			continue
 		}
 		fi, err := os.Lstat(abs)
@@ -719,13 +751,13 @@ func (r *shellDiffRepo) classifyChanged(changed map[string]struct{}) (kept []str
 			kept = append(kept, rel)
 		case fi.Mode().IsRegular():
 			if fi.Size() > shellDiffMaxHashBytes {
-				r.noteLarge(newLarge, rel, fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano()), &largeChanged)
+				newLarge[rel] = fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
 				continue
 			}
 			f, openErr := os.Open(abs)
 			if openErr != nil {
 				if os.IsPermission(openErr) {
-					r.noteLarge(newLarge, rel, "unreadable", &largeChanged)
+					newLarge[rel] = "unreadable"
 				}
 				continue
 			}
@@ -735,14 +767,7 @@ func (r *shellDiffRepo) classifyChanged(changed map[string]struct{}) (kept []str
 			// directory, FIFO, device, socket: no snapshot meaning
 		}
 	}
-	return kept, newLarge, largeChanged
-}
-
-func (r *shellDiffRepo) noteLarge(newLarge map[string]string, rel, sig string, largeChanged *[]string) {
-	newLarge[rel] = sig
-	if old, ok := r.large[rel]; !ok || old != sig {
-		*largeChanged = append(*largeChanged, rel)
-	}
+	return kept, newLarge, symlinkSkipped
 }
 
 // shellDiffParentDirsReal reports whether every directory between top and
@@ -774,6 +799,8 @@ func shellDiffParentDirsReal(abs, top string, cache map[string]bool) bool {
 }
 
 type shellDiffTreeRecord struct {
+	mode1  string
+	mode2  string
 	sha1   string
 	sha2   string
 	status string
@@ -782,17 +809,6 @@ type shellDiffTreeRecord struct {
 
 func shellDiffAbsPath(top, rel string) string {
 	return filepath.Join(top, filepath.FromSlash(rel))
-}
-
-// unavailableDiff is what a run reports when only the count is known: the
-// trees are unchanged (or hold no readable records) but large files moved.
-func (r *shellDiffRepo) unavailableDiff() *ShellEditDiff {
-	changed := shellDiffAbsPaths(r.top, r.largeChanged)
-	return &ShellEditDiff{
-		MoreFiles:    len(r.largeChanged),
-		ChangedFiles: changed,
-		Unavailable:  true,
-	}
 }
 
 func shellDiffAbsPaths(top string, rels []string) []string {
@@ -806,45 +822,142 @@ func shellDiffAbsPaths(top string, rels []string) []string {
 	return out
 }
 
-// diffSince snapshots again and reports what moved since before. The caller
-// holds r.mu.
-func (r *shellDiffRepo) diffSince(ctx context.Context, before, cwd string) (*ShellEditDiff, error) {
-	after, err := r.snapshot(ctx)
-	if err != nil {
-		return nil, err
+// excludedAbs reports whether abs is one of the external tool writes resolved
+// into the exclude set for this window.
+func excludedAbs(abs string, exclude map[string]struct{}) bool {
+	if len(exclude) == 0 {
+		return false
 	}
-	if after == before {
-		if len(r.largeChanged) > 0 {
-			return r.unavailableDiff(), nil
-		}
-		return nil, nil
+	_, hit := exclude[resolveForLedger(abs)]
+	return hit
+}
+
+// underNestedPrefixes reports whether abs lies strictly under one of the
+// nested repository roots. The prefixes always compare with a trailing
+// separator, so a sibling directory (/a/sub2 vs /a/sub/) never matches.
+func underNestedPrefixes(abs string, prefixes []string) bool {
+	if len(prefixes) == 0 {
+		return false
 	}
-	timeout := shellDiffTimeoutFor(false)
-	out, err := r.git(ctx, timeout, nil,
-		"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", before, after)
-	if err != nil {
-		return nil, err
-	}
-	// :<mode1> <mode2> <sha1> <sha2> <status>\x00<path>\x00
-	var records []shellDiffTreeRecord
-	fields := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		meta, path := fields[i], fields[i+1]
-		parts := strings.Fields(strings.TrimPrefix(meta, ":"))
-		if len(parts) < 5 || parts[0] == "" || !shellDiffPathValid(path) {
+	cleanAbs := filepath.Clean(abs)
+	for _, p := range prefixes {
+		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		records = append(records, shellDiffTreeRecord{
-			sha1: parts[2], sha2: parts[3],
-			status: string(parts[4][0]), path: path,
-		})
-	}
-	if len(records) == 0 {
-		if len(r.largeChanged) > 0 {
-			return r.unavailableDiff(), nil
+		prefix := strings.TrimSuffix(filepath.Clean(p), string(filepath.Separator)) + string(filepath.Separator)
+		if strings.HasPrefix(cleanAbs, prefix) {
+			return true
 		}
-		return nil, nil
 	}
+	return false
+}
+
+// watchDiffResult is one watch's untruncated view of what moved between its
+// before snapshot and a fresh after snapshot. The card reads files (the
+// selected display records), totalCount (for MoreFiles), and largeRel; the
+// rewind ledger reads records (every non-excluded git tree record, modes
+// included), largeDeltaRel (every large-file signature change, for gaps), and
+// the before/after large and symlink maps (for the gap decisions that need
+// both sides of one watch).
+type watchDiffResult struct {
+	files         []ShellEditDiffFile   // display candidates (external-filtered, <= shellDiffMaxFiles)
+	totalCount    int                   // len(records) + len(largeRel) surviving after external exclusion
+	records       []shellDiffTreeRecord // ALL non-excluded git tree records (untruncated, for the ledger)
+	largeRel      []string              // non-excluded large-only changed rel paths (card count & Unavailable)
+	largeDeltaRel []string              // all large symmetric-difference keys (nested-filtered only) for ledger gaps
+	beforeLarge   map[string]string     // this watch's before snapshot large map
+	afterSymlink  map[string]bool       // after snapshot's symlink-skip map
+	afterLarge    map[string]string     // after snapshot's large map
+}
+
+// computeWatchResult snapshots again and reports everything that moved since
+// before. The caller holds r.mu. exclude carries the external tool writes of
+// the window (already resolved); nestedExclude carries the absolute roots of
+// nested repositories this run watches separately, whose changes this watch
+// must not count twice.
+func (r *shellDiffRepo) computeWatchResult(ctx context.Context, before string, beforeSnap shellSnapState, cwd string, exclude map[string]struct{}, nestedExclude []string) (*watchDiffResult, error) {
+	afterSnap, err := r.snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var records []shellDiffTreeRecord
+	recordRels := map[string]struct{}{}
+	if afterSnap.tree != before {
+		timeout := shellDiffTimeoutFor(false)
+		out, err := r.git(ctx, timeout, nil,
+			"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", before, afterSnap.tree)
+		if err != nil {
+			return nil, err
+		}
+		// :<mode1> <mode2> <sha1> <sha2> <status>\x00<path>\x00
+		fields := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
+		for i := 0; i+1 < len(fields); i += 2 {
+			meta, path := fields[i], fields[i+1]
+			parts := strings.Fields(strings.TrimPrefix(meta, ":"))
+			if len(parts) < 5 || parts[0] == "" || !shellDiffPathValid(path) {
+				continue
+			}
+			abs := shellDiffAbsPath(r.top, path)
+			if excludedAbs(abs, exclude) || underNestedPrefixes(abs, nestedExclude) {
+				continue
+			}
+			rec := shellDiffTreeRecord{
+				mode1: parts[0], mode2: parts[1],
+				sha1: parts[2], sha2: parts[3],
+				status: string(parts[4][0]), path: path,
+			}
+			records = append(records, rec)
+			recordRels[rec.path] = struct{}{}
+		}
+	}
+	// The large-file delta is the symmetric difference of the two snapshots'
+	// signature maps: a key present with a different signature, or missing on
+	// one side, moved. This is what the ledger's gap decisions read, and it
+	// is filtered by nested roots only — the external exclusion applies to it
+	// at ledger assembly time, not here.
+	var largeDeltaRel []string
+	largeDelta := map[string]string{}
+	for k, beforeSig := range beforeSnap.large {
+		if afterSnap.large[k] != beforeSig {
+			largeDelta[k] = beforeSig
+		}
+	}
+	for k, afterSig := range afterSnap.large {
+		if beforeSnap.large[k] != afterSig {
+			largeDelta[k] = afterSig
+		}
+	}
+	for _, k := range shellDiffSortedKeysStr(largeDelta) {
+		if underNestedPrefixes(shellDiffAbsPath(r.top, k), nestedExclude) {
+			continue
+		}
+		largeDeltaRel = append(largeDeltaRel, k)
+	}
+	// The card's large-only set: delta keys with no git tree record (an
+	// untracked large file created or deleted leaves none) and not written by
+	// another tool. A path whose record exists (a shrink, or a stale index
+	// entry) counts exactly once through records — no double count, no
+	// spurious Unavailable.
+	var largeRel []string
+	for _, k := range largeDeltaRel {
+		if _, inRecords := recordRels[k]; inRecords {
+			continue
+		}
+		if excludedAbs(shellDiffAbsPath(r.top, k), exclude) {
+			continue
+		}
+		largeRel = append(largeRel, k)
+	}
+	if afterSnap.tree == before && len(largeRel) == 0 {
+		return &watchDiffResult{
+			largeRel: largeRel, largeDeltaRel: largeDeltaRel,
+			beforeLarge: beforeSnap.large, afterSymlink: afterSnap.symlink, afterLarge: afterSnap.large,
+		}, nil
+	}
+	// The display selection follows the card's standing rules: empty blobs
+	// first, then per-record reads under a wall-clock and count budget, with
+	// binary/oversized/hunk-heavy records only counted. The ledger does not
+	// read this — it reads records, which carry every record, text or not.
 	emptyBlob := shellDiffEmptyBlobSHA1
 	if r.sha256 {
 		emptyBlob = shellDiffEmptyBlobSHA256
@@ -856,7 +969,6 @@ func (r *shellDiffRepo) diffSince(ctx context.Context, before, cwd string) (*She
 			rest = append(rest, rec)
 			continue
 		}
-		// Empty files first: they carry no hunks at all.
 		if rec.status == "A" && rec.sha2 == emptyBlob {
 			abs := shellDiffAbsPath(r.top, rec.path)
 			files = append(files, ShellEditDiffFile{
@@ -873,9 +985,11 @@ func (r *shellDiffRepo) diffSince(ctx context.Context, before, cwd string) (*She
 		}
 		rest = append(rest, rec)
 	}
+	timeout := shellDiffTimeoutFor(false)
+	selectDeadline := time.Now().Add(3 * time.Second)
 	examined := 0
 	for _, rec := range rest {
-		if len(files) >= shellDiffMaxFiles || examined >= shellDiffMaxExamined {
+		if len(files) >= shellDiffMaxFiles || examined >= shellDiffMaxExamined*2 || time.Now().After(selectDeadline) {
 			break
 		}
 		examined++
@@ -887,20 +1001,25 @@ func (r *shellDiffRepo) diffSince(ctx context.Context, before, cwd string) (*She
 			files = append(files, file)
 		}
 	}
-	changed := make([]string, 0, len(records)+len(r.largeChanged))
-	for _, rec := range records {
-		changed = append(changed, shellDiffAbsPath(r.top, rec.path))
-	}
-	changed = append(changed, shellDiffAbsPaths(r.top, r.largeChanged)...)
-	if len(changed) > shellDiffMaxChangedFiles {
-		changed = changed[:shellDiffMaxChangedFiles]
-	}
-	return &ShellEditDiff{
-		Files:        files,
-		MoreFiles:    len(records) - len(files) + len(r.largeChanged),
-		ChangedFiles: changed,
-		Unavailable:  len(r.largeChanged) > 0,
+	return &watchDiffResult{
+		files:         files,
+		totalCount:    len(records) + len(largeRel),
+		records:       records,
+		largeRel:      largeRel,
+		largeDeltaRel: largeDeltaRel,
+		beforeLarge:   beforeSnap.large,
+		afterSymlink:  afterSnap.symlink,
+		afterLarge:    afterSnap.large,
 	}, nil
+}
+
+func shellDiffSortedKeysStr(set map[string]string) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // selectRecord reads one record's two blob sides and turns them into a diff
@@ -980,21 +1099,34 @@ type shellDiffToken struct{ _ byte }
 
 // shellDiffWatch is one repository a shell call's snapshot pair covers, with
 // the directory the command entered it from: card paths are relative to it.
+// nestedExclude lists the roots of nested repositories this run watches on
+// their own, so the outer watch never counts their files twice.
 type shellDiffWatch struct {
-	repo   *shellDiffRepo
-	before string
-	cwd    string
+	repo          *shellDiffRepo
+	before        string
+	beforeSnap    shellSnapState
+	beforeAtMs    int64
+	cwd           string
+	nestedExclude []string
 }
 
 // shellEditDiffRun is one shell call's watch over every repository it may
 // change.
 type shellEditDiffRun struct {
-	watches   []shellDiffWatch
-	token     *shellDiffToken
-	skipped   bool
-	left      bool
-	shared    bool
-	startedAt time.Time
+	mu             sync.Mutex // guards the flags below; never held across release/computeDiff
+	watches        []shellDiffWatch
+	watchResults   []*watchDiffResult
+	lastExternal   map[string]struct{}
+	token          *shellDiffToken
+	skipped        bool
+	left           bool
+	shared         bool
+	finished       bool
+	finishing      bool
+	finishDone     chan struct{}
+	cachedDiff     *ShellEditDiff
+	ledgerRecorded bool
+	startedAt      time.Time
 	// externalWrites is the seam a test injects to name the tool writes inside
 	// its window; nil means the shared tool-write ledger.
 	externalWrites func(from, to time.Time) map[string]struct{}
@@ -1016,23 +1148,36 @@ func (r *shellDiffRepo) enter(t *shellDiffToken) {
 	}
 }
 
-// release is idempotent and safe on nil receivers and skipped runs.
+// release is idempotent and safe on nil receivers and skipped runs. It holds
+// r.mu only for the short flag read/write, never across the registry lock:
+// r.mu is never held while shellDiffRepos or a repo mutex is taken.
 func (r *shellEditDiffRun) release() {
-	if r == nil || len(r.watches) == 0 || r.left {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.left || len(r.watches) == 0 {
+		r.mu.Unlock()
 		return
 	}
 	r.left = true
+	watches := append([]shellDiffWatch(nil), r.watches...)
+	r.mu.Unlock()
+
 	shared := false
 	shellDiffRepos.Lock()
-	for _, w := range r.watches {
+	for _, w := range watches {
 		if w.repo.inflight[r.token] {
 			shared = true
 		}
 		delete(w.repo.inflight, r.token)
 	}
 	shellDiffRepos.Unlock()
+
 	if shared {
+		r.mu.Lock()
 		r.shared = true
+		r.mu.Unlock()
 	}
 }
 
@@ -1078,17 +1223,72 @@ func shellDiffWatchDirs(command, cwd string) []string {
 	return dirs
 }
 
+// standaloneRepoFor returns this process's watcher for a non-git directory:
+// a private repository of its own under the system temp directory, with no
+// alternates into anyone's object store and no seed index — the first
+// snapshot indexes the directory from scratch. It never creates or touches a
+// .git inside the directory itself.
+func standaloneRepoFor(root string) *shellDiffRepo {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil
+	}
+	clean := filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = resolved
+	}
+	fi, err := os.Stat(clean)
+	if err != nil || !fi.IsDir() {
+		return nil
+	}
+	key := "standalone:" + clean
+	shellDiffRepos.Lock()
+	defer shellDiffRepos.Unlock()
+	if r := shellDiffRepos.m[key]; r != nil {
+		if r.failures < shellDiffGiveUpAfter {
+			return r
+		}
+		return nil
+	}
+	r := &shellDiffRepo{
+		top:        clean,
+		standalone: true,
+		sha256:     false,
+		private:    "",
+		inflight:   map[*shellDiffToken]bool{},
+	}
+	shellDiffRepos.m[key] = r
+	return r
+}
+
 // beginShellEditDiff starts watching the repositories a mutating command is
 // about to run in: one snapshot before, one after, the pair compared for the
-// card. Read-only commands and whole-command git tree moves never snapshot.
-func beginShellEditDiff(ctx context.Context, command, cwd string, readOnly bool) *shellEditDiffRun {
+// card and the rewind ledger. watchRoot is the conversation's project root
+// when it should be watched even outside git (a non-git coding or office
+// directory gets a standalone repo; "" keeps the git-only behaviour).
+// Read-only commands never snapshot; a whole-command git tree move snapshots
+// for the ledger when a root is watched, but its card stays skipped.
+func beginShellEditDiff(ctx context.Context, command, cwd string, readOnly bool, watchRoot string) *shellEditDiffRun {
 	if readOnly {
 		return nil
 	}
-	if shellCommandMovesGitTreeAlone(command) {
+	watchRoot = strings.TrimSpace(watchRoot)
+	if watchRoot != "" {
+		if abs, err := filepath.Abs(watchRoot); err == nil {
+			watchRoot = filepath.Clean(abs)
+			if resolved, err := filepath.EvalSymlinks(watchRoot); err == nil {
+				watchRoot = resolved
+			}
+		}
+	}
+	movesAlone := shellCommandMovesGitTreeAlone(command)
+	if movesAlone && watchRoot == "" {
 		return &shellEditDiffRun{skipped: true}
 	}
-	run := &shellEditDiffRun{token: &shellDiffToken{}, startedAt: time.Now()}
+	run := &shellEditDiffRun{token: &shellDiffToken{}, startedAt: time.Now(), skipped: movesAlone}
 	seen := map[*shellDiffRepo]struct{}{}
 	for _, dir := range shellDiffWatchDirs(command, cwd) {
 		repo := shellDiffRepoFor(ctx, dir)
@@ -1101,172 +1301,249 @@ func beginShellEditDiff(ctx context.Context, command, cwd string, readOnly bool)
 		seen[repo] = struct{}{}
 		repo.enter(run.token)
 		repo.mu.Lock()
-		before, err := repo.snapshot(ctx)
+		snap, err := repo.snapshot(ctx)
 		repo.mu.Unlock()
+		w := shellDiffWatch{repo: repo, before: snap.tree, beforeSnap: snap, beforeAtMs: time.Now().UnixMilli(), cwd: dir}
 		if err != nil {
-			before = ""
+			w.before = ""
 		}
-		run.watches = append(run.watches, shellDiffWatch{repo: repo, before: before, cwd: dir})
+		run.watches = append(run.watches, w)
 	}
-	if len(run.watches) == 0 {
+	// The project root itself is watched even when the command never enters
+	// it (the cwd may sit in a nested repo, or outside it). When a nested
+	// repository's root lies inside watchRoot, the outer watch excludes that
+	// subtree's paths — the nested watch already reports them.
+	if watchRoot != "" && !pathContainsAnyWatch(watchRoot, run.watches) {
+		repo := shellDiffRepoFor(ctx, watchRoot)
+		if repo == nil {
+			repo = standaloneRepoFor(watchRoot)
+		}
+		if repo != nil {
+			if _, dup := seen[repo]; !dup {
+				seen[repo] = struct{}{}
+				repo.enter(run.token)
+				repo.mu.Lock()
+				snap, err := repo.snapshot(ctx)
+				repo.mu.Unlock()
+				w := shellDiffWatch{repo: repo, before: snap.tree, beforeSnap: snap, beforeAtMs: time.Now().UnixMilli(), cwd: watchRoot}
+				if err != nil {
+					w.before = ""
+				}
+				run.watches = append(run.watches, w)
+			}
+		}
+	}
+	// Every watch whose repo root lies strictly inside watchRoot becomes a
+	// nested exclude on the outer watch, so the same file never counts twice
+	// (once under the nested repo's watch, once under the outer root's).
+	for i := range run.watches {
+		w := &run.watches[i]
+		if w.repo.top == watchRoot {
+			continue
+		}
+		if rel, err := filepath.Rel(watchRoot, w.repo.top); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			w.nestedExclude = append(w.nestedExclude, w.repo.top)
+		}
+	}
+	// The outer root watch carries the nested excludes of every other watch
+	// inside it.
+	for i := range run.watches {
+		w := &run.watches[i]
+		if w.repo.top != watchRoot {
+			continue
+		}
+		for j := range run.watches {
+			other := &run.watches[j]
+			if other == w || other.repo.top == watchRoot {
+				continue
+			}
+			if rel, err := filepath.Rel(watchRoot, other.repo.top); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				w.nestedExclude = append(w.nestedExclude, other.repo.top)
+			}
+		}
+	}
+	if len(run.watches) == 0 && !run.skipped {
 		return nil
 	}
 	return run
 }
 
-// computeDiff is the one diff computation every command outcome shares: the
-// skipped/unavailable markers, the snapshot comparison, the subtraction of
-// this process's tool writes inside the window, and the shared/tree-moved
-// flags. It runs with the run already released, so r.shared holds its final
-// value.
-func (r *shellEditDiffRun) computeDiff(ctx context.Context, command string) *ShellEditDiff {
-	if r.skipped {
-		return &ShellEditDiff{Files: []ShellEditDiffFile{}, Skipped: true}
+// pathContainsAnyWatch reports whether any watched repository's root contains
+// the given directory (the watch already covers it, or covers a parent of it).
+func pathContainsAnyWatch(dir string, watches []shellDiffWatch) bool {
+	for _, w := range watches {
+		if pathWithinRoot(dir, w.repo.top) {
+			return true
+		}
 	}
+	return false
+}
+
+// pathWithinRoot reports whether root contains dir or equals it.
+func pathWithinRoot(dir, root string) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// computeDiff is the one diff computation every command outcome shares: the
+// snapshot comparison per watch (its results kept for the ledger even when
+// the card is skipped), the external-write exclusion before any truncation,
+// and the shared/tree-moved flags. It runs with the run already released, so
+// r.shared holds its final value. The caller does not hold r.mu.
+func (r *shellEditDiffRun) computeDiff(ctx context.Context, command string) *ShellEditDiff {
+	// The snapshot pairs answer "what changed on disk during the window", not
+	// "what did this command change": exclude the paths any forebrain tool of
+	// this user announced inside it, whichever process it ran in (plan 180,
+	// plan 186). Computed once, stored for the ledger's reuse.
+	external := r.externalWrites
+	if external == nil {
+		external = toolWritesBetween
+	}
+	exclude := external(r.startedAt, time.Now())
+	r.mu.Lock()
+	r.lastExternal = exclude
+	r.mu.Unlock()
+
 	var (
-		files       []ShellEditDiffFile
+		allFiles    []ShellEditDiffFile
 		changed     []string
-		more        int
+		totalCount  int
 		unavailable bool
-		any         bool
 	)
-	for _, w := range r.watches {
+	r.mu.Lock()
+	watches := append([]shellDiffWatch(nil), r.watches...)
+	if r.watchResults == nil {
+		r.watchResults = make([]*watchDiffResult, len(watches))
+	}
+	results := r.watchResults
+	r.mu.Unlock()
+	for i, w := range watches {
 		if w.before == "" {
+			// No before snapshot: the card can only mark itself unavailable,
+			// and the ledger records a snapshot_before_failed gap.
 			unavailable = true
 			continue
 		}
 		w.repo.mu.Lock()
-		part, err := w.repo.diffSince(ctx, w.before, w.cwd)
+		wr, err := w.repo.computeWatchResult(ctx, w.before, w.beforeSnap, w.cwd, exclude, w.nestedExclude)
 		w.repo.mu.Unlock()
 		if err != nil {
 			unavailable = true
 			continue
 		}
-		if part == nil {
-			continue
+		results[i] = wr
+		allFiles = append(allFiles, wr.files...)
+		totalCount += wr.totalCount
+		for _, rec := range wr.records {
+			changed = append(changed, shellDiffAbsPath(w.repo.top, rec.path))
 		}
-		any = true
-		unavailable = unavailable || part.Unavailable
-		more += part.MoreFiles
-		for _, f := range part.Files {
-			if len(files) >= shellDiffMaxFiles {
-				more++
-				continue
-			}
-			files = append(files, f)
+		for _, rel := range wr.largeRel {
+			changed = append(changed, shellDiffAbsPath(w.repo.top, rel))
 		}
-		changed = append(changed, part.ChangedFiles...)
+		unavailable = unavailable || len(wr.largeRel) > 0
 	}
-	if !any && unavailable {
-		return &ShellEditDiff{Files: []ShellEditDiffFile{}, Unavailable: true, Shared: r.shared}
+
+	// A tree-mover command's card keeps its standing skipped marker; the
+	// watch results it filled above are exactly what the ledger reads.
+	if r.skipped {
+		return &ShellEditDiff{Files: []ShellEditDiffFile{}, Skipped: true}
 	}
-	var diff *ShellEditDiff
-	if any {
-		if len(changed) > shellDiffMaxChangedFiles {
-			changed = changed[:shellDiffMaxChangedFiles]
-		}
-		diff = &ShellEditDiff{Files: files, MoreFiles: more, ChangedFiles: changed, Unavailable: unavailable}
-		external := r.externalWrites
-		if external == nil {
-			external = toolWritesBetween
-		}
-		// The snapshot pairs answer "what changed on disk during the window",
-		// not "what did this command change": subtract the paths any
-		// forebrain tool of this user announced inside it, whichever process
-		// it ran in (plan 180, plan 186).
-		diff = dropExternalWrites(diff, external(r.startedAt, time.Now()))
+	if len(allFiles) > shellDiffMaxFiles {
+		allFiles = allFiles[:shellDiffMaxFiles]
 	}
-	if diff == nil {
+	more := totalCount - len(allFiles)
+	if more < 0 {
+		more = 0
+	}
+	if len(changed) > shellDiffMaxChangedFiles {
+		changed = changed[:shellDiffMaxChangedFiles]
+	}
+	if len(allFiles) == 0 && more == 0 && len(changed) == 0 && !unavailable {
 		if r.shared {
 			return &ShellEditDiff{Files: []ShellEditDiffFile{}, Shared: true}
 		}
 		return nil
 	}
-	diff.Shared = r.shared
-	diff.TreeMoved = shellCommandMovesGitTree(command)
-	return diff
+	return &ShellEditDiff{
+		Files:        allFiles,
+		MoreFiles:    more,
+		ChangedFiles: changed,
+		Unavailable:  unavailable,
+		Shared:       r.shared,
+		TreeMoved:    shellCommandMovesGitTree(command),
+	}
 }
 
 // finish compares against the before snapshots once the command completed. A
 // command that failed or was cancelled still had its writes land, so they are
 // reported too (owner 2026-11-18 「纳入本期根治」): the card tells the truth
 // about what the command did to the tree, and the turn-end deliverable top-up
-// reads the same payload. The diff runs detached from the command's own —
-// possibly cancelled — context, bounded by the snapshot family's outer
-// ceiling; a run with nothing watched or no before-snapshot has nothing to
-// compare against and stays silent, exactly as a launch error with no writes.
+// reads the same payload.
+//
+// finish is idempotent and concurrency-safe: the first caller computes under
+// a two-phase lock (the flags move under r.mu, the computation runs strictly
+// outside it — release and computeDiff never run with r.mu held, so there is
+// no self-deadlock and no lock-order inversion), later callers get the cached
+// result. This is what lets the ledger hook call finish again on early-return
+// paths without recomputing or touching the card twice.
 func (r *shellEditDiffRun) finish(ctx context.Context, command string, exitCode int, runErr error) *ShellEditDiff {
 	if r == nil {
 		return nil
 	}
-	failed := ctx.Err() != nil || runErr != nil || shellExitIsFailure(command, exitCode)
-	r.release()
-	if !failed {
-		return r.computeDiff(ctx, command)
+	r.mu.Lock()
+	if r.finished {
+		out := r.cachedDiff
+		r.mu.Unlock()
+		return out
 	}
-	if r.skipped || len(r.watches) == 0 {
-		return nil
-	}
-	usable := false
-	for _, w := range r.watches {
-		if w.before != "" {
-			usable = true
-			break
+	if r.finishing {
+		done := r.finishDone
+		r.mu.Unlock()
+		if done != nil {
+			// The computing caller always closes done before returning; the
+			// wait is bounded by its own budget, never unbounded.
+			<-done
 		}
+		r.mu.Lock()
+		out := r.cachedDiff
+		r.mu.Unlock()
+		return out
 	}
-	if !usable {
-		return nil
-	}
-	// The internal git calls each carry their own sub-second timeout; the
-	// outer bound must cover the after-snapshot plus the per-file records, so
-	// it takes the first-snapshot ceiling rather than the steady one — a
-	// deadline tighter than the work would turn a real diff into an
-	// Unavailable marker the failure card was never allowed to show.
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shellDiffFirstTimeout)
-	defer cancel()
-	return r.computeDiff(dctx, command)
-}
+	r.finishing = true
+	r.finishDone = make(chan struct{})
+	done := r.finishDone
+	r.mu.Unlock()
+	var out *ShellEditDiff
+	defer func() {
+		r.mu.Lock()
+		r.finished = true
+		r.cachedDiff = out
+		r.finishing = false
+		close(done)
+		r.mu.Unlock()
+	}()
 
-// dropExternalWrites removes the paths other tools wrote from a shell diff. A
-// snapshot pair cannot tell who made a change, so anything the tool-write
-// ledger claims from the window is not this command's work. A diff left with
-// no file of its own becomes nil — the card then shows the command output
-// alone, which is the truth of a command like `go test`.
-func dropExternalWrites(diff *ShellEditDiff, external map[string]struct{}) *ShellEditDiff {
-	if diff == nil || len(external) == 0 {
-		return diff
-	}
-	droppedFromFiles := 0
-	files := make([]ShellEditDiffFile, 0, len(diff.Files))
-	for _, f := range diff.Files {
-		if _, hit := external[resolveForLedger(f.Path)]; hit {
-			droppedFromFiles++
-			continue
+	r.release()
+	failed := ctx.Err() != nil || runErr != nil || shellExitIsFailure(command, exitCode)
+	if failed {
+		// The internal git calls each carry their own sub-second timeout; the
+		// outer bound must cover the after-snapshot plus the per-file records,
+		// so it takes the first-snapshot ceiling rather than the steady one —
+		// a deadline tighter than the work would turn a real diff into an
+		// Unavailable marker the failure card was never allowed to show.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shellDiffFirstTimeout)
+		defer cancel()
+		out = r.computeDiff(dctx, command)
+		if r.skipped {
+			out = nil
 		}
-		files = append(files, f)
+		return out
 	}
-	changed := make([]string, 0, len(diff.ChangedFiles))
-	dropped := 0
-	for _, p := range diff.ChangedFiles {
-		if _, hit := external[resolveForLedger(p)]; hit {
-			dropped++
-			continue
-		}
-		changed = append(changed, p)
-	}
-	// MoreFiles counts the records that did not fit in Files, so only the
-	// dropped paths that were not already shown add to it.
-	more := diff.MoreFiles - (dropped - droppedFromFiles)
-	if more < 0 {
-		more = 0
-	}
-	if len(files) == 0 && len(changed) == 0 && more == 0 {
-		return nil
-	}
-	diff.Files = files
-	diff.ChangedFiles = changed
-	diff.MoreFiles = more
-	return diff
+	out = r.computeDiff(ctx, command)
+	return out
 }
 
 // shellExitIsFailure maps an exit code to "did this command fail" using the
@@ -1362,11 +1639,20 @@ func CloseShellDiffRepos() {
 
 // forgetShellDiffRepo detaches one repository's watcher and removes its private
 // directory. The test fixtures call it between cases; CloseShellDiffRepos calls
-// it for every repository at exit.
+// it for every repository at exit. Both the git-discovered key and the
+// standalone keys of the same directory are dropped, so tests never leak a
+// standalone watcher across cases.
 func forgetShellDiffRepo(top string) {
+	clean := filepath.Clean(top)
+	resolved := clean
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		resolved = r
+	}
 	shellDiffRepos.Lock()
 	r := shellDiffRepos.m[top]
 	delete(shellDiffRepos.m, top)
+	delete(shellDiffRepos.m, "standalone:"+clean)
+	delete(shellDiffRepos.m, "standalone:"+resolved)
 	shellDiffRepos.Unlock()
 	if r != nil {
 		os.RemoveAll(r.private)

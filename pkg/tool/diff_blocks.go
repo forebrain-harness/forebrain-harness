@@ -24,7 +24,7 @@ type DiffBlocks struct {
 	Notes []string
 }
 
-// The note texts, copied verbatim from Claude Code's bashEditDiff.
+// The note texts the shell card carries.
 const (
 	diffNoteSkipped   = "(file diff skipped for this git command)"
 	diffNoteShared    = "(another command ran in this repository at the same time; a change made by either may show under either result)"
@@ -153,7 +153,7 @@ func applyPatchDiffBlocks(output map[string]any) (DiffBlocks, bool) {
 }
 
 // shellEditDiffBlocks turns the "shell_edit_diff" value of a shell completion
-// output into the diff blocks its card shows, with Claude Code's note set minus
+// output into the diff blocks its card shows, with the note set minus
 // the one this engine no longer speaks: the diff machinery's own failures stay
 // out of the card (owner 2026-11-18, see below).
 func shellEditDiffBlocks(output map[string]any) (DiffBlocks, bool) {

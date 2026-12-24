@@ -47,7 +47,7 @@ const (
 	// ReadFileMaxResultTokens is the ceiling on one read_file result. It is a
 	// token budget rather than a byte one because what it protects is the
 	// model's context, and 4 bytes of English and 1.5 bytes of Chinese cost
-	// the same there. Claude Code's Read uses the same number.
+	// the same there; the number matches the platform's other read tools.
 	ReadFileMaxResultTokens = 25000
 	// ReadFileMaxLineChars caps one line inside a result. Without it a
 	// minified JSON or a bundle on a single line can never fit any window,

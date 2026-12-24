@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,7 +91,7 @@ func shellDiffFileByBase(diff *ShellEditDiff, base string) *ShellEditDiffFile {
 func TestShellEditDiffCapturesModifyCreateDelete(t *testing.T) {
 	root := newShellDiffRepo(t)
 	ctx := context.Background()
-	run := beginShellEditDiff(ctx, "sed -i s/b/B/ a.txt", root, false)
+	run := beginShellEditDiff(ctx, "sed -i s/b/B/ a.txt", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil in a git work tree")
 	}
@@ -141,7 +142,7 @@ func TestShellEditDiffCapturesModifyCreateDelete(t *testing.T) {
 func TestShellCardDoesNotClaimAFileAnotherToolWrote(t *testing.T) {
 	ctx := context.Background()
 	root := newShellDiffRepo(t)
-	run := beginShellEditDiff(ctx, "go test ./...", root, false)
+	run := beginShellEditDiff(ctx, "go test ./...", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil in a git work tree")
 	}
@@ -167,7 +168,7 @@ func TestShellCardDoesNotClaimAFileAnotherProcessWrote(t *testing.T) {
 	ctx := context.Background()
 	root := newShellDiffRepo(t)
 	t.Setenv(toolWriteDirEnv, t.TempDir())
-	run := beginShellEditDiff(ctx, "go vet ./...", root, false)
+	run := beginShellEditDiff(ctx, "go vet ./...", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil in a git work tree")
 	}
@@ -187,7 +188,7 @@ func TestShellCardDoesNotClaimAFileAnotherProcessWrote(t *testing.T) {
 func TestShellCardStillClaimsWhatTheCommandWrote(t *testing.T) {
 	ctx := context.Background()
 	root := newShellDiffRepo(t)
-	run := beginShellEditDiff(ctx, "printf hi > made.txt", root, false)
+	run := beginShellEditDiff(ctx, "printf hi > made.txt", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil in a git work tree")
 	}
@@ -211,7 +212,7 @@ func TestShellCardStillClaimsWhatTheCommandWrote(t *testing.T) {
 func TestShellCardCountsACreatedFileWithNoDeletedLine(t *testing.T) {
 	ctx := context.Background()
 	root := newShellDiffRepo(t)
-	run := beginShellEditDiff(ctx, "printf 'l1\nl2\nl3' > three.txt", root, false)
+	run := beginShellEditDiff(ctx, "printf 'l1\nl2\nl3' > three.txt", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil in a git work tree")
 	}
@@ -265,7 +266,7 @@ func TestShellEditDiffLeavesTheUserRepositoryAlone(t *testing.T) {
 	indexBefore := readIndex()
 
 	ctx := context.Background()
-	run := beginShellEditDiff(ctx, "make changes", root, false)
+	run := beginShellEditDiff(ctx, "make changes", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -292,7 +293,7 @@ func TestShellEditDiffNotAGitRepo(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	run := beginShellEditDiff(context.Background(), "echo hi > a.txt", t.TempDir(), false)
+	run := beginShellEditDiff(context.Background(), "echo hi > a.txt", t.TempDir(), false, "")
 	if run != nil {
 		t.Fatalf("beginShellEditDiff outside a git work tree = %+v, want nil", run)
 	}
@@ -301,12 +302,12 @@ func TestShellEditDiffNotAGitRepo(t *testing.T) {
 func TestShellEditDiffReadOnlyAndFailedCommands(t *testing.T) {
 	root := newShellDiffRepo(t)
 	ctx := context.Background()
-	if run := beginShellEditDiff(ctx, "cat a.txt", root, true); run != nil {
+	if run := beginShellEditDiff(ctx, "cat a.txt", root, true, ""); run != nil {
 		t.Fatalf("read-only command snapshotted: %+v", run)
 	}
 	// A launch error wrote nothing, so its card reports no diff — the truth
 	// about the tree is that the command never touched it.
-	run := beginShellEditDiff(ctx, "make", root, false)
+	run := beginShellEditDiff(ctx, "make", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -316,7 +317,7 @@ func TestShellEditDiffReadOnlyAndFailedCommands(t *testing.T) {
 	// A failed exit whose writes landed reports them (owner 2026-11-18
 	// 「纳入本期根治」): the card tells the truth about what the command did
 	// to the tree, and the turn-end top-up reads the same payload.
-	run = beginShellEditDiff(ctx, "make", root, false)
+	run = beginShellEditDiff(ctx, "make", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -328,14 +329,14 @@ func TestShellEditDiffReadOnlyAndFailedCommands(t *testing.T) {
 		t.Fatalf("failed command must report its writes, got %+v", diff)
 	}
 	// grep's exit 1 means "no match", not failure.
-	run = beginShellEditDiff(ctx, "grep b a.txt", root, false)
+	run = beginShellEditDiff(ctx, "grep b a.txt", root, false, "")
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a\nc\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if diff := run.finish(ctx, "grep b a.txt", 1, nil); diff == nil || len(diff.Files) == 0 {
 		t.Fatalf("grep exit 1 must still diff, got %+v", diff)
 	}
-	run = beginShellEditDiff(ctx, "git diff", root, false)
+	run = beginShellEditDiff(ctx, "git diff", root, false, "")
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a\nd\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +346,7 @@ func TestShellEditDiffReadOnlyAndFailedCommands(t *testing.T) {
 	// A cancelled command's writes landed before the cancellation: the diff
 	// runs detached from the cancelled context and reports them.
 	cancelCtx, cancel := context.WithCancel(context.Background())
-	run = beginShellEditDiff(cancelCtx, "echo hi > x.txt", root, false)
+	run = beginShellEditDiff(cancelCtx, "echo hi > x.txt", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -362,7 +363,7 @@ func TestShellEditDiffReadOnlyAndFailedCommands(t *testing.T) {
 func TestShellEditDiffSkipsGitTreeMoves(t *testing.T) {
 	root := newShellDiffRepo(t)
 	ctx := context.Background()
-	run := beginShellEditDiff(ctx, "git checkout main", root, false)
+	run := beginShellEditDiff(ctx, "git checkout main", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -374,7 +375,7 @@ func TestShellEditDiffSkipsGitTreeMoves(t *testing.T) {
 		t.Fatalf("git checkout alone = %+v, want skipped", diff)
 	}
 	// A compound command still diffs; it just says the tree may have moved.
-	run = beginShellEditDiff(ctx, "make && git pull", root, false)
+	run = beginShellEditDiff(ctx, "make && git pull", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -396,7 +397,7 @@ func TestShellEditDiffMoreFilesAndLimits(t *testing.T) {
 	shellDiffMaxFiles = 2
 	shellDiffMaxHunkLines = 5
 	ctx := context.Background()
-	run := beginShellEditDiff(ctx, "touch f1 f2 f3 f4", root, false)
+	run := beginShellEditDiff(ctx, "touch f1 f2 f3 f4", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -424,7 +425,7 @@ func TestShellEditDiffMoreFilesAndLimits(t *testing.T) {
 		t.Fatalf("MoreFiles = %d, want 2", diff.MoreFiles)
 	}
 	// A binary file is never selected, only counted.
-	run = beginShellEditDiff(ctx, "write bin.dat", root, false)
+	run = beginShellEditDiff(ctx, "write bin.dat", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -448,7 +449,7 @@ func TestShellEditDiffLargeFilesAreUnavailable(t *testing.T) {
 	t.Cleanup(func() { shellDiffMaxHashBytes = int64(20_000_000) })
 	shellDiffMaxHashBytes = 10
 	ctx := context.Background()
-	run := beginShellEditDiff(ctx, "write big.bin", root, false)
+	run := beginShellEditDiff(ctx, "write big.bin", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -470,8 +471,8 @@ func TestShellEditDiffLargeFilesAreUnavailable(t *testing.T) {
 func TestShellEditDiffShared(t *testing.T) {
 	root := newShellDiffRepo(t)
 	ctx := context.Background()
-	a := beginShellEditDiff(ctx, "cmd-a", root, false)
-	b := beginShellEditDiff(ctx, "cmd-b", root, false)
+	a := beginShellEditDiff(ctx, "cmd-a", root, false, "")
+	b := beginShellEditDiff(ctx, "cmd-b", root, false, "")
 	if a == nil || b == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -491,7 +492,7 @@ func TestShellEditDiffShared(t *testing.T) {
 func TestShellEditDiffGivesUpAfterTwoFailures(t *testing.T) {
 	root := newShellDiffRepo(t)
 	ctx := context.Background()
-	run := beginShellEditDiff(ctx, "echo x", root, false)
+	run := beginShellEditDiff(ctx, "echo x", root, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil")
 	}
@@ -516,7 +517,7 @@ func TestShellEditDiffGivesUpAfterTwoFailures(t *testing.T) {
 		t.Fatalf("failures = %d, want %d", repo.failures, shellDiffGiveUpAfter)
 	}
 	shellDiffGit = "git"
-	if run := beginShellEditDiff(ctx, "echo x", root, false); run != nil {
+	if run := beginShellEditDiff(ctx, "echo x", root, false, ""); run != nil {
 		t.Fatalf("repository must be given up for this process, got %+v", run)
 	}
 }
@@ -633,7 +634,7 @@ func TestShellEditDiffWatchesEveryRepositoryTheCommandEnters(t *testing.T) {
 	rootA := newShellDiffRepo(t)
 	rootB := newShellDiffRepo(t)
 	cmd := "cd " + rootB + " && printf 'hi\\n' > b.txt"
-	run := beginShellEditDiff(ctx, cmd, rootA, false)
+	run := beginShellEditDiff(ctx, cmd, rootA, false, "")
 	if run == nil {
 		t.Fatal("beginShellEditDiff returned nil in a git work tree")
 	}
@@ -730,4 +731,236 @@ func TestHookToolResponse(t *testing.T) {
 	if got := HookToolResponse(context.Background(), "shell", "plain output"); got != "plain output" {
 		t.Fatalf("non-JSON shell result = %#v", got)
 	}
+}
+
+// newNonGitRoot is a plain directory with no git inside: the standalone
+// repository's territory.
+func newNonGitRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// TestStandaloneShellDiffNonGitRoot pins D1's non-git half: a project root
+// with no git still gets a real card diff through its standalone repository,
+// and no .git is ever created inside it.
+func TestStandaloneShellDiffNonGitRoot(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := newNonGitRoot(t)
+	ctx := context.Background()
+	run := beginShellEditDiff(ctx, "cmd", root, false, root)
+	if run == nil {
+		t.Fatal("beginShellEditDiff on a non-git root = nil, want a standalone watch")
+	}
+	if err := os.WriteFile(filepath.Join(root, "made.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff := run.finish(ctx, "cmd", 0, nil)
+	if diff == nil || len(diff.ChangedFiles) < 2 {
+		t.Fatalf("standalone diff = %+v, want the created and updated files", diff)
+	}
+	if f := shellDiffFileByBase(diff, "made.txt"); f == nil || f.Status != "created" {
+		t.Fatalf("made.txt entry = %+v, want created", f)
+	}
+	if f := shellDiffFileByBase(diff, "base.txt"); f == nil || f.Status != "updated" {
+		t.Fatalf("base.txt entry = %+v, want updated", f)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("the standalone repository must never create <root>/.git: stat err = %v", err)
+	}
+	t.Cleanup(func() { forgetShellDiffRepo(root) })
+}
+
+// TestShellDiffFiltersExternalWritesBeforeTruncating pins D2: the external
+// tool writes are excluded while the per-watch result is built, so the
+// display files, ChangedFiles and the exact MoreFiles count never count a
+// path another tool wrote.
+func TestShellDiffFiltersExternalWritesBeforeTruncating(t *testing.T) {
+	root := newShellDiffRepo(t)
+	ctx := context.Background()
+	writeN := func(n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%d.txt", i)), []byte(fmt.Sprintf("v0-%d\n", i)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	t.Run("twelve files four external", func(t *testing.T) {
+		writeN(12)
+		gitRun("add", "-A")
+		gitRun("commit", "-qm", "seed")
+		run := beginShellEditDiff(ctx, "cmd", root, false, "")
+		if run == nil {
+			t.Fatal("beginShellEditDiff returned nil")
+		}
+		for i := 0; i < 12; i++ {
+			if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%d.txt", i)), []byte(fmt.Sprintf("v1-%d\n", i)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		external := map[string]struct{}{}
+		for i := 0; i < 4; i++ {
+			external[resolveForLedger(filepath.Join(root, fmt.Sprintf("f%d.txt", i)))] = struct{}{}
+		}
+		run.externalWrites = func(from, to time.Time) map[string]struct{} { return external }
+		diff := run.finish(ctx, "cmd", 0, nil)
+		if diff == nil {
+			t.Fatal("finish returned nil")
+		}
+		if len(diff.Files) != 5 {
+			t.Fatalf("files = %d, want the 5 shown survivors", len(diff.Files))
+		}
+		for _, f := range diff.Files {
+			if strings.Contains(filepath.Base(f.Path), "f0.") || strings.Contains(filepath.Base(f.Path), "f1.") ||
+				strings.Contains(filepath.Base(f.Path), "f2.") || strings.Contains(filepath.Base(f.Path), "f3.") {
+				t.Fatalf("an external write leaked into Files: %+v", f)
+			}
+		}
+		if len(diff.ChangedFiles) != 8 {
+			t.Fatalf("changed files = %d (%v), want exactly the 8 non-excluded paths", len(diff.ChangedFiles), diff.ChangedFiles)
+		}
+		for _, p := range diff.ChangedFiles {
+			base := filepath.Base(p)
+			if base == "f0.txt" || base == "f1.txt" || base == "f2.txt" || base == "f3.txt" {
+				t.Fatalf("an external write leaked into ChangedFiles: %s", p)
+			}
+		}
+		if diff.MoreFiles != 3 {
+			t.Fatalf("more files = %d, want 3 (12 - 4 excluded - 5 shown)", diff.MoreFiles)
+		}
+	})
+
+	t.Run("six files two external", func(t *testing.T) {
+		writeN(6)
+		gitRun("add", "-A")
+		gitRun("commit", "-qm", "seed-six")
+		run := beginShellEditDiff(ctx, "cmd", root, false, "")
+		if run == nil {
+			t.Fatal("beginShellEditDiff returned nil")
+		}
+		for i := 0; i < 6; i++ {
+			if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%d.txt", i)), []byte(fmt.Sprintf("v2-%d\n", i)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		external := map[string]struct{}{
+			resolveForLedger(filepath.Join(root, "f0.txt")): {},
+			resolveForLedger(filepath.Join(root, "f1.txt")): {},
+		}
+		run.externalWrites = func(from, to time.Time) map[string]struct{} { return external }
+		diff := run.finish(ctx, "cmd", 0, nil)
+		if diff == nil {
+			t.Fatal("finish returned nil")
+		}
+		if len(diff.Files) != 4 || diff.MoreFiles != 0 {
+			t.Fatalf("files = %d more = %d, want all 4 survivors shown with no more", len(diff.Files), diff.MoreFiles)
+		}
+	})
+}
+
+// TestShellSnapStatePerWatchLargeIsolation pins the per-snapshot large map:
+// each watch compares its own before state against the fresh after state, so
+// one run's large-file change never leaks into a later run whose window saw
+// nothing, and an earlier watch's before map is never mutated by later
+// snapshots.
+func TestShellSnapStatePerWatchLargeIsolation(t *testing.T) {
+	root := newShellDiffRepo(t)
+	t.Cleanup(func() { shellDiffMaxHashBytes = int64(20_000_000) })
+	shellDiffMaxHashBytes = 1024
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, "huge.log"), []byte(strings.Repeat("x", 4096)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitRun("add", "-A")
+	gitRun("commit", "-qm", "seed-large")
+
+	first := beginShellEditDiff(ctx, "cmd-a", root, false, "")
+	if first == nil {
+		t.Fatal("beginShellEditDiff returned nil")
+	}
+	beforeLarge := first.watches[0].beforeSnap.large
+	if _, ok := beforeLarge["huge.log"]; !ok {
+		t.Fatalf("the large file is missing from the before snapshot: %v", beforeLarge)
+	}
+	// Run the change inside the first watch's window.
+	if err := os.WriteFile(filepath.Join(root, "huge.log"), []byte(strings.Repeat("y", 4096)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	da := first.finish(ctx, "cmd-a", 0, nil)
+	if da == nil || !da.Unavailable || len(da.ChangedFiles) == 0 {
+		t.Fatalf("first run diff = %+v, want the large change reported", da)
+	}
+	// The before map handed out at begin time keeps its key even after later
+	// snapshots pruned the repo's own copy.
+	if _, ok := first.watches[0].beforeSnap.large["huge.log"]; !ok {
+		t.Fatal("a later snapshot mutated an earlier watch's before-large map")
+	}
+	// A settled third snapshot with nothing moving reports nothing: no stale
+	// shared largeChanged leaks across watches.
+	third := beginShellEditDiff(ctx, "cmd-c", root, false, "")
+	if third == nil {
+		t.Fatal("third beginShellEditDiff returned nil")
+	}
+	dc := third.finish(ctx, "cmd-c", 0, nil)
+	if dc != nil {
+		t.Fatalf("a settled watch diff = %+v, want nil", dc)
+	}
+}
+
+// TestStandaloneShellDiffBudgetOnManyFiles pins the cold-snapshot budget: the
+// first standalone snapshot of a 3000-file non-git root completes within the
+// first-snapshot ceiling, and the diff still comes back.
+func TestStandaloneShellDiffBudgetOnManyFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := newNonGitRoot(t)
+	ctx := context.Background()
+	for i := 0; i < 3000; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("n%04d.txt", i)), []byte(fmt.Sprintf("%d\n", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	run := beginShellEditDiff(ctx, "cmd", root, false, root)
+	if run == nil {
+		t.Fatal("standalone watch on 3000 files = nil")
+	}
+	elapsed := time.Since(start)
+	if elapsed >= shellDiffFirstTimeout {
+		t.Fatalf("first standalone snapshot took %v, budget %v", elapsed, shellDiffFirstTimeout)
+	}
+	if err := os.WriteFile(filepath.Join(root, "late.txt"), []byte("late\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if diff := run.finish(ctx, "cmd", 0, nil); diff == nil || len(diff.ChangedFiles) == 0 {
+		t.Fatalf("finish after cold snapshot = %+v, want changes", diff)
+	}
+	t.Cleanup(func() { forgetShellDiffRepo(root) })
 }

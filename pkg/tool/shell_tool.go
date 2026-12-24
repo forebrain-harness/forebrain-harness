@@ -179,7 +179,7 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				// The whole approval block below is skipped on purpose: the task
 				// boundary is the enforcement, so there is no question to put to
 				// anyone and no rule to check first.
-				editDiff := beginShellEditDiff(ctx, cmd, wdAbs, false)
+				editDiff := beginShellEditDiff(ctx, cmd, wdAbs, false, "")
 				defer editDiff.release()
 				return runSandboxedShellCommand(ctx, st, rt, sandboxedShellRequest{
 					command: cmd, timeoutMs: in.TimeoutMs, sandboxPermissions: safety.SandboxPermissionsUseDefault,
@@ -268,9 +268,9 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 					return "", fmt.Errorf("shell command requires approval: %q", cmd)
 				}
 			}
-			// The working-tree changes this command makes are shown under its output
-			// (Claude Code's bashEditDiff): snapshot before, compare after. Always on.
-			editDiff := beginShellEditDiff(ctx, cmd, wdAbs, readOnlyCommand)
+			// The working-tree changes this command makes are shown under its output:
+			// snapshot before, compare after. Always on.
+			editDiff := beginShellEditDiff(ctx, cmd, wdAbs, readOnlyCommand, "")
 			defer editDiff.release()
 			out, err := runSandboxedShellCommand(ctx, st, rt, sandboxedShellRequest{
 				command: cmd, timeoutMs: in.TimeoutMs, sandboxPermissions: in.SandboxPermissions,
