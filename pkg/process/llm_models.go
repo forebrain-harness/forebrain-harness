@@ -39,6 +39,14 @@ import (
 // database lives where the configuration file's database section says (plan
 // 209), and an empty URL is the home's own SQLite file.
 func openStateForWrite(rt Context) (*sql.DB, error) {
+	return openStateForWriteContext(context.Background(), rt, nil)
+}
+
+// openStateForWriteContext is openStateForWrite with the caller's context and
+// writable-open options (plan 566): a startup flow passes both so its schema
+// migration is cancellable and observable instead of running silently on a
+// background context.
+func openStateForWriteContext(ctx context.Context, rt Context, opts *state.OpenOptions) (*sql.DB, error) {
 	if rt.ConfigPath == "" {
 		return nil, fmt.Errorf("empty config path")
 	}
@@ -55,7 +63,7 @@ func openStateForWrite(rt Context) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read database.url from %s: %w", rt.ConfigPath, err)
 	}
-	db, err := state.OpenStateFromHome(context.Background(), rt.Home, databaseURL)
+	db, err := state.OpenStateFromHomeWithOptions(ctx, rt.Home, databaseURL, opts)
 	if err != nil {
 		return nil, fmt.Errorf("open state database: %w", err)
 	}

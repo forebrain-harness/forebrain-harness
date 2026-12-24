@@ -429,3 +429,68 @@ func TestDotEnvMigrateRenamesTheFileAndIsIdempotent(t *testing.T) {
 		t.Fatalf("renamed files after a second start = %d, want 1", got)
 	}
 }
+
+// TestMigrateLegacyHomeWithOptionsForwardsSchemaObserver pins the early-path
+// fix plan 566 makes: the writable open the legacy-home preflight performs
+// reports its schema stages to the caller's observer and runs under the
+// caller's context, instead of silently opening a background-context handle.
+func TestMigrateLegacyHomeWithOptionsForwardsSchemaObserver(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fresh database reports creation", func(t *testing.T) {
+		home := t.TempDir()
+		cfgPath := filepath.Join(home, "forebrain.yaml")
+		if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		var events []state.SchemaMigrationEvent
+		err := MigrateLegacyHomeWithOptions(ctx, home, cfgPath, MigrateLegacyHomeOptions{
+			OnSchemaMigration: func(ev state.SchemaMigrationEvent) {
+				events = append(events, ev)
+			},
+		})
+		if err != nil {
+			t.Fatalf("MigrateLegacyHomeWithOptions: %v", err)
+		}
+		phases := make([]state.SchemaMigrationPhase, 0, len(events))
+		for _, ev := range events {
+			phases = append(phases, ev.Phase)
+			if ev.Phase == state.SchemaPhaseUpgrading {
+				t.Fatalf("a fresh database reported an upgrade event: %+v", ev)
+			}
+		}
+		want := []state.SchemaMigrationPhase{
+			state.SchemaPhaseChecking, state.SchemaPhaseCreating,
+			state.SchemaPhaseCommitted, state.SchemaPhaseReady,
+		}
+		if len(phases) != len(want) {
+			t.Fatalf("event phases = %v, want %v", phases, want)
+		}
+		for i := range want {
+			if phases[i] != want[i] {
+				t.Fatalf("event phases = %v, want %v", phases, want)
+			}
+		}
+	})
+
+	t.Run("existing database reports a ready check", func(t *testing.T) {
+		home, cfgPath, _ := dotEnvHomeForTest(t)
+		var events []state.SchemaMigrationEvent
+		err := MigrateLegacyHomeWithOptions(ctx, home, cfgPath, MigrateLegacyHomeOptions{
+			OnSchemaMigration: func(ev state.SchemaMigrationEvent) {
+				events = append(events, ev)
+			},
+		})
+		if err != nil {
+			t.Fatalf("MigrateLegacyHomeWithOptions: %v", err)
+		}
+		if len(events) == 0 || events[0].Phase != state.SchemaPhaseChecking {
+			t.Fatalf("events = %+v, want the writable open's checking event first", events)
+		}
+		for _, ev := range events {
+			if ev.Phase == state.SchemaPhaseCreating || ev.Phase == state.SchemaPhaseUpgrading {
+				t.Fatalf("an existing database reported creation or an upgrade: %+v", ev)
+			}
+		}
+	})
+}

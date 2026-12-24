@@ -75,6 +75,9 @@ type OpenOptions struct {
 	// (plan 213 §3.1): state.RunOwnerKindGateway or
 	// state.RunOwnerKindTerminal. Empty derives it from SessionSource.
 	ReplicaKind string
+	// OnSchemaMigration observes writable state schema migration stages. It is
+	// called synchronously and must return promptly. Nil is a no-op.
+	OnSchemaMigration func(state.SchemaMigrationEvent)
 }
 
 // Environment owns process-wide runtime dependencies.
@@ -505,7 +508,9 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read database.url from %s: %w", cfgPath, err)
 	}
-	sqlDB, err := state.OpenStateFromHome(ctx, root, databaseURL)
+	sqlDB, err := state.OpenStateFromHomeWithOptions(ctx, root, databaseURL, &state.OpenOptions{
+		OnSchemaMigration: opts.OnSchemaMigration,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}

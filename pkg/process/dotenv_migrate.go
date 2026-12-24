@@ -95,6 +95,14 @@ func migrateLegacyDotEnv(ctx context.Context, db *sql.DB, home, cfgPath string) 
 	return nil
 }
 
+// MigrateLegacyHomeOptions carries the observations a startup surface wants
+// from the migration's writable open (plan 566).
+type MigrateLegacyHomeOptions struct {
+	// OnSchemaMigration observes the writable state open that MigrateLegacyHome
+	// performs. It must not block. Nil is a no-op.
+	OnSchemaMigration func(state.SchemaMigrationEvent)
+}
+
 // MigrateLegacyHome runs the one-time migrations a pre-plan-268 home needs —
 // the model table's move out of the file, and the .env's move into the state
 // database and the configuration file — for a surface that has to judge the
@@ -107,6 +115,13 @@ func migrateLegacyDotEnv(ctx context.Context, db *sql.DB, home, cfgPath string) 
 // A home with no configuration file at all is left alone: there is nothing to
 // migrate, and the caller's first-setup gate is the right answer.
 func MigrateLegacyHome(ctx context.Context, home, cfgPath string) error {
+	return MigrateLegacyHomeWithOptions(ctx, home, cfgPath, MigrateLegacyHomeOptions{})
+}
+
+// MigrateLegacyHomeWithOptions is MigrateLegacyHome with the caller's context
+// and a schema observer riding the writable open (plan 566): the early
+// preflight open is cancellable and observable instead of silent.
+func MigrateLegacyHomeWithOptions(ctx context.Context, home, cfgPath string, opts MigrateLegacyHomeOptions) error {
 	if strings.TrimSpace(cfgPath) == "" {
 		return nil
 	}
@@ -116,7 +131,9 @@ func MigrateLegacyHome(ctx context.Context, home, cfgPath string) error {
 		}
 		return fmt.Errorf("read %s: %w", cfgPath, err)
 	}
-	db, err := StateDB(Context{Home: home, ConfigPath: cfgPath})
+	db, err := openStateForWriteContext(ctx, Context{Home: home, ConfigPath: cfgPath}, &state.OpenOptions{
+		OnSchemaMigration: opts.OnSchemaMigration,
+	})
 	if err != nil {
 		return err
 	}
