@@ -427,6 +427,7 @@ func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 	// reads as belonging to no project.
 	var project map[string]any
 	projectType := state.ProjectTypeCoding
+	savepointSupported := false
 	if store := s.projectStore(); store != nil {
 		t, err := store.SessionProjectType(r.Context(), sid)
 		if err != nil {
@@ -447,9 +448,10 @@ func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 			// the page can say "the project changed type; this conversation
 			// keeps the one it was born with".
 			project = map[string]any{"id": p.ID, "name": p.Name, "root": p.Root, "missing": !hostDirExists(p.Root), "last_attach_dir": p.LastAttachDir, "project_type": state.NormalizeProjectType(p.ProjectType)}
+			savepointSupported = p.Root != "" && hostDirExists(p.Root) && state.SavepointScopeSupported(projectType, p.Root)
 		}
 	}
-	writeJSON(w, map[string]any{"id": sid, "title": title, "project_type": projectType, "project": project})
+	writeJSON(w, map[string]any{"id": sid, "title": title, "project_type": projectType, "project": project, "savepoint_supported": savepointSupported})
 }
 
 // sessionModelOption is one model this conversation's primary agent is

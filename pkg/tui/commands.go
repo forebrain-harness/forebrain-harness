@@ -3467,25 +3467,34 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 		return "", false
 	}
 
-	modeIdx, okMode, modeErr := c.selector.SelectRich("Restore\nWhat should go back to before that message?", []SelectItem{
-		{Label: "Code and conversation"},
-		{Label: "Conversation only"},
-		{Label: "Code only"},
-	}, 0)
-	if modeErr != nil {
-		c.renderer.PrintError(modeErr)
-		return "", false
-	}
-	if !okMode {
-		return "", false
-	}
-	mode := []string{turn.RewindModeBoth, turn.RewindModeChat, turn.RewindModeCode}[modeIdx]
-
+	// The preview answers two questions before any prompt: whether this
+	// conversation's project can rewind files at all, and which changed
+	// paths the savepoint cannot cover.
 	preview, err := turn.PreviewRewind(ctx, eng, sid, anchorRow)
 	if err != nil {
 		c.renderer.PrintError(err)
 		return "", false
 	}
+	modeItems := []SelectItem{
+		{Label: "Code and conversation"},
+		{Label: "Conversation only"},
+		{Label: "Code only"},
+	}
+	modeValues := []string{turn.RewindModeBoth, turn.RewindModeChat, turn.RewindModeCode}
+	if !preview.SavepointSupported {
+		modeItems = []SelectItem{{Label: "Conversation only", Description: "File rewind is not available for this session"}}
+		modeValues = []string{turn.RewindModeChat}
+	}
+	modeIdx, okMode, modeErr := c.selector.SelectRich("Restore\nWhat should go back to before that message?", modeItems, 0)
+	if modeErr != nil {
+		c.renderer.PrintError(modeErr)
+		return "", false
+	}
+	if !okMode || modeIdx < 0 || modeIdx >= len(modeValues) {
+		return "", false
+	}
+	mode := modeValues[modeIdx]
+
 	var keepPaths []string
 	if (mode == turn.RewindModeBoth || mode == turn.RewindModeCode) && len(preview.Files) > 0 {
 		labels := make([]string, 0, len(preview.Files))
@@ -3499,8 +3508,21 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 			}
 			labels = append(labels, label)
 		}
-		kept, okMulti, multiErr := c.selector.MultiSelect(
-			"Files to restore\nUncheck a file to leave it as it is. Terminal command changes are not undone.", labels, labels)
+		prompt := "Files to restore\nUncheck a file to keep its current version."
+		if len(preview.Gaps) > 0 {
+			prompt += "\nNot covered by file restore (" + strconv.Itoa(len(preview.Gaps)) + "):"
+			shown := len(preview.Gaps)
+			if shown > 8 {
+				shown = 8
+			}
+			for _, g := range preview.Gaps[:shown] {
+				prompt += "\n  " + truncate(g.Path, 100)
+			}
+			if len(preview.Gaps) > 8 {
+				prompt += "\n  (" + strconv.Itoa(len(preview.Gaps)-8) + " more)"
+			}
+		}
+		kept, okMulti, multiErr := c.selector.MultiSelect(prompt, labels, labels)
 		if multiErr != nil {
 			c.renderer.PrintError(multiErr)
 			return "", false
@@ -3518,6 +3540,20 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 			}
 		}
 	}
+	// Files the savepoint cannot cover must never be skipped silently: with
+	// no restorable file to attach the list to, ask before going on.
+	if mode != turn.RewindModeChat && len(preview.Gaps) > 0 && len(preview.Files) == 0 {
+		confirmIdx, confirmOk, confirmErr := c.selector.SelectRich(
+			"Proceed without restoring all files?\nSome changed paths are outside automatic file restore.",
+			[]SelectItem{{Label: "Continue restore"}, {Label: "Cancel"}}, 0)
+		if confirmErr != nil {
+			c.renderer.PrintError(confirmErr)
+			return "", false
+		}
+		if !confirmOk || confirmIdx != 0 {
+			return "", false
+		}
+	}
 
 	res, err := turn.Rewind(ctx, eng, sid, anchorRow, mode, keepPaths)
 	if err != nil {
@@ -3528,6 +3564,8 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 	var summary string
 	if mode == turn.RewindModeCode {
 		summary = fmt.Sprintf("Rewound %d file(s) to before “%s” /rewind to undo", len(res.Restored), quoted)
+	} else if mode == turn.RewindModeChat {
+		summary = fmt.Sprintf("Rewound conversation to before “%s” /rewind to undo", quoted)
 	} else {
 		summary = fmt.Sprintf("Rewound to before “%s” restored %d file(s) /rewind to undo", quoted, len(res.Restored))
 	}

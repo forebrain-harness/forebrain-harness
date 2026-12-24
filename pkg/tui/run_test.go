@@ -7933,7 +7933,7 @@ func TestHandleRewindRestoresAndUndoes(t *testing.T) {
 		SessionID: "s1", AnchorMessageID: rowID, Path: a, ExistedBefore: true,
 		BeforeSnapshot: snap, AfterSHA256: statepkg.SHA256Hex([]byte("a1\n")),
 	}))
-	eng := &turn.RewindStore{Store: store, Runs: runs, Snap: tools}
+	eng := &turn.RewindStore{Store: store, Runs: runs, Snap: tools, ProjectType: "coding", ProjectRoot: filepath.Dir(a)}
 	session := &rewindTestSession{eng: eng}
 
 	sel := &rewindSelector{richSteps: []selectorStep{
@@ -16686,4 +16686,90 @@ func TestPerSessionPlanReviewStillCancellable(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("runPlanReview did not return after its cancel")
 	}
+}
+
+// TestHandleRewindGatedScopeOffersOnlyChat drives /rewind on a session whose
+// scope cannot rewind files: the mode picker offers one item, "Conversation
+// only", and no other label is ever offered to the selector.
+func TestHandleRewindGatedScopeOffersOnlyChat(t *testing.T) {
+	ctx := context.Background()
+	db, err := statepkg.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := statepkg.NewSessionStore(db, "main")
+	runs := &statepkg.RunStore{DB: db}
+	require.NoError(t, store.Ensure(ctx, "s-gate", "s-gate"))
+	a := filepath.Join(t.TempDir(), "a.go")
+	require.NoError(t, os.WriteFile(a, []byte("a0\n"), 0o644))
+	rowID, err := store.Append(ctx, "s-gate", "user", "hello")
+	require.NoError(t, err)
+	tools := tool.NewState()
+	tools.SetHistoryDir(filepath.Join(t.TempDir(), "history"))
+	snap, err := tools.SnapshotBeforeWrite(ctx, a, []byte("a0\n"), true)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(a, []byte("a1\n"), 0o644))
+	require.NoError(t, store.RecordFileChange(ctx, statepkg.FileChange{
+		SessionID: "s-gate", AnchorMessageID: rowID, Path: a, ExistedBefore: true,
+		BeforeSnapshot: snap, AfterSHA256: statepkg.SHA256Hex([]byte("a1\n")),
+	}))
+	eng := &turn.RewindStore{Store: store, Runs: runs, Snap: tools}
+	eng.ResolveScope = func(ctx context.Context, sessionID string) (string, string, error) {
+		return "batch", t.TempDir(), nil
+	}
+	session := &rewindTestSession{eng: eng}
+
+	var offered []string
+	sel := &labelRecordingSelector{labels: &offered, richSteps: []selectorStep{
+		{value: "hello", ok: true},
+		{value: "Conversation only", ok: true},
+	}}
+	ctrl := newCommandController(session, NewRenderer(io.Discard, io.Discard), sel, nil, "")
+	anchor, applied := ctrl.handleRewind(ctx, "s-gate")
+	require.True(t, applied)
+	require.Equal(t, "hello", anchor)
+	require.Equal(t, "a1\n", mustReadFile(t, a), "a chat rewind leaves the file")
+	for _, label := range offered {
+		require.NotEqual(t, "Code and conversation", label, "a gated session is never offered the file rewind")
+		require.NotEqual(t, "Code only", label, "a gated session is never offered the file rewind")
+	}
+}
+
+// labelRecordingSelector records every label SelectRich was offered, so a
+// test can assert what the person was shown.
+type labelRecordingSelector struct {
+	labels    *[]string
+	richSteps []selectorStep
+	richIdx   int
+}
+
+func (s *labelRecordingSelector) Select(string, []string, string) (string, bool, error) {
+	return "", false, nil
+}
+func (s *labelRecordingSelector) MultiSelect(_ string, options []string, _ []string) ([]string, bool, error) {
+	return append([]string(nil), options...), true, nil
+}
+func (s *labelRecordingSelector) Input(string, string) (string, bool, error)  { return "", false, nil }
+func (s *labelRecordingSelector) Secret(string, string) (string, bool, error) { return "", false, nil }
+func (s *labelRecordingSelector) Confirm(string, bool) (bool, bool, error)    { return false, false, nil }
+func (s *labelRecordingSelector) Review(string, []turn.StatusFact, []string, int) (int, bool, error) {
+	return -1, false, nil
+}
+func (s *labelRecordingSelector) SelectRich(_ string, items []SelectItem, _ int) (int, bool, error) {
+	for _, item := range items {
+		*s.labels = append(*s.labels, item.Label)
+	}
+	if s.richIdx >= len(s.richSteps) {
+		return -1, false, nil
+	}
+	step := s.richSteps[s.richIdx]
+	s.richIdx++
+	if !step.ok {
+		return -1, false, step.err
+	}
+	for i, item := range items {
+		if item.Label == step.value {
+			return i, true, nil
+		}
+	}
+	return -1, false, nil
 }

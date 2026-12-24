@@ -1492,7 +1492,10 @@ func (s *ChatSession) runSvc() *state.RunStore {
 
 // RewindEngine builds the shared rewind engine's dependencies for /rewind: the
 // conversation and run stores, and the tool state whose history directory
-// holds a rewind's undo snapshots.
+// holds a rewind's undo snapshots. ResolveScope answers the conversation's
+// project scope so the engine can gate the file half: a batch conversation, a
+// rootless one, or one whose root directory is gone rewinds the conversation
+// alone.
 func (s *ChatSession) RewindEngine() *turn.RewindStore {
 	if s == nil {
 		return nil
@@ -1507,7 +1510,42 @@ func (s *ChatSession) RewindEngine() *turn.RewindStore {
 			snap = t
 		}
 	}
-	return &turn.RewindStore{Store: store, Runs: s.runSvc(), Snap: snap}
+	return &turn.RewindStore{
+		Store: store,
+		Runs:  s.runSvc(),
+		Snap:  snap,
+		ResolveScope: func(ctx context.Context, sessionID string) (string, string, error) {
+			pt := ""
+			ps := s.projectStoreFor()
+			if ps != nil {
+				if st, born, err := ps.SessionProjectTypeKnown(ctx, sessionID); err == nil && born {
+					pt = st
+				}
+			}
+			if pt == "" {
+				if r := s.conversationRunner(sessionID); r != nil {
+					pt = r.ProjectType()
+				} else {
+					pt = "coding"
+				}
+			}
+			root := ""
+			if ps != nil && strings.TrimSpace(s.ProjectID) != "" {
+				if p, err := ps.Get(ctx, s.ProjectID); err == nil {
+					root = strings.TrimSpace(p.Root)
+				}
+			}
+			if root == "" {
+				root = runnerProjectRoot(s.conversationRunner(sessionID))
+			}
+			if root != "" {
+				if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+					return pt, "", nil
+				}
+			}
+			return pt, root, nil
+		},
+	}
 }
 
 func (s *ChatSession) ctxHook() *assembly.Hook {

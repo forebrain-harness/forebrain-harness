@@ -492,8 +492,11 @@ func (s *Server) handleSubagentBudget(w http.ResponseWriter, r *http.Request) {
 
 // rewindStore assembles the shared rewind engine's dependencies for one
 // request: the conversation store, the run store for the busy check, and the
-// tool state whose snapshot writer saves a rewind's undo copies.
-func (s *Server) rewindStore() *turn.RewindStore {
+// tool state whose snapshot writer saves a rewind's undo copies. ResolveScope
+// answers the conversation's project scope so the engine can gate the file
+// half: a batch conversation, a rootless one, or one whose root directory is
+// gone rewinds the conversation alone.
+func (s *Server) rewindStore(sessionID string) *turn.RewindStore {
 	if s == nil || s.Sessions == nil {
 		return nil
 	}
@@ -501,7 +504,29 @@ func (s *Server) rewindStore() *turn.RewindStore {
 	if s.Env != nil && s.Env.Tools() != nil {
 		snap = s.Env.Tools()
 	}
-	return &turn.RewindStore{Store: s.Sessions, Runs: s.RunRT, Snap: snap}
+	return &turn.RewindStore{
+		Store: s.Sessions,
+		Runs:  s.RunRT,
+		Snap:  snap,
+		ResolveScope: func(ctx context.Context, sid string) (string, string, error) {
+			ps := s.projectStore()
+			if ps == nil {
+				return "", "", nil
+			}
+			pt, err := ps.SessionProjectType(ctx, sid)
+			if err != nil {
+				return "", "", err
+			}
+			root := ""
+			if p, ok, err := ps.ProjectForSession(ctx, sid); err == nil && ok {
+				root = strings.TrimSpace(p.Root)
+			}
+			if root != "" && !hostDirExists(root) {
+				return pt, "", nil
+			}
+			return pt, root, nil
+		},
+	}
 }
 
 // rewindRoute resolves the session id and ownership every rewind route needs.
@@ -528,13 +553,13 @@ func (s *Server) handleSessionRewindPreview(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	store := s.rewindStore()
-	if store == nil {
-		http.Error(w, "rewind unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	sid, ok := s.rewindRoute(w, r)
 	if !ok {
+		return
+	}
+	store := s.rewindStore(sid)
+	if store == nil {
+		http.Error(w, "rewind unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	messageID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("message_id")), 10, 64)
@@ -557,13 +582,13 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	store := s.rewindStore()
-	if store == nil {
-		http.Error(w, "rewind unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	sid, ok := s.rewindRoute(w, r)
 	if !ok {
+		return
+	}
+	store := s.rewindStore(sid)
+	if store == nil {
+		http.Error(w, "rewind unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	var req rewindRequest
@@ -580,6 +605,15 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "session_busy"})
 		return
 	}
+	if errors.Is(err, turn.ErrSavepointUnsupported) {
+		// A file rewind this conversation cannot run (no root, batch
+		// project, root directory gone): a distinct conflict the surfaces
+		// translate into their own copy, not the busy signal.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "savepoint_unsupported"})
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -592,13 +626,13 @@ func (s *Server) handleSessionRewindUndo(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	store := s.rewindStore()
-	if store == nil {
-		http.Error(w, "rewind unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	sid, ok := s.rewindRoute(w, r)
 	if !ok {
+		return
+	}
+	store := s.rewindStore(sid)
+	if store == nil {
+		http.Error(w, "rewind unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if err := turn.UndoRewind(r.Context(), store, sid); err != nil {
@@ -617,13 +651,13 @@ func (s *Server) handleSessionFileChanges(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	store := s.rewindStore()
-	if store == nil {
-		http.Error(w, "file changes unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	sid, ok := s.rewindRoute(w, r)
 	if !ok {
+		return
+	}
+	store := s.rewindStore(sid)
+	if store == nil {
+		http.Error(w, "file changes unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	files, err := turn.SessionFileChanges(r.Context(), store, sid)
@@ -631,7 +665,17 @@ func (s *Server) handleSessionFileChanges(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{"files": files})
+	supported, err := turn.SavepointSupported(r.Context(), store, sid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	gaps, err := store.Store.SavepointGapsForSession(r.Context(), sid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"files": files, "gaps": gaps, "savepoint_supported": supported})
 }
 
 func (s *Server) handleSessionFileChangesRevert(w http.ResponseWriter, r *http.Request) {
@@ -639,13 +683,13 @@ func (s *Server) handleSessionFileChangesRevert(w http.ResponseWriter, r *http.R
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	store := s.rewindStore()
-	if store == nil {
-		http.Error(w, "file changes unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	sid, ok := s.rewindRoute(w, r)
 	if !ok {
+		return
+	}
+	store := s.rewindStore(sid)
+	if store == nil {
+		http.Error(w, "file changes unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	var req struct {
@@ -669,13 +713,13 @@ func (s *Server) handleSessionFileChangesDiff(w http.ResponseWriter, r *http.Req
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	store := s.rewindStore()
-	if store == nil {
-		http.Error(w, "file changes unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	sid, ok := s.rewindRoute(w, r)
 	if !ok {
+		return
+	}
+	store := s.rewindStore(sid)
+	if store == nil {
+		http.Error(w, "file changes unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	path := strings.TrimSpace(r.URL.Query().Get("path"))

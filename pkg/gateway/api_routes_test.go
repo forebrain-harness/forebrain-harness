@@ -12124,3 +12124,97 @@ func TestChatMessagesProcessExitRowCarriesTheCard(t *testing.T) {
 		t.Fatalf("process_exit_body kept the model-facing wrapper: %q", body)
 	}
 }
+
+// TestRewindRoutesSavepointGate pins the HTTP gate: a batch session's file
+// rewind is a distinct 409 the surfaces can translate, its chat rewind still
+// runs and undoes, and the read routes expose the gaps and the supported
+// flag the workbench renders.
+func TestRewindRoutesSavepointGate(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	runs := &state.RunStore{DB: db}
+	projects := state.NewProjectStore(db, "main")
+	require.NoError(t, store.Ensure(ctx, "s-batch", "s-batch"))
+	rowID, err := store.Append(ctx, "s-batch", "user", "batch work")
+	require.NoError(t, err)
+	project, err := projects.Create(ctx, state.CreateProjectInput{Name: "batched", Root: t.TempDir(), ProjectType: state.ProjectTypeBatch})
+	require.NoError(t, err)
+	require.NoError(t, projects.BindSession(ctx, "s-batch", project.ID))
+	// Freeze the session's project type the way session creation does.
+	_, err = db.ExecContext(ctx, dbx.Rebind(dbx.DialectOf(db), `UPDATE fb_sessions SET project_type=? WHERE id=?`), state.ProjectTypeBatch, "s-batch")
+	require.NoError(t, err)
+	// A rootless coding conversation is non-gated too, and it is what reaches
+	// the rewind handler: a batch session's writes are refused earlier, by the
+	// pre-existing batch read-only route guard.
+	require.NoError(t, store.Ensure(ctx, "s-rootless", "s-rootless"))
+	rootlessRow, err := store.Append(ctx, "s-rootless", "user", "rootless work")
+	require.NoError(t, err)
+
+	s := &Server{Sessions: store, RunRT: runs, Projects: projects}
+	srv := NewRestServer("")
+	s.AttachExtraRoutes(srv)
+	do := func(method, target string, body any) *httptest.ResponseRecorder {
+		var reader io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			reader = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, target, reader)
+		rec := httptest.NewRecorder()
+		srv.Server.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// A batch session's writes carry the pre-existing read-only guard.
+	rec := do(http.MethodPost, "/api/chat/sessions/s-batch/rewind", map[string]any{"message_id": rowID, "mode": "both"})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "batch_session_read_only")
+
+	// A rootless session passes the read-only guard and gets the gate's own
+	// answer for the file rewind, while the conversation half runs and undoes.
+	rec = do(http.MethodPost, "/api/chat/sessions/s-rootless/rewind", map[string]any{"message_id": rootlessRow, "mode": "both"})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "savepoint_unsupported")
+	rec = do(http.MethodPost, "/api/chat/sessions/s-rootless/rewind", map[string]any{"message_id": rootlessRow, "mode": "code"})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "savepoint_unsupported")
+	rec = do(http.MethodPost, "/api/chat/sessions/s-rootless/rewind", map[string]any{"message_id": rootlessRow, "mode": "chat"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = do(http.MethodPost, "/api/chat/sessions/s-rootless/rewind/undo", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = do(http.MethodGet, "/api/chat/sessions/s-batch/file-changes", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"gaps":[]`)
+	require.Contains(t, rec.Body.String(), `"savepoint_supported":false`)
+
+	rec = do(http.MethodGet, "/api/chat/sessions/s-batch", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"savepoint_supported":false`)
+
+	// A coding project with a live root reads as supported.
+	require.NoError(t, store.Ensure(ctx, "s-code", "s-code"))
+	coding, err := projects.Create(ctx, state.CreateProjectInput{Name: "coding", Root: t.TempDir(), ProjectType: state.ProjectTypeCoding})
+	require.NoError(t, err)
+	require.NoError(t, projects.BindSession(ctx, "s-code", coding.ID))
+	_, err = db.ExecContext(ctx, dbx.Rebind(dbx.DialectOf(db), `UPDATE fb_sessions SET project_type=? WHERE id=?`), state.ProjectTypeCoding, "s-code")
+	require.NoError(t, err)
+	rec = do(http.MethodGet, "/api/chat/sessions/s-code/file-changes", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"savepoint_supported":true`)
+
+	// A gap with no anchor shows in the preview of any anchor and survives
+	// the branch pruning a fixing user message runs.
+	require.NoError(t, store.RecordSavepointGaps(ctx, "s-code", []state.SavepointGap{{Path: "/repo/big.bin", Reason: "large_or_unreadable", AnchorMessageID: 0}}))
+	codeRow, err := store.Append(ctx, "s-code", "user", "code work")
+	require.NoError(t, err)
+	rec = do(http.MethodGet, "/api/chat/sessions/s-code/rewind-preview?message_id="+strconv.FormatInt(codeRow, 10), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "big.bin")
+	require.Contains(t, rec.Body.String(), `"savepoint_supported":true`)
+	require.Contains(t, rec.Body.String(), "large_or_unreadable")
+}
