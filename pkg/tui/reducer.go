@@ -5601,7 +5601,7 @@ func (r *Renderer) paintViewportLocked() {
 		noteRows := r.overlayNoteRowsLocked(contentWidth)
 		r.vpOverlayRefs = overlayRefs
 		r.vpOverlayFirstRow = 0
-		cursorRow := r.overlayComposer.cursorRow
+		cursorRow, cursorCol := r.overlayCaretPositionLocked(overlayRefs)
 		// Reserve at least 1/3 of the screen for the transcript so the
 		// user can scroll to review conversation context above a tall
 		// overlay. If the overlay content exceeds the remaining space it
@@ -5692,7 +5692,7 @@ func (r *Renderer) paintViewportLocked() {
 		if cursorRow >= 0 {
 			cursorRow++
 		}
-		composer = composerBlock{lines: lines, cursorRow: cursorRow, cursorCol: r.overlayComposer.cursorCol}
+		composer = composerBlock{lines: lines, cursorRow: cursorRow, cursorCol: cursorCol}
 		composerHeight = len(composer.lines)
 	} else if !r.composerSuppressed {
 		fullComposer := r.buildComposerBlock(r.composerState, width)
@@ -7055,6 +7055,34 @@ func overlayCaretRow(refs []overlayRowRef, caret softWrapCaret) (int, bool) {
 	return row, ok
 }
 
+// overlayCaretPositionLocked is where the overlay's caret stands in the rows
+// overlayComposerLinesLocked produced. An overlay that laid its caret out
+// itself (the approval overlay, the panels) names it in the rows it installed,
+// which are the rows the paint draws. One that soft-wraps instead keeps
+// logical lines and names its field's caret in them, so the pair is mapped
+// through the reflow's refs onto the row and column it really sits at — the
+// same mapping the scroll above uses to bring the caret on screen.
+func (r *Renderer) overlayCaretPositionLocked(refs []overlayRowRef) (row, col int) {
+	if r.overlaySoftWrap && r.overlayFocusCaret.Set {
+		mapped, ok := overlayCaretRow(refs, r.overlayFocusCaret)
+		if !ok {
+			return -1, 0
+		}
+		return mapped, overlayCaretCol(refs, mapped, r.overlayFocusCaret)
+	}
+	return r.overlayComposer.cursorRow, r.overlayComposer.cursorCol
+}
+
+// overlayCaretCol is the column the caret stands at on the row
+// overlayCaretRow put it on: the row's own indent, plus however far the caret
+// lies past the logical column that row's content starts at.
+func overlayCaretCol(refs []overlayRowRef, row int, caret softWrapCaret) int {
+	if row < 0 || row >= len(refs) {
+		return 0
+	}
+	return refs[row].rowCol + caret.Col - refs[row].logicalCol
+}
+
 // overlayComposerLinesLocked returns the visual overlay rows for the current
 // viewport width, together with the map from each row back to the logical line
 // it came from. Most modal overlays already produce visual rows and bypass the
@@ -7189,6 +7217,13 @@ func softWrapOverlayLine(line string, width int) []string {
 	// prefers whitespace boundaries, and hard-wraps a single long token.
 	content := strings.ReplaceAll(line[len(prefix):], overlayHangMarker, "")
 	wrapped := strings.Split(xansi.WrapWc(content, contentWidth, ""), "\n")
+	// Each row is made self-contained before the hang prefix is laid on it: a
+	// style the wrapper left open at a row's end is replayed at the start of the
+	// row after it, and that replay would land in front of the continuation's
+	// blank hang and paint the whole indent in the row's style. A reversed run
+	// that wraps inside itself (a tab chip does) otherwise drew its hang as a
+	// solid block.
+	wrapped = selfContainedRows(wrapped)
 	for i := range wrapped {
 		if i == 0 {
 			wrapped[i] = prefix + wrapped[i]
@@ -9099,47 +9134,6 @@ func selectionEndIndexForClick(text []rune, prefixWidth, col int) int {
 		return 0
 	}
 	return runeIndexPastVisualCol(text, col-prefixWidth)
-}
-
-// caretIndexAroundBlock maps a click to a rune offset in a buffer that is
-// rendered as before + a one-cell caret block + after, which is how the modal
-// overlays draw a software caret inside their text fields. The caret cell is
-// not part of the buffer, so columns past it are shifted back by one before
-// they are resolved; a click on the caret cell itself keeps the caret where it
-// is.
-func caretIndexAroundBlock(buf []rune, cursor, prefixWidth, caretWidth, col int) int {
-	cursor = composerCursorClampRunes(buf, cursor)
-	beforeWidth := visualColAtRuneIndex(buf, cursor)
-	textCol := col - prefixWidth
-	if textCol <= 0 {
-		return 0
-	}
-	if textCol < beforeWidth {
-		return runeIndexAtVisualCol(buf[:cursor], textCol)
-	}
-	if textCol < beforeWidth+caretWidth {
-		return cursor
-	}
-	return cursor + runeIndexAtVisualCol(buf[cursor:], textCol-beforeWidth-caretWidth)
-}
-
-// selectionEndAroundBlock is caretIndexAroundBlock's end-anchor counterpart: the
-// same software-caret compensation, but the anchor resolves to the rune
-// boundary past the rune it lands in.
-func selectionEndAroundBlock(buf []rune, cursor, prefixWidth, caretWidth, col int) int {
-	cursor = composerCursorClampRunes(buf, cursor)
-	beforeWidth := visualColAtRuneIndex(buf, cursor)
-	textCol := col - prefixWidth
-	if textCol <= 0 {
-		return 0
-	}
-	if textCol < beforeWidth {
-		return runeIndexPastVisualCol(buf[:cursor], textCol)
-	}
-	if textCol < beforeWidth+caretWidth {
-		return cursor // the anchor is on the caret cell: nothing after it is selected
-	}
-	return cursor + runeIndexPastVisualCol(buf[cursor:], textCol-beforeWidth-caretWidth)
 }
 
 // plainWrapRowStarts returns, for each visual row that wrapping a plain

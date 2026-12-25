@@ -3344,10 +3344,9 @@ func (o *questionOverlay) handleOtherEditKey(key parsedKey) (turn.ToolApprovalDe
 }
 
 // cutOtherSelection deletes the part of the Other answer the mouse selection
-// covers, reporting whether it deleted anything. The row carries a one-cell
-// caret block inside the text, so the anchors are resolved around that block
-// (caretIndexAroundBlock for the start cell, selectionEndAroundBlock for the
-// end boundary).
+// covers, reporting whether it deleted anything. The caret covers the rune it
+// stands on and takes no column of its own, so the anchors resolve straight to
+// rune offsets.
 func (o *questionOverlay) cutOtherSelection() bool {
 	if o.rs == nil || !o.rs.inViewportOverlay() {
 		return false
@@ -3374,10 +3373,10 @@ func (o *questionOverlay) otherRange(startLine, startCol, endLine, endCol int) (
 	}
 	start, end = 0, len(o.otherBuf)
 	if startLine == o.otherRow {
-		start = caretIndexAroundBlock(o.otherBuf, o.otherCursor, o.otherPrefixWidth, 1, startCol)
+		start = caretIndexForClick(o.otherBuf, o.otherPrefixWidth, startCol)
 	}
 	if endLine == o.otherRow {
-		end = selectionEndAroundBlock(o.otherBuf, o.otherCursor, o.otherPrefixWidth, 1, endCol)
+		end = selectionEndIndexForClick(o.otherBuf, o.otherPrefixWidth, endCol)
 	}
 	return start, end, end > start
 }
@@ -3529,15 +3528,6 @@ func (o *questionOverlay) toggleAt(idx int) {
 	}
 }
 
-// otherCaretCell is the reverse-video cell the Other field draws at its caret.
-// It is one column of decoration inside the text, which is why a click past it
-// is shifted back by its width before it is resolved to a rune offset. The glyph
-// is a no-break space, not a plain space: the soft-wrap reflow (xansi.WrapWc)
-// consumes breakable whitespace at a line break, so a plain space here was
-// dropped whenever the break landed on the caret and the caret vanished (owner
-// 2026-11-27). nbsp is non-breaking, so the cell survives every wrap position.
-const otherCaretCell = "\x1b[7m\u00A0\x1b[0m"
-
 // placeOtherCaret moves the Other field's caret to the cell the user clicked.
 // line and col are overlay-relative, as the renderer resolved them through the
 // soft wrap it applied to the row.
@@ -3545,7 +3535,7 @@ func (o *questionOverlay) placeOtherCaret(line, col int) {
 	if !o.editingOther || o.otherRow < 0 || line != o.otherRow {
 		return
 	}
-	o.otherCursor = caretIndexAroundBlock(o.otherBuf, o.otherCursor, o.otherPrefixWidth, 1, col)
+	o.otherCursor = caretIndexForClick(o.otherBuf, o.otherPrefixWidth, col)
 	o.render()
 }
 
@@ -3865,8 +3855,8 @@ func (o *questionOverlay) renderOtherRow(c *qlineCollector, q *state.AskQuestion
 	}
 	otherText := strings.TrimSpace(o.otherText[o.current])
 	if o.editingOther {
-		before := string(o.otherBuf[:o.otherCursor])
-		after := string(o.otherBuf[o.otherCursor:])
+		cursor := composerCursorClampRunes(o.otherBuf, o.otherCursor)
+		before := string(o.otherBuf[:cursor])
 		prefix := fmt.Sprintf("%s\x1b[2m%s\x1b[0m Other: ", pointer, numStr)
 		if q.AllowMultiple {
 			check := " "
@@ -3877,13 +3867,15 @@ func (o *questionOverlay) renderOtherRow(c *qlineCollector, q *state.AskQuestion
 		}
 		o.otherRow = len(c.lines)
 		o.otherPrefixWidth = lipgloss.Width(prefix)
-		c.writeLine(prefix + overlayHangMarker + before + otherCaretCell + after)
-		// The field draws its own caret cell rather than the hardware one, so
-		// the paint is told where it is: the row is the one just written — the
-		// buffer holds no newline, since the only bulk insertion path folds one
-		// to a space and a typed rune below 0x20 is not a rune at all — and the
-		// column is the prefix plus the text before the caret in display cells,
-		// the unit the soft-wrap refs count in.
+		c.writeLine(prefix + overlayHangMarker + string(o.otherBuf))
+		// The caret is the renderer's software caret, the one the composer and
+		// the panel fields are drawn with — the rune it stands on re-emitted in
+		// reverse video and blinked by the painter — so the paint is told where
+		// it is: the row is the one just written — the buffer holds no newline,
+		// since the only bulk insertion path folds one to a space and a typed
+		// rune below 0x20 is not a rune at all — and the column is the prefix
+		// plus the text before the caret in display cells, the unit the
+		// soft-wrap refs count in.
 		c.caret = softWrapCaret{Set: true, Line: o.otherRow, Col: o.otherPrefixWidth + lipgloss.Width(before)}
 		c.writeLinef("%s\x1b[2menter to confirm esc to discard ←/→ to move cursor click to place the cursor\x1b[0m", strings.Repeat(" ", idxWidth+4))
 		return

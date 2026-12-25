@@ -1144,9 +1144,9 @@ func TestQuestionOverlayPreviewStaysWithItsOption(t *testing.T) {
 	}
 }
 
-// The Other field draws its own caret cell rather than the hardware one, so a
-// text longer than the overlay used to type off the bottom of the screen: the
-// caret must be brought into view on its own row.
+// The Other field's caret is the renderer's software caret, so a text longer
+// than the overlay used to type off the bottom of the screen: the caret must be
+// brought into view on its own row.
 func TestQuestionOverlayOtherCaretStaysOnScreenWhileTyping(t *testing.T) {
 	r := newComposerRenderer(t, 30, 16)
 	form := tallQuestionForm(6)
@@ -1173,24 +1173,27 @@ func TestQuestionOverlayOtherCaretStaysOnScreenWhileTyping(t *testing.T) {
 	}
 	o.render()
 
-	// The caret is the only reverse-video cell outside the tab chips.
-	// paintedScreen folds SGR away, so the caret cell is read from the raw
-	// painted rows instead.
+	// The caret is the renderer's software caret, painted on the row and column
+	// the reflow put the field's text on — read back from what the painter
+	// recorded, which is where the terminal draws it.
+	r.EnableSoftwareCursor()
+	o.render()
 	r.mu.Lock()
+	caretRow := r.vpCursor.row
 	rows := append([]string(nil), r.vpPainted...)
 	r.mu.Unlock()
-	caretRow := -1
-	for i, row := range rows {
-		if !strings.Contains(row, "\x1b[7m") || strings.Contains(row, "☐") || strings.Contains(row, "✔") {
-			continue
-		}
-		if caretRow >= 0 {
-			t.Fatalf("more than one caret row painted:\n%s", paintedScreen(r))
-		}
-		caretRow = i
+	if caretRow < 0 || caretRow >= len(rows) {
+		t.Fatalf("the Other caret is off screen after typing a long text (row %d of %d):\n%s",
+			caretRow, len(rows), paintedScreen(r))
 	}
-	if caretRow < 0 {
-		t.Fatalf("the Other caret is off screen after typing a long text:\n%s", paintedScreen(r))
+	if got := stripANSI(rows[caretRow]); !strings.Contains(got, "abcdefghij") {
+		t.Fatalf("the caret row must carry the field's text, got %q:\n%s", got, paintedScreen(r))
+	}
+	// The caret stands at the end of the text, so no row below it carries any.
+	for i := caretRow + 1; i < len(rows); i++ {
+		if strings.Contains(stripANSI(rows[i]), "abcdefghij") {
+			t.Fatalf("the caret is not on the text's last row (row %d):\n%s", caretRow, paintedScreen(r))
+		}
 	}
 }
 
@@ -2026,9 +2029,9 @@ func TestQuestionOtherHomeEndMoveToTheTextEdges(t *testing.T) {
 	}
 }
 
-// TestQuestionOtherClickPlacesCaret covers the Other field, whose caret is
-// drawn as a reverse-video cell inside the text: a click past it must not drift
-// by that extra column.
+// TestQuestionOtherClickPlacesCaret covers the Other field. Its caret covers
+// the rune it stands on and takes no column of its own, so a click resolves
+// straight to the rune whose cell it lands in.
 func TestQuestionOtherClickPlacesCaret(t *testing.T) {
 	o := &questionOverlay{editingOther: true, otherRow: 3, otherPrefixWidth: 10, out: io.Discard}
 	o.otherBuf = []rune("hello world")
@@ -2036,24 +2039,89 @@ func TestQuestionOtherClickPlacesCaret(t *testing.T) {
 
 	o.placeOtherCaret(3, 10+1)
 	if o.otherCursor != 1 {
-		t.Fatalf("click before the caret cell should place the caret at 1, got %d", o.otherCursor)
+		t.Fatalf("click on the first cell of \"e\" should place the caret at 1, got %d", o.otherCursor)
 	}
 
 	o.otherCursor = 2
-	// "he" + caret cell + "llo world": column 10+2 is the caret cell itself,
-	// 10+3 is the "l" right after it.
+	// "he" then "llo world": column 10+2 is the "l" the caret covers, 10+3 is
+	// the "l" right after it.
 	o.placeOtherCaret(3, 10+3)
-	if o.otherCursor != 2 {
-		t.Fatalf("click just past the caret cell should stay at 2, got %d", o.otherCursor)
+	if o.otherCursor != 3 {
+		t.Fatalf("click on the cell after the caret rune should place the caret at 3, got %d", o.otherCursor)
 	}
-	o.otherCursor = 2
 	o.placeOtherCaret(3, 10+5)
-	if o.otherCursor != 4 {
-		t.Fatalf("click two cells past the caret cell should place the caret at 4, got %d", o.otherCursor)
+	if o.otherCursor != 5 {
+		t.Fatalf("click three cells past the caret rune should place the caret at 5, got %d", o.otherCursor)
 	}
 	o.placeOtherCaret(4, 12)
-	if o.otherCursor != 4 {
+	if o.otherCursor != 5 {
 		t.Fatalf("a click on another row must not move the Other caret, got %d", o.otherCursor)
+	}
+}
+
+// The Other field's caret is the composer's software caret: the painter
+// re-emits the rune standing at the caret in reverse video — so moving the
+// caret with ←/→ highlights the character under it rather than inserting a
+// block between two characters — and the 500ms blink toggles that one cell,
+// leaving the rest of the row alone. Past the end of the text there is no rune
+// to cover and the caret is one reverse cell.
+func TestOtherCaretInvertsTheRuneUnderIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keys   []parsedKey
+		glyph  string
+		wantIn string
+	}{
+		{
+			name:   "on a rune",
+			keys:   []parsedKey{{kind: rawKeyLeft}},
+			glyph:  "发",
+			wantIn: "\x1b[7m发\x1b[0m",
+		},
+		{
+			name:   "past the end of the text",
+			keys:   nil,
+			glyph:  " ",
+			wantIn: "\x1b[7m \x1b[0m",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setForcedTermSize(80, 24)
+			t.Cleanup(func() { setForcedTermSize(0, 0) })
+			var out bytes.Buffer
+			r := NewRenderer(&out, &out)
+			r.EnableViewportMode()
+			t.Cleanup(r.DisableViewportMode)
+
+			o := openQuestionOverlay(r, twoQuestionForm())
+			o.handleKey(parsedKey{kind: rawKeyDown})
+			o.handleKey(parsedKey{kind: rawKeyDown})
+			for _, rn := range "水发" {
+				o.handleKey(parsedKey{kind: rawKeyRune, r: rn})
+			}
+			for _, k := range tc.keys {
+				o.handleKey(k)
+			}
+			o.render()
+			r.EnableSoftwareCursor()
+			paint := blinkCaretOn(t, r, &out)
+			if !strings.Contains(paint, tc.wantIn) {
+				t.Fatalf("the Other caret must paint %q, as the composer's does:\n%q", tc.wantIn, paint)
+			}
+			// The row itself is the plain text: the caret adds no column to it.
+			r.mu.Lock()
+			rows := append([]string(nil), r.vpPainted...)
+			r.mu.Unlock()
+			found := false
+			for _, row := range rows {
+				if strings.Contains(stripANSI(row), "Other: 水发") && !strings.Contains(row, "\x1b[7m") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("the Other row must carry its text whole and unstyled:\n%s", paintedScreen(r))
+			}
+		})
 	}
 }
 
@@ -6202,28 +6270,28 @@ func TestPlanReviewListReservesOneCellAfterTheMark(t *testing.T) {
 	}
 }
 
-func TestOtherCaretCellSurvivesSoftWrap(t *testing.T) {
+// A style a soft-wrapped row leaves open is replayed after the next row's
+// hang, not in front of it: every continuation row hangs under the text column
+// unstyled. A run that wraps inside its own reverse video — the tab chips are
+// one — otherwise painted the whole indent as a solid block.
+func TestSoftWrapCarriesStyleAfterTheHang(t *testing.T) {
 	prefix := "\x1b[36m>\x1b[0m \x1b[2m4.\x1b[0m Other: "
-	text := "移到 Agents & tools – Agents – Agent definitions节，既可以新建主代理又可以新建子代理，配置项是完全一致的，只通过primary配置项区分主代理还是子代理，primary为true表示主代理，primary为false表示子代理"
-	runes := []rune(text)
-	for ci := 0; ci <= len(runes); ci++ {
-		line := prefix + overlayHangMarker + string(runes[:ci]) + otherCaretCell + string(runes[ci:])
-		for width := 40; width <= 220; width++ {
-			rows := selfContainedRows(softWrapOverlayLine(line, width))
-			caret := false
-			for _, row := range rows {
-				if strings.HasSuffix(row, "\x1b[7m") {
-					t.Fatalf("caret=%d width=%d: dangling reverse-video escape:\n%q", ci, width, row)
-				}
-				if w := lipgloss.Width(row); w > width {
-					t.Fatalf("caret=%d width=%d: row wider than width (%d):\n%q", ci, width, w, row)
-				}
-				if strings.Contains(row, "\x1b[7m\u00A0") {
-					caret = true
-				}
+	pw := lipgloss.Width(prefix)
+	line := prefix + overlayHangMarker + "\x1b[7m" + strings.Repeat("选项文字", 12) + "\x1b[0m"
+	for width := pw + 2; width <= 120; width++ {
+		rows := selfContainedRows(softWrapOverlayLine(line, width))
+		for i, row := range rows {
+			if w := lipgloss.Width(row); w > width {
+				t.Fatalf("width=%d row%d is wider than the terminal (%d):\n%q", width, i, w, row)
 			}
-			if !caret {
-				t.Fatalf("caret=%d width=%d: caret cell lost:\n%q", ci, width, rows)
+			if i == 0 {
+				continue
+			}
+			if strings.HasPrefix(row, "\x1b[") && !strings.HasPrefix(row, strings.Repeat(" ", pw)) {
+				t.Fatalf("width=%d row%d replays its style before the hang:\n%q", width, i, row)
+			}
+			if !strings.HasPrefix(row, strings.Repeat(" ", pw)) {
+				t.Fatalf("width=%d row%d lost its hang:\n%q", width, i, row)
 			}
 		}
 	}
@@ -6233,8 +6301,8 @@ func TestOtherContinuationHangsUnderTextColumn(t *testing.T) {
 	prefix := "\x1b[36m>\x1b[0m \x1b[2m4.\x1b[0m Other: "
 	pw := lipgloss.Width(prefix)
 	text := "移到 Agents & tools – Agents – Agent definitions节，既可以新建主代理又可以新建子代理，配置项是完全一致的，只通过primary配置项区分主代理还是子代理，primary为true表示主代理，primary为false表示子代理"
-	line := prefix + overlayHangMarker + text + otherCaretCell
-	buf := []rune(text) // the field stores the text only, never the caret cell
+	line := prefix + overlayHangMarker + text
+	buf := []rune(text) // the field stores the text only: the caret takes no column of it
 	prefixPlain := stripAnsi(prefix)
 	// cont mirrors softWrapOverlayLine: the prefix hangs when contentWidth >= 2
 	// (a wide rune needs two cells; below that the hang is dropped).
@@ -6286,7 +6354,7 @@ func TestOtherContinuationHangsUnderTextColumn(t *testing.T) {
 				t.Fatalf("width=%d row%d rowCol=%d want %d", width, i, refs[i].rowCol, pw)
 			}
 			want := starts[i] - len([]rune(prefixPlain))
-			if got := caretIndexAroundBlock(buf, len(buf), pw, 1, refs[i].logicalCol); got != want {
+			if got := caretIndexForClick(buf, pw, refs[i].logicalCol); got != want {
 				t.Fatalf("width=%d row%d click first cell: rune %d want %d", width, i, got, want)
 			}
 		}
@@ -6337,8 +6405,10 @@ func TestQuestionOverlayFallbackStripsReflowMarkers(t *testing.T) {
 	o.out = buf
 	o.render()
 	s := buf.String()
-	if !strings.Contains(s, "Other: dddd"+otherCaretCell) {
-		t.Fatalf("Other row rendered without a caret:\n%s", s)
+	// The caret is the renderer's software caret in the viewport overlay, so
+	// the printed row carries the text alone.
+	if !strings.Contains(s, "Other: dddd") {
+		t.Fatalf("Other row rendered without its text:\n%s", s)
 	}
 	for _, tok := range []string{"\x00HANG\x00", "HANG", "\x00QSEP\x00", "QSEP", "\x00"} {
 		if strings.Contains(s, tok) {
@@ -9977,8 +10047,8 @@ func TestQuestionOverlayOtherFieldKeepsCaretAcrossTabs(t *testing.T) {
 	buf := &bytes.Buffer{}
 	o.out = buf
 	o.render()
-	if !strings.Contains(buf.String(), "Other: dddd"+otherCaretCell) {
-		t.Fatalf("Other row rendered without a caret after its text:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "Other: dddd") {
+		t.Fatalf("Other row rendered without the saved answer:\n%s", buf.String())
 	}
 	// Keys land in the field, digits included.
 	o.handleKey(parsedKey{kind: rawKeyRune, r: '5'})
