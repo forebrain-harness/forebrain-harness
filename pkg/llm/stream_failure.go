@@ -293,10 +293,6 @@ func completeDespiteError(cause StreamFailureCause, snap StreamProgressSnapshot)
 // rate/usage limit, context-length compaction, the structural 400 resend),
 // which keep that recovery, and 404's one non-streaming fallback first.
 func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryCounts, p streamRetryPolicy) (dec streamDecision, pass, ok bool) {
-	if snap.Kind != ProgressNothing {
-		return streamDecision{}, false, false
-	}
-	status := statusOf(err)
 	// DNS and certificate failures are request-level facts the same way a
 	// status is: the request as sent can never be answered.
 	nxdomain := isNXDOMAIN(err)
@@ -306,12 +302,19 @@ func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryC
 	// this exhausted error is its verdict. Falling through to the unknown-
 	// cause path would re-send the whole inner chain once more without
 	// streaming — doubling every blank turn's physical requests for a
-	// failure that streaming cannot fix. DNS and certificate failures are
-	// excluded before the match: their text is never read here, and a bare
-	// x509.HostnameError's Error() dereferences a nil certificate.
+	// failure that streaming cannot fix. This verdict stands even when the
+	// last blank attempt streamed reasoning (ProgressThinkingOnly) or partial
+	// text (ProgressPartialOutput), so it is matched before the ProgressNothing
+	// gate below. DNS and certificate failures are excluded before the match:
+	// their text is never read here, and a bare x509.HostnameError's Error()
+	// dereferences a nil certificate.
 	if !nxdomain && !certFailed && APIErrorIsBlankModelOutput(err) {
 		return streamDecision{}, true, true
 	}
+	if snap.Kind != ProgressNothing {
+		return streamDecision{}, false, false
+	}
+	status := statusOf(err)
 	if !nxdomain && !certFailed && IsExceeded(err) {
 		// Context-length overflow is recovered by compaction above this layer,
 		// whatever status carries it (400 or 413) and even with no HTTP status

@@ -354,6 +354,17 @@ func wrapBlankOutputRetryLLM(inner llm.LLM, ledger *llmAttemptLedger) llm.LLM {
 			if ledger != nil {
 				ledger.noteFailure(ctx, tr)
 			}
+			if !tr.Cleared {
+				// Invisible means no retry line, not that the dead attempt's
+				// thinking stays behind: reasoning blocks already finished —
+				// and written to the transcript as they ended — are withdrawn
+				// through the same Cleared + DropFinishedThinking notice the
+				// transport retry's silent thinking-only resend uses. Cleared
+				// keeps every surface's status line idle.
+				if sink := llm.StreamSinkFrom(ctx); sink != nil && sink.OnTransportRetry != nil {
+					sink.OnTransportRetry(llm.TransportRetry{Cleared: true, DropFinishedThinking: true})
+				}
+			}
 		}),
 	)
 	if err != nil {

@@ -25,11 +25,16 @@ func stopReasonIsRefusal(reason string) bool {
 
 // BlankResultError returns ErrBlankModelOutput, carrying the billed usage, when
 // res is a settled response that delivered nothing the turn can use: no tool
-// call, no text, yet output tokens billed. A response cut by the output budget
-// is not blank — its recovery is the output-limit continuation — and neither is
-// a refusal. Otherwise it returns nil.
+// call, no text, yet output tokens billed. A response carrying memory-citation
+// provenance is not blank: its hidden markup was stripped above this layer's
+// provider call and its entries live on MemoryCitation. A response cut by the
+// output budget is not blank either — its recovery is the output-limit
+// continuation — and neither is a refusal. Otherwise it returns nil.
 func BlankResultError(res *Result) error {
 	if res == nil || res.Message == nil || len(res.Message.ToolCalls) > 0 {
+		return nil
+	}
+	if res.Message.MemoryCitation != nil {
 		return nil
 	}
 	if strings.TrimSpace(res.Message.TextContent()) != "" {

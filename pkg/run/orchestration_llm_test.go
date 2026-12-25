@@ -14930,3 +14930,181 @@ func TestToolOrchestrationResumeDoesNotLeakResumeMarkerIntoTools(t *testing.T) {
 		t.Fatalf("WithToolApprovalResume(ctx, nil) left marker %+v, want nil", got)
 	}
 }
+
+// TestCitationOnlyAssistantAfterToolResultEndsTurnCleanly reuses citationOnlyAttempt,
+// citationTestConfig and citationOnlyMarkup defined in llm_middleware_test.go.
+// The full incident turn shape: a completed tool execution (`shell true`) is in
+// session, and the model answers with only <oai-mem-citation> markup. The turn
+// must end cleanly on the first model call, keep provenance, and not persist an
+// empty assistant bubble into session or transcript.
+func TestCitationOnlyAssistantAfterToolResultEndsTurnCleanly(t *testing.T) {
+	const sid = "citation-only-after-tool"
+	store, runID := newProgressStore(t, sid)
+	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		citationOnlyAttempt("Oops — I should output the citation block cleanly now"),
+	}}
+	chain := wrapBlankOutputRetryLLM(
+		wrapMemoryCitationLLM(provider, citationTestConfig(), newCitationTestStore(t)),
+		nil,
+	)
+	w := wrapToolOrchestrationLLMWithProgress(chain, toolpkg.NewState(t.TempDir()), "", store, func(context.Context) string { return "kmodel" })
+
+	call := llm.ToolCall{ID: "call-true", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"true"}`}}
+	seed := []llm.Message{
+		llm.UserMessage(llm.Text("修复 user_interaction")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("已定位根因并完成修复。")}, call),
+		llm.ToolResultMessage("call-true", llm.Text(`{"stdout":""}`)),
+	}
+
+	var retryNotes []llm.TransportRetry
+	base := &llm.StreamSink{
+		OnDelta:          func(string) {},
+		OnReasoningDelta: func(string) {},
+		OnReasoningDone:  func() {},
+		OnTextBlockDone:  func() {},
+		OnToolCallReady:  func(llm.ToolCall) {},
+		OnMessageStop:    func() {},
+		OnTransportRetry: func(tr llm.TransportRetry) { retryNotes = append(retryNotes, tr) },
+	}
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid),
+		base,
+	)
+	res, err := w.Execute(execCtx, seed, nil)
+	if err != nil {
+		t.Fatalf("Execute error = %v, want the citation-only turn to end normally", err)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (no blank-output retry)", provider.calls)
+	}
+	if res == nil || res.Message == nil || res.Message.MemoryCitation == nil {
+		t.Fatalf("result Message/MemoryCitation missing: %+v", res)
+	}
+	if len(res.Session) != len(seed) {
+		t.Fatalf("result session len = %d, want unchanged %d (no stripped-empty assistant entry)", len(res.Session), len(seed))
+	}
+
+	rows, listErr := store.ListAllMessages(context.Background(), sid, 0)
+	if listErr != nil {
+		t.Fatalf("list rows: %v", listErr)
+	}
+	assistantRows := 0
+	for _, row := range rows {
+		if row.Role == llm.RoleAssistant {
+			assistantRows++
+			if strings.TrimSpace(row.Content) == "" {
+				t.Fatalf("an empty assistant row reached the transcript: %+v", row)
+			}
+		}
+	}
+	// One assistant row from the seed answer; the citation-only reply adds none.
+	if assistantRows != 1 {
+		t.Fatalf("transcript assistant rows = %d, want 1 (the seed answer only)", assistantRows)
+	}
+	if thoughts := reasoningRowContents(t, store, sid); len(thoughts) != 1 || !strings.Contains(thoughts[0], "citation block") {
+		t.Fatalf("reasoning rows = %v, want only the single settled attempt's thought", thoughts)
+	}
+}
+
+// When a genuinely blank billed attempt is re-sent invisibly, its dead
+// thinking blocks must not stay behind in the transcript or on surfaces — and
+// the resend itself must still announce no visible retry line (plan 175).
+func TestBlankOutputResendWithdrawsDeadAttemptThinking(t *testing.T) {
+	const sid = "blank-retry-withdraws-thinking"
+	store, runID := newProgressStore(t, sid)
+	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnReasoningDelta("dead attempt thought")
+			sink.OnReasoningDone()
+			return blankBilledResult("stop"), nil
+		},
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnReasoningDelta("accepted attempt thought")
+			sink.OnReasoningDone()
+			sink.OnDelta("the real answer")
+			sink.OnTextBlockDone()
+			msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("the real answer")})
+			return &llm.Result{Message: &msg, StopReason: "stop", Usage: &llm.Usage{OutputTokens: 12}}, nil
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(
+		wrapBlankOutputRetryLLM(provider, nil), toolpkg.NewState(t.TempDir()), "", store,
+		func(context.Context) string { return "kmodel" },
+	)
+
+	var retryNotes []llm.TransportRetry
+	base := &llm.StreamSink{
+		OnDelta:          func(string) {},
+		OnReasoningDelta: func(string) {},
+		OnReasoningDone:  func() {},
+		OnTextBlockDone:  func() {},
+		OnToolCallReady:  func(llm.ToolCall) {},
+		OnMessageStop:    func() {},
+		OnTransportRetry: func(tr llm.TransportRetry) { retryNotes = append(retryNotes, tr) },
+	}
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid),
+		base,
+	)
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err != nil {
+		t.Fatalf("Execute error = %v, want retry recovery", err)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2", provider.calls)
+	}
+	if res == nil || res.Message.TextContent() != "the real answer" {
+		t.Fatalf("answer = %v, want the second attempt's text", res)
+	}
+	thoughts := reasoningRowContents(t, store, sid)
+	if len(thoughts) != 1 || !strings.Contains(thoughts[0], "accepted attempt thought") {
+		t.Fatalf("reasoning rows = %v, want only the accepted attempt's thought", thoughts)
+	}
+	for _, tr := range retryNotes {
+		if !tr.Cleared || tr.Err != nil {
+			t.Fatalf("blank-output resend leaked a visible retry notice: %+v", tr)
+		}
+	}
+}
+
+// Partial whitespace streamed without a finished block leaves stream progress
+// at ProgressPartialOutput: resend-safe for the blank-output layer, and never
+// an excuse for the outer network retry to re-run the blank-output loop again.
+func TestBlankBilledPartialOutputIsNotResentByNetworkRetry(t *testing.T) {
+	const sid = "blank-partial-no-network-resend"
+	store, runID := newProgressStore(t, sid)
+	inner := &repeatBlankLLM{}
+	recoverable := WrapRecoverableLLM(inner, nil, &CompactChainDeps{TryCompact: func(context.Context, []llm.Message, []*llm.Tool, bool, int) ([]llm.Message, bool, error) {
+		return nil, false, nil
+	}}, 3, 0)
+	w := wrapToolOrchestrationLLMWithProgress(recoverable, toolpkg.NewState(t.TempDir()), "", store, func(context.Context) string { return "kmodel" })
+	base := &llm.StreamSink{
+		OnDelta:          func(string) {},
+		OnReasoningDelta: func(string) {},
+		OnReasoningDone:  func() {},
+		OnTextBlockDone:  func() {},
+		OnToolCallReady:  func(llm.ToolCall) {},
+		OnMessageStop:    func() {},
+	}
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid),
+		base,
+	)
+	_, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || err.Error() != blankOutputMessage {
+		t.Fatalf("Execute error = %v, want %q", err, blankOutputMessage)
+	}
+	if inner.calls != blankOutputRetryAttempts {
+		t.Fatalf("physical calls = %d, want exactly %d (network retry re-sent the blank chain)", inner.calls, blankOutputRetryAttempts)
+	}
+}
+
+type repeatBlankLLM struct{ calls int }
+
+func (r *repeatBlankLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	r.calls++
+	if sink := llm.StreamSinkFrom(ctx); sink != nil && sink.OnDelta != nil {
+		sink.OnDelta(" ")
+	}
+	return blankBilledResult("stop"), nil
+}

@@ -627,7 +627,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// response message is at line "session = append(session, *res.Message)"
 		// below, which is the tool-call branch. See plan fix-message-persistence-loss.
 		resolved.Session = append([]llm.Message(nil), session...)
-		if resolved.Message != nil {
+		if resolved.Message != nil && !citationOnlyAssistant(resolved.Message) {
 			resolved.Session = append(resolved.Session, *resolved.Message)
 		}
 		return resolved, nil
@@ -1113,7 +1113,8 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 				// A blank response that billed output was already re-sent below
 				// (plans/273) and arrives here as an error, not a result. What
 				// reaches this check is a response that billed nothing or was a
-				// refusal; it ends the turn with the same sentence.
+				// refusal; it ends the turn with the same sentence. A citation-only
+				// result is not empty to isEmptyAssistantResult and ends normally.
 				return nil, errors.New(blankOutputMessage)
 			}
 			// A steer enqueued during the model's final (tool-call-free) response
@@ -1127,7 +1128,9 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			// reported as delivered.
 			if res != nil && res.Message != nil {
 				if delivery := TurnInputRuntimeFromContext(ctx).BeginSteerDelivery(ctx); delivery != nil {
-					session = append(session, *res.Message)
+					if !citationOnlyAssistant(res.Message) {
+						session = append(session, *res.Message)
+					}
 					noteResponseCompleted()
 					heldAnswer = res
 					sessionBeforeSteers = len(session)
@@ -1143,8 +1146,13 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			if res != nil && res.Message != nil {
 				// The answer this turn ends on is a block too: write it now,
 				// without disturbing the session endTurn is about to close
-				// over.
-				transcript.flush(ctx, append(append([]llm.Message(nil), session...), *res.Message), modelForTranscript(), latestUsage)
+				// over. A citation-only reply wrote nothing visible and adds no
+				// assistant row; flush only the settled session.
+				toFlush := session
+				if !citationOnlyAssistant(res.Message) {
+					toFlush = append(append([]llm.Message(nil), session...), *res.Message)
+				}
+				transcript.flush(ctx, toFlush, modelForTranscript(), latestUsage)
 			}
 			return endTurn(res, latestUsage)
 		}
@@ -3123,10 +3131,22 @@ func isEmptyAssistantResult(res *llm.Result) bool {
 	if res == nil || res.Message == nil {
 		return true
 	}
-	if len(res.Message.ToolCalls) > 0 {
+	if len(res.Message.ToolCalls) > 0 || citationOnlyAssistant(res.Message) {
 		return false
 	}
 	return strings.TrimSpace(res.Message.TextContent()) == ""
+}
+
+// citationOnlyAssistant reports an assistant message that carried only hidden
+// memory-citation markup: after stripping it has no tool calls and no visible
+// text, and its parsed provenance lives on MemoryCitation. It is a real settled
+// answer — never blank-output retried — and never worth an empty assistant
+// entry in session or transcript (the next request would have to answer it).
+func citationOnlyAssistant(msg *llm.Message) bool {
+	return msg != nil &&
+		len(msg.ToolCalls) == 0 &&
+		msg.MemoryCitation != nil &&
+		strings.TrimSpace(msg.TextContent()) == ""
 }
 
 func sessionHasToolExecution(session []llm.Message) bool {

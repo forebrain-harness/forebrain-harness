@@ -1383,3 +1383,64 @@ func TestReactiveCompactionResendsTheCheckpointOn529(t *testing.T) {
 		t.Fatalf("the 529 retry sent %v, want the compacted checkpoint", roles(inner.seen[2]))
 	}
 }
+
+const citationOnlyMarkup = "<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1180-1181|note=[citation contract]\n</citation_entries>\n<rollout_ids>\n</rollout_ids>\n</oai-mem-citation>"
+
+// citationOnlyAttempt returns the script entry of the model response that
+// carries nothing but hidden citation markup after reasoning — the real shape
+// observed on call 72 of session cli-8cc2090a-7e69-401d-b7ad-e3dcbce7cb22.
+func citationOnlyAttempt(thought string) func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+	return func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+		if sink != nil {
+			if sink.OnReasoningDelta != nil {
+				sink.OnReasoningDelta(thought)
+			}
+			if sink.OnReasoningDone != nil {
+				sink.OnReasoningDone()
+			}
+			if sink.OnDelta != nil {
+				// Stream in pieces so the citation stream filter's partial-tag
+				// buffering is exercised like the real SSE chunks.
+				sink.OnDelta(citationOnlyMarkup[:18])
+				sink.OnDelta(citationOnlyMarkup[18:])
+			}
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(citationOnlyMarkup)})
+		return &llm.Result{Message: &msg, StopReason: "stop", Usage: &llm.Usage{InputTokens: 294912, OutputTokens: 243}}, nil
+	}
+}
+
+func citationTestConfig() *appcfg.Root {
+	cfg := &appcfg.Root{}
+	cfg.Features.Memories = boolPtr(true)
+	return cfg
+}
+
+// Production chain slice from runner.go: wrapMemoryCitationLLM sits inside
+// WrapRecoverableLLM, and wrapBlankOutputRetryLLM wraps it from outside. A
+// response whose only content was hidden citation markup must not be re-sent.
+func TestBlankOutputRetryDoesNotResendCitationOnlyResponse(t *testing.T) {
+	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		citationOnlyAttempt("only the citation block is left"),
+	}}
+	inner := wrapMemoryCitationLLM(provider, citationTestConfig(), newCitationTestStore(t))
+	wrapped := wrapBlankOutputRetryLLM(inner, nil)
+
+	var streamedVisible strings.Builder
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnDelta: func(s string) { streamedVisible.WriteString(s) },
+	})
+	res, err := wrapped.Execute(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Execute error = %v, want nil", err)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (no blank-output resend of a citation-only answer)", provider.calls)
+	}
+	if strings.Contains(streamedVisible.String(), "oai-mem-citation") {
+		t.Fatalf("hidden citation markup leaked to the user stream: %q", streamedVisible.String())
+	}
+	if res.Message == nil || res.Message.MemoryCitation == nil || len(res.Message.MemoryCitation.Entries) != 1 {
+		t.Fatalf("MemoryCitation = %+v, want the parsed entry preserved", res.Message)
+	}
+}

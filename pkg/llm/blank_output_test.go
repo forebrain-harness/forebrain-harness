@@ -88,6 +88,36 @@ func (s *blankStaticLLM) Execute(context.Context, []Message, []*Tool) (*Result, 
 	return s.res, s.err
 }
 
+// A response whose only content was hidden memory-citation markup reaches
+// BlankResultError after memoryCitationLLM stripped the markup out of its text
+// parts. Its parsed provenance on MemoryCitation is real output the turn uses,
+// so it must not be re-sent as a blank model response.
+func TestBlankResultErrorLeavesMemoryCitationOnlyAlone(t *testing.T) {
+	msg := AssistantMessage([]ContentPart{Text("")})
+	msg.MemoryCitation = &MemoryCitation{
+		Entries: []MemoryCitationEntry{{Path: "MEMORY.md", LineStart: 1180, LineEnd: 1181, Note: "citation contract"}},
+	}
+	res := &Result{Message: &msg, Usage: &Usage{OutputTokens: 243}, StopReason: "stop"}
+	if err := BlankResultError(res); err != nil {
+		t.Fatalf("BlankResultError = %v, want nil for a citation-carrying response", err)
+	}
+}
+
+// The network layer's blank-output pass-through belongs to the blank-output
+// layer's verdict whatever the stream had produced before it failed. Finished
+// thinking (or partial text) on the last blank attempt must not make network
+// retry treat the verdict as a transport failure.
+func TestRequestLevelDecisionPassesBlankOutputAtAnyProgress(t *testing.T) {
+	err := &MaxAttemptsExceededError{Attempts: 4, Err: WithUsageError(ErrBlankModelOutput, &Usage{OutputTokens: 688})}
+	policy := streamRetryPolicy{maxRetries: 100, allowNonStreaming: true}
+	for _, kind := range []StreamProgressKind{ProgressNothing, ProgressThinkingOnly, ProgressPartialOutput, ProgressOutput} {
+		_, pass, ok := requestLevelDecision(err, StreamProgressSnapshot{Kind: kind}, streamRetryCounts{retries: 1}, policy)
+		if !ok || !pass {
+			t.Errorf("kind %v: requestLevelDecision pass=%v ok=%v, want pass-through (pass=true ok=true)", kind, pass, ok)
+		}
+	}
+}
+
 func TestBlankResultAsErrorPassesErrorsAndAnswersThrough(t *testing.T) {
 	boom := errors.New("boom")
 	wrapped := NewBlankResultAsError()(&blankStaticLLM{err: boom})
