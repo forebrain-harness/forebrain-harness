@@ -113,10 +113,6 @@ var (
 // bounded wait.
 var errHistoryLockBusy = errors.New("subagent ledger lock is held by another process")
 
-// errHistoryLockUnsupported says this platform has no ledger lock at all, so
-// nothing here may replace the ledger under another process's append.
-var errHistoryLockUnsupported = errors.New("subagent ledger lock is not supported on this platform")
-
 func AppendHistory(workspaceRoot string, entry HistoryEntry) error {
 	workspaceRoot = strings.TrimSpace(workspaceRoot)
 	if workspaceRoot == "" {

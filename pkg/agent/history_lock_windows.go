@@ -2,14 +2,49 @@
 
 package agent
 
-// Windows takes no ledger lock here, so it never compacts: replacing the
-// ledger under another process's append needs a lock both sides agree on, and
-// an append that runs without one can land in an inode no reader opens again.
-// Windows keeps the tail scan and an append-only ledger.
+import (
+	"errors"
+	"os"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+// acquireHistoryLock takes the ledger's cross-process lock: an exclusive lock
+// on the first byte of a file beside the ledger, which Windows releases once the
+// last handle to it closes, so a crashed process never leaves a ledger locked.
+// The wait is bounded on purpose -- a subagent's whole life must not hang
+// behind another process's compaction -- and a caller that times out appends
+// anyway and repairs the race itself.
 //
-// This half could not be compiled on the machine it was written on (a
-// CGO-less windows build of this repository fails on an unrelated dependency),
-// so it deliberately does the smallest correct thing and names no Windows API.
+// The lock lives beside the ledger rather than in it, so replacing the ledger
+// never replaces the lock.
 func acquireHistoryLock(workspaceRoot string) (release func(), err error) {
-	return nil, errHistoryLockUnsupported
+	file, err := os.OpenFile(historyPath(workspaceRoot)+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	handle := windows.Handle(file.Fd())
+	const lockBytes = 1
+	deadline := time.Now().Add(historyLockWait)
+	for {
+		lockErr := windows.LockFileEx(handle,
+			windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+			0, lockBytes, 0, &windows.Overlapped{})
+		if lockErr == nil {
+			return func() {
+				_ = windows.UnlockFileEx(handle, 0, lockBytes, 0, &windows.Overlapped{})
+				_ = file.Close()
+			}, nil
+		}
+		if !errors.Is(lockErr, windows.ERROR_LOCK_VIOLATION) && !errors.Is(lockErr, windows.ERROR_IO_PENDING) {
+			_ = file.Close()
+			return nil, lockErr
+		}
+		if !time.Now().Before(deadline) {
+			_ = file.Close()
+			return nil, errHistoryLockBusy
+		}
+		time.Sleep(historyLockPoll)
+	}
 }
