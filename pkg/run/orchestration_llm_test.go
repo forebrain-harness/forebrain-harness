@@ -5598,6 +5598,95 @@ type orchestrationScriptLLM struct {
 	messages [][]llm.Message
 }
 
+// addresslessWaitLLM scripts one addressless subagent_wait call, then a final
+// answer.
+type addresslessWaitLLM struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (m *addresslessWaitLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.mu.Unlock()
+	if n == 1 {
+		msg := llm.AssistantMessage(nil, llm.ToolCall{
+			ID:       "call-wait-addressless",
+			Type:     llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "subagent_wait", Arguments: `{"timeout_ms":1000}`},
+		})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("after")})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+// An addressless subagent_wait card has to name the task it waits on from its
+// first frame, yet that task is resolved only inside the tool — after the
+// started frame is published. The executor stamps the address on the call's
+// display input, so the started card's facts carry it, while the arguments the
+// model sent stay exactly as it wrote them (owner 2026-12-25).
+func TestAddresslessSubagentWaitCardNamesItsTargetFromTheFirstFrame(t *testing.T) {
+	st := toolpkg.NewState(t.TempDir())
+	var mu sync.Mutex
+	var steps []toolpkg.StepEvent
+	st.SetStepHook(func(_ context.Context, evt toolpkg.StepEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, evt)
+	})
+	seenTaskID := ""
+	waitTool, err := llm.NewTool("subagent_wait", "wait on a subagent", func(_ context.Context, in *struct {
+		TaskID    string `json:"task_id,omitempty"`
+		TimeoutMS int    `json:"timeout_ms,omitempty"`
+	}) (string, error) {
+		seenTaskID = strings.TrimSpace(in.TaskID)
+		return `{"record":{"task_id":"subagent-live"}}`, nil
+	})
+	if err != nil {
+		t.Fatalf("subagent_wait tool: %v", err)
+	}
+	wrapped := wrapToolOrchestrationLLM(&addresslessWaitLLM{}, st)
+	o, ok := wrapped.(*toolOrchestrationLLM)
+	if !ok {
+		t.Fatalf("wrapper = %T", wrapped)
+	}
+	o.subagentQueryTarget = func(context.Context, string, map[string]any) (string, string) {
+		return "subagent-live", "run-live"
+	}
+	ctx := llm.WithAgentSessionID(context.Background(), "sid-wait-card")
+	if _, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("wait for it"))}, []*llm.Tool{waitTool}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var started toolpkg.StepEvent
+	found := false
+	for _, evt := range steps {
+		if evt.Kind == toolpkg.StepKindToolStarted && evt.ToolName == "subagent_wait" {
+			started, found = evt, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("no started step in %+v", steps)
+	}
+	meta := toolpkg.BuildToolMeta(started)
+	if meta.SubagentCall == nil || meta.SubagentCall.Verb != "wait" || len(meta.SubagentCall.Tasks) != 1 {
+		t.Fatalf("started card facts = %+v", meta.SubagentCall)
+	}
+	if got := meta.SubagentCall.Tasks[0].Key; got != "subagent-live" {
+		t.Fatalf("started card names task %q, want subagent-live", got)
+	}
+	if seenTaskID != "" {
+		t.Fatalf("the model's own arguments were rewritten: task_id=%q", seenTaskID)
+	}
+}
+
 type singleSubagentFanoutLLM struct {
 	calls int
 }

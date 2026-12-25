@@ -4481,7 +4481,7 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 			if err := guardSubagentTool(ctx, fac, "subagent_wait"); err != nil {
 				return "", err
 			}
-			timeout := 60 * time.Second
+			timeout := time.Duration(tool.SubagentWaitDefaultTimeoutMS) * time.Millisecond
 			target := &SubagentLookupInput{}
 			if in != nil {
 				target.TaskID = strings.TrimSpace(in.TaskID)
@@ -4685,6 +4685,33 @@ func truncatePreviewText(s string, n int) string {
 		return s
 	}
 	return llm.TruncateBytes(s, n, "…")
+}
+
+// subagentQueryTargetAddress is the address of the task an addressless
+// subagent_* query acts on — the newest subagent of the asking run, which is
+// the record the tool's own addressless lookup returns (the live index is
+// never scanned for a "latest" match, so that lookup reads the ledger). It
+// exists for the card: the executor stamps the address on the call's display
+// input before it publishes the started event, because the lookup that
+// resolves it happens inside the tool, after that frame is gone, and a card
+// whose call named no task has nothing to draw a row with.
+//
+// Empty for every other tool, for a call that names its own target, and for
+// one that resolves to nothing (the tool says so itself).
+func subagentQueryTargetAddress(ctx context.Context, fac Factory, toolName string, input map[string]any) (string, string) {
+	switch strings.TrimSpace(toolName) {
+	case "subagent_status", "subagent_wait", "subagent_continue":
+	default:
+		return "", ""
+	}
+	if firstStringInMap(input, "task_id", "run_id") != "" {
+		return "", ""
+	}
+	record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, &SubagentLookupInput{})
+	if err != nil || !ok {
+		return "", ""
+	}
+	return strings.TrimSpace(record.TaskID), strings.TrimSpace(record.RunID)
 }
 
 // subagentDispatch describes one subagent run: which definitions it may adopt

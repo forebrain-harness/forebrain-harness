@@ -126,6 +126,12 @@ type Frame struct {
 	// close, list): a snapshot of the call that must settle when its turn or
 	// its agent ends, unlike a dispatch card whose agents outlive the call.
 	FanoutQuery bool
+	// FanoutWaitDeadline is when a running subagent_wait call's own budget
+	// runs out — the moment the call answers with its task still running. The
+	// header counts down to it at paint time, the way a task row reads its
+	// running clock from "now". Zero for every card that is not a wait still
+	// in flight.
+	FanoutWaitDeadline time.Time
 	// FanoutCallError is the dispatch or query call's own failure text, drawn
 	// as the first line under the card header: the one place it belongs,
 	// instead of a copy on every task row.
@@ -378,6 +384,10 @@ type fanoutState struct {
 	// ReviewTarget names the model a plan review runs on ("provider/model"),
 	// for the canceled review's label.
 	ReviewTarget string
+	// WaitDeadline is when a running wait call's budget runs out, read from
+	// the call's own limit and the moment it started; zero for every other
+	// card and for a wait opened without a limit.
+	WaitDeadline time.Time
 }
 
 // cardTaskRef locates the card task an agent's current execution belongs to.
@@ -1001,21 +1011,60 @@ func applyFanoutTaskFacts(t *FanoutTaskState, task event.SubagentCallTask) {
 }
 
 // resolveQueryTaskTitles names a query call's tasks while only their ids are
-// known: the title the reducer already has for the agent behind the key. Rows
-// it cannot name stay titleless and are not drawn until the result names them.
+// known: the title the reducer already has for the task behind the id the call
+// names. A call that named only a run id names the execution it looks up, so
+// its task is found by that execution. Rows the reducer cannot name stay
+// titleless and are not drawn until the result names them.
 func (r *Reducer) resolveQueryTaskTitles(fs *fanoutState) {
 	for i := range fs.Tasks {
 		t := &fs.Tasks[i]
-		if t.Title != "" || t.AgentID == "" {
+		if t.Title != "" {
 			continue
 		}
-		if _, bound := r.cardTaskOf(t.AgentID); bound != nil {
-			t.Title = bound.Title
-			if t.SubagentType == "" {
-				t.SubagentType = bound.SubagentType
+		title, agentType := r.queryTaskIdentity(t)
+		if title == "" {
+			continue
+		}
+		t.Title = title
+		if t.SubagentType == "" {
+			t.SubagentType = agentType
+		}
+	}
+}
+
+// queryTaskIdentity is the title and type the reducer holds for a query row's
+// task: the card task bound to the agent the row names, else any card task of
+// that agent or of the execution the row names, else the agent's roster row.
+func (r *Reducer) queryTaskIdentity(t *FanoutTaskState) (string, string) {
+	agentID := strings.TrimSpace(t.AgentID)
+	if agentID != "" {
+		if _, bound := r.cardTaskOf(agentID); bound != nil && strings.TrimSpace(bound.Title) != "" {
+			return strings.TrimSpace(bound.Title), strings.TrimSpace(bound.SubagentType)
+		}
+	}
+	executionID := strings.TrimSpace(t.ExecutionID)
+	for _, fs := range r.fanoutStates {
+		for i := range fs.Tasks {
+			other := &fs.Tasks[i]
+			named := (agentID != "" && strings.TrimSpace(other.AgentID) == agentID) ||
+				(executionID != "" && strings.TrimSpace(other.ExecutionID) == executionID)
+			if !named {
+				continue
+			}
+			if title := strings.TrimSpace(other.Title); title != "" {
+				return title, strings.TrimSpace(other.SubagentType)
 			}
 		}
 	}
+	if row, ok := r.agentRoster[agentID]; ok && agentID != "" {
+		return strings.TrimSpace(row.Title), ""
+	}
+	for _, id := range r.agentRosterOrder {
+		if row := r.agentRoster[id]; executionID != "" && strings.TrimSpace(row.RunID) == executionID {
+			return strings.TrimSpace(row.Title), ""
+		}
+	}
+	return "", ""
 }
 
 // handleSubagentToolMessage is the card path every subagent_* call takes. The
@@ -1066,7 +1115,28 @@ func (r *Reducer) fanoutStateFromCall(stepID string, call *event.SubagentCall, m
 	}
 	fs.Running = msg.ToolPhase != event.RunEventToolCompleted &&
 		(strings.TrimSpace(msg.ToolMeta.Status) == "" || strings.EqualFold(strings.TrimSpace(msg.ToolMeta.Status), "running"))
+	if fs.Running {
+		fs.WaitDeadline = fanoutWaitDeadline(call, msg)
+	}
 	return fs
+}
+
+// fanoutWaitDeadline is when a running call's waiting budget runs out: the
+// limit the call carries (subagent_wait's timeout_ms, or the tool's default)
+// counted from the moment the call started. Zero for any other card, whose
+// call has no budget of its own.
+func fanoutWaitDeadline(call *event.SubagentCall, msg Message) time.Time {
+	if call == nil || strings.TrimSpace(call.Verb) != "wait" || call.WaitTimeoutMS <= 0 {
+		return time.Time{}
+	}
+	started := msg.Timestamp
+	if ms := msg.ToolMeta.StartedAtMs; ms > 0 {
+		started = time.UnixMilli(ms)
+	}
+	if started.IsZero() {
+		started = time.Now()
+	}
+	return started.Add(time.Duration(call.WaitTimeoutMS) * time.Millisecond)
 }
 
 // applySubagentCallCompletion settles a card from its completed call. The
@@ -1185,20 +1255,27 @@ func (r *Reducer) emitFanoutFrame(fs *fanoutState) Frame {
 	if !fs.Query && len(fs.Tasks) <= 1 {
 		duration = 0
 	}
+	// A wait still in flight carries the moment its budget runs out: the
+	// header counts down to it until the call settles.
+	var waitDeadline time.Time
+	if fs.Running && !fs.WaitDeadline.IsZero() {
+		waitDeadline = fs.WaitDeadline
+	}
 	return Frame{
-		Kind:             FrameFanout,
-		StepID:           fs.StepID,
-		RunID:            r.activeRunID,
-		AgentID:          fs.OwnerAgentID,
-		Final:            fanoutCardSettled(fs),
-		Content:          content,
-		FanoutLineAgents: lineAgents,
-		FanoutLineClocks: clocks,
-		Summary:          fanoutCardHeader(fs),
-		Duration:         duration,
-		FanoutQuery:      fs.Query,
-		FanoutCallError:  fanoutDrawnCallError(fs),
-		FanoutCallStatus: fanoutCallStatus(fs),
+		Kind:               FrameFanout,
+		StepID:             fs.StepID,
+		RunID:              r.activeRunID,
+		AgentID:            fs.OwnerAgentID,
+		Final:              fanoutCardSettled(fs),
+		Content:            content,
+		FanoutLineAgents:   lineAgents,
+		FanoutLineClocks:   clocks,
+		FanoutWaitDeadline: waitDeadline,
+		Summary:            fanoutCardHeader(fs),
+		Duration:           duration,
+		FanoutQuery:        fs.Query,
+		FanoutCallError:    fanoutDrawnCallError(fs),
+		FanoutCallStatus:   fanoutCallStatus(fs),
 	}
 }
 
@@ -2813,8 +2890,9 @@ func renderFanoutContent(fs *fanoutState) (string, []string, []fanoutLineClock) 
 		t := &fs.Tasks[i]
 		agentID := strings.TrimSpace(t.AgentID)
 		if fs.Query && strings.TrimSpace(t.Title) == "" {
-			// A query row the call could not name yet: the result will, and a
-			// row that says only an id says nothing.
+			// A query row nothing can name yet: the result will name it, and a
+			// row that says only an id says nothing — the card reads its
+			// header alone until then.
 			continue
 		}
 		// Every element of lines is exactly one content line, and lineAgents
@@ -3973,9 +4051,11 @@ func blockAnimated(f Frame) bool {
 // for a frame without a running one. The clock depends on the second, not the
 // spinner phase. A settled card can still hold one — a query card's snapshot of
 // executions still running — and keying it on the tick would re-render the
-// whole card ten times for one visible change.
+// whole card ten times for one visible change. A running wait's countdown is
+// read the same way: its header walks once a second to the same second its
+// budget does.
 func blockClockSec(f Frame) int {
-	if f.Kind == FrameFanout && fanoutHasLiveClock(f) {
+	if f.Kind == FrameFanout && (fanoutHasLiveClock(f) || !f.FanoutWaitDeadline.IsZero()) {
 		return int(time.Now().Unix())
 	}
 	return 0

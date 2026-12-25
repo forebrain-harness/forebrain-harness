@@ -2036,6 +2036,126 @@ func TestQueryCardsShowTaskRowsNotJSON(t *testing.T) {
 	}
 }
 
+// A wait card names the task it waits on however the call names it: a call
+// that gives only a run id still names the execution, and the card resolves it
+// to the task the reducer holds — so the header counts the task's type and the
+// output area shows its row, exactly as for a wait that gave the task id. A
+// call whose task nothing knows yet keeps its header alone — no row, as before
+// the id was carried (owner 2026-12-25).
+func TestWaitCardNamesItsTaskHoweverTheCallNamesIt(t *testing.T) {
+	t0 := time.Unix(1790000000, 0).UTC()
+	input := map[string]any{"title": "Cold-review plan 002", "task": "核对 002 的交货", "subagent_type": "plan"}
+	dispatch := func(t *testing.T) *Reducer {
+		t.Helper()
+		r := &Reducer{}
+		_ = r.Reduce(NewMessageMsg{Msg: subagentStepMessage("send-1", tool.StepEvent{
+			Kind: tool.StepKindToolStarted, ToolName: "subagent_send", Input: input,
+		})})
+		_ = r.Reduce(SubagentSpawnedMsg{
+			AgentID: "subagent-6e5c", AgentType: "plan", TaskID: "subagent-6e5c",
+			Title: "Cold-review plan 002", Task: "核对 002 的交货",
+			ParentToolCallID: "send-1", TaskIndex: 0, ExecutionID: "exec-1", Timestamp: t0,
+		})
+		return r
+	}
+	cases := []struct {
+		name    string
+		input   map[string]any
+		header  string
+		rowName string
+	}{
+		{name: "task id", input: map[string]any{"task_id": "subagent-6e5c", "timeout_ms": 300000},
+			header: "Waiting for 1 plan task…", rowName: "Cold-review plan 002"},
+		{name: "run id", input: map[string]any{"run_id": "exec-1", "timeout_ms": 300000},
+			header: "Waiting for 1 plan task…", rowName: "Cold-review plan 002"},
+		{name: "unknown run id", input: map[string]any{"run_id": "exec-9", "timeout_ms": 300000},
+			header: "Waiting for 1 task…"},
+	}
+	restore := fanoutClockNow
+	fanoutClockNow = func() time.Time { return t0 }
+	defer func() { fanoutClockNow = restore }()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := dispatch(t)
+			card := lastFanoutFrame(t, r.Reduce(NewMessageMsg{Msg: subagentStepMessage("wait-1", tool.StepEvent{
+				Kind: tool.StepKindToolStarted, ToolName: "subagent_wait", Input: tc.input,
+				StartedAt: t0,
+			})}))
+			if card.Summary != tc.header {
+				t.Fatalf("running header = %q, want %q", card.Summary, tc.header)
+			}
+			if got, want := card.FanoutWaitDeadline, t0.Add(300*time.Second); !got.Equal(want) {
+				t.Fatalf("wait deadline = %s, want %s", got, want)
+			}
+			painted := renderFanoutForTest(card)
+			if want := tc.header + " 5m 00s left"; !strings.Contains(painted[0], want) {
+				t.Fatalf("header line = %q, want it to carry %q", strings.TrimSpace(painted[0]), want)
+			}
+			// A task the reducer cannot name yet is the header alone: the row
+			// waits for the result that names it, as it always did.
+			if tc.rowName == "" {
+				if len(painted) != 1 {
+					t.Fatalf("an unnamed wait card must draw its header alone:\n%s", strings.Join(painted, "\n"))
+				}
+			} else {
+				if len(painted) < 2 {
+					t.Fatalf("card draws no task row:\n%s", strings.Join(painted, "\n"))
+				}
+				if row := strings.TrimSpace(painted[1]); row != "└ "+tc.rowName {
+					t.Fatalf("task row = %q, want %q", row, "└ "+tc.rowName)
+				}
+			}
+			// The countdown is the call's own limit: once the wait answers
+			// there is no limit left to count to.
+			settled := lastFanoutFrame(t, r.Reduce(NewMessageMsg{Msg: subagentStepMessage("wait-1", tool.StepEvent{
+				Kind: tool.StepKindToolCompleted, ToolName: "subagent_wait", Input: tc.input,
+				Output: map[string]any{"output": `{"record":{"task_id":"subagent-6e5c","agent_type":"plan",` +
+					`"title":"Cold-review plan 002","status":"running","execution_id":"exec-1","started_at":1790000000},` +
+					`"timed_out":true}`},
+				Duration: 300 * time.Second,
+			})}))
+			if !settled.FanoutWaitDeadline.IsZero() {
+				t.Fatalf("a settled wait card still counts down to %s", settled.FanoutWaitDeadline)
+			}
+		})
+	}
+	// The default budget is the tool's own: a wait that names none still
+	// counts down, to the moment the tool answers at (60s).
+	r := dispatch(t)
+	card := lastFanoutFrame(t, r.Reduce(NewMessageMsg{Msg: subagentStepMessage("wait-1", tool.StepEvent{
+		Kind: tool.StepKindToolStarted, ToolName: "subagent_wait",
+		Input: map[string]any{"task_id": "subagent-6e5c"}, StartedAt: t0,
+	})}))
+	if got, want := card.FanoutWaitDeadline, t0.Add(60*time.Second); !got.Equal(want) {
+		t.Fatalf("default wait deadline = %s, want %s", got, want)
+	}
+}
+
+// A running wait's countdown is read at paint time, so the header walks down to
+// the deadline the call answers at, and the block's own cache ticks with it. A
+// card that carries no deadline neither counts nor ticks.
+func TestWaitCountdownWalksWithTheClock(t *testing.T) {
+	start := time.Unix(1790000000, 0).UTC()
+	card := Frame{Kind: FrameFanout, Summary: "Waiting for 1 plan task…", FanoutWaitDeadline: start.Add(300 * time.Second)}
+	restore := fanoutClockNow
+	defer func() { fanoutClockNow = restore }()
+	fanoutClockNow = func() time.Time { return start }
+	if got := renderFanoutForTest(card)[0]; !strings.Contains(got, "Waiting for 1 plan task… 5m 00s left") {
+		t.Fatalf("header at the wait's start = %q", got)
+	}
+	fanoutClockNow = func() time.Time { return start.Add(time.Second) }
+	if got := renderFanoutForTest(card)[0]; !strings.Contains(got, "Waiting for 1 plan task… 4m 59s left") {
+		t.Fatalf("header one second later = %q", got)
+	}
+	if blockClockSec(card) == 0 {
+		t.Fatal("a running wait's countdown must tick the block")
+	}
+	settled := Frame{Kind: FrameFanout, Summary: "Waiting for 1 plan task…", Final: true}
+	if blockClockSec(settled) != 0 {
+		t.Fatal("a card with no clock and no countdown must not tick")
+	}
+}
+
 func TestRunCardNamesOneTaskInTheSingular(t *testing.T) {
 	input := map[string]any{"task": "追踪模型选择器", "subagent_type": "general-purpose"}
 	var r Reducer

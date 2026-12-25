@@ -400,6 +400,42 @@ func TestRunEventFromStepCarriesTheSubagentCall(t *testing.T) {
 	}
 }
 
+// TestSubagentWaitFactsCarryItsLookupTargetAndLimit pins what a wait card's
+// facts say while the call is still blocking: the execution a run_id names —
+// the card finds the task through it — and the budget the wait answers at, so
+// the header can count down to the moment the tool itself enforces.
+func TestSubagentWaitFactsCarryItsLookupTargetAndLimit(t *testing.T) {
+	cases := []struct {
+		name      string
+		input     map[string]any
+		key       string
+		execution string
+		limit     int
+	}{
+		{"task id and its own limit", map[string]any{"task_id": "subagent-1", "timeout_ms": 300000}, "subagent-1", "", 300000},
+		{"run id only", map[string]any{"run_id": "exec-1", "timeout_ms": 1000}, "", "exec-1", 1000},
+		{"no limit named", map[string]any{"task_id": "subagent-1"}, "subagent-1", "", SubagentWaitDefaultTimeoutMS},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			call, ok := SubagentCallFromStep(StepEvent{ToolName: "subagent_wait", Input: tc.input})
+			if !ok || call == nil {
+				t.Fatal("subagent_wait derived no card facts")
+			}
+			if call.Verb != "wait" || len(call.Tasks) != 1 {
+				t.Fatalf("wait facts = %+v", call)
+			}
+			task := call.Tasks[0]
+			if task.Key != tc.key || task.ExecutionID != tc.execution {
+				t.Fatalf("task lookup = key %q execution %q, want %q / %q", task.Key, task.ExecutionID, tc.key, tc.execution)
+			}
+			if call.WaitTimeoutMS != tc.limit {
+				t.Fatalf("wait limit = %d, want %d", call.WaitTimeoutMS, tc.limit)
+			}
+		})
+	}
+}
+
 // TestRunEventFromStepCarriesTheDenyFeedback pins that the canonical event —
 // what the web, a subagent's view and a reload read — carries the refusal's
 // own words. ToolMeta already derives them (plan 135); the projection below

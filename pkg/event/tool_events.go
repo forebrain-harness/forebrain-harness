@@ -144,6 +144,10 @@ type SubagentCall struct {
 	// subagent_fanout), "send", "continue", "status", "wait", "close", "list".
 	Verb  string             `json:"verb"`
 	Tasks []SubagentCallTask `json:"tasks"`
+	// WaitTimeoutMS is how long a subagent_wait call blocks before it answers
+	// with the task still running, in milliseconds — the limit its card
+	// counts down to. 0 for every other verb.
+	WaitTimeoutMS int `json:"wait_timeout_ms,omitempty"`
 }
 
 // SubagentCallTask is one task a subagent_* call is about.

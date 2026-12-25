@@ -1530,6 +1530,11 @@ func (r *Runner) wrapExecutionLLM(inner llm.LLM, bootstrap bool) llm.LLM {
 			// silently rewrite the tool table (the old behavior).
 			return err != nil || len(usable) > 0
 		}
+		// An addressless subagent_* query is addressed by the executor, before
+		// the call's started card goes out: the tool's own lookup runs later.
+		o.subagentQueryTarget = func(ctx context.Context, toolName string, input map[string]any) (string, string) {
+			return subagentQueryTargetAddress(ctx, fac, toolName, input)
+		}
 	}
 	return orchestrated
 }

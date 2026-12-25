@@ -2395,7 +2395,14 @@ func SubagentCallFromStep(evt StepEvent) (*event.SubagentCall, bool) {
 // known: which tasks, named how, waiting on the dispatching tools; keyed by
 // the input's task_id on the query tools.
 func subagentCallFromInput(evt StepEvent) *event.SubagentCall {
+	// A query call names the task it looks up by its task id or, when it names
+	// only one, by the run id it runs as — the execution a task's run id is.
+	// The card needs the id it does have: without it the call is about no task
+	// the reader can see, and its row has nothing to say.
 	queryTask := event.SubagentCallTask{Index: 0, Key: firstString(evt.Input, "task_id")}
+	if queryTask.Key == "" {
+		queryTask.ExecutionID = firstString(evt.Input, "run_id")
+	}
 	switch strings.TrimSpace(evt.ToolName) {
 	case "subagent_run":
 		return &event.SubagentCall{Verb: "run", Tasks: []event.SubagentCallTask{subagentDispatchTask(evt.Input)}}
@@ -2418,12 +2425,27 @@ func subagentCallFromInput(evt StepEvent) *event.SubagentCall {
 	case "subagent_status":
 		return &event.SubagentCall{Verb: "status", Tasks: []event.SubagentCallTask{queryTask}}
 	case "subagent_wait":
-		return &event.SubagentCall{Verb: "wait", Tasks: []event.SubagentCallTask{queryTask}}
+		return &event.SubagentCall{Verb: "wait", Tasks: []event.SubagentCallTask{queryTask}, WaitTimeoutMS: subagentWaitTimeoutMS(evt.Input)}
 	case "subagent_close":
 		return &event.SubagentCall{Verb: "close", Tasks: []event.SubagentCallTask{queryTask}}
 	default: // subagent_list
 		return &event.SubagentCall{Verb: "list"}
 	}
+}
+
+// SubagentWaitDefaultTimeoutMS is how long subagent_wait blocks when the call
+// names no timeout_ms. The tool registers with this budget and the card counts
+// down to the same moment, so the limit the reader sees is the one the call
+// enforces.
+const SubagentWaitDefaultTimeoutMS = 60000
+
+// subagentWaitTimeoutMS is the waiting budget a subagent_wait call carries:
+// its own timeout_ms, or the default when it names none.
+func subagentWaitTimeoutMS(input map[string]any) int {
+	if ms, ok := firstInt(input, "timeout_ms"); ok && ms > 0 {
+		return ms
+	}
+	return SubagentWaitDefaultTimeoutMS
 }
 
 // subagentDispatchTask is the one task a subagent_run or subagent_send input

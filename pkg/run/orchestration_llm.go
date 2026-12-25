@@ -42,6 +42,11 @@ type toolOrchestrationLLM struct {
 	// rides a request only while it can list something. nil keeps the tool
 	// offered unconditionally (a bare wrapper with no model store behind it).
 	listUsableModelsOffered func(context.Context) bool
+	// subagentQueryTarget, when set, names the task an addressless subagent_*
+	// query acts on — the execution its card has to name while the tool's own
+	// lookup has not run yet. nil leaves such a card without an address, as a
+	// bare wrapper with no subagent registry behind it.
+	subagentQueryTarget func(ctx context.Context, toolName string, input map[string]any) (taskID, runID string)
 }
 
 type stopAfterToolResultKey struct{}
@@ -2517,12 +2522,34 @@ func (w *toolOrchestrationLLM) executeOneToolCall(
 	// output delta (the tool's own, below) and the completion all carry it, so the
 	// head names the same command from the first frame to the last.
 	cardInput := stepInput
-	if cmd := w.state.ProcessStartedCommand(name, stepInput); cmd != "" {
-		cardInput = make(map[string]any, len(stepInput)+1)
-		for key, value := range stepInput {
-			cardInput[key] = value
+	copied := false
+	displayInput := func(key string, value any) {
+		if !copied {
+			cardInput = make(map[string]any, len(stepInput)+2)
+			for existing, v := range stepInput {
+				cardInput[existing] = v
+			}
+			copied = true
 		}
-		cardInput["command"] = cmd
+		cardInput[key] = value
+	}
+	if cmd := w.state.ProcessStartedCommand(name, stepInput); cmd != "" {
+		displayInput("command", cmd)
+	}
+	// The same seam for the addressless subagent_* query (status, wait,
+	// continue): it acts on the newest subagent of this run, which the tool
+	// resolves only once it runs — after this frame. Stamping that address on
+	// the display input lets the card name its task from the first frame, and
+	// leaves the arguments the model sent alone.
+	if w.subagentQueryTarget != nil {
+		if taskID, runID := w.subagentQueryTarget(ctx, name, stepInput); taskID != "" || runID != "" {
+			if taskID != "" {
+				displayInput("task_id", taskID)
+			}
+			if runID != "" {
+				displayInput("run_id", runID)
+			}
+		}
 	}
 	if step := tool.StepHookFromContext(ctx, w.state); step != nil {
 		step(ctx, tool.StepEvent{

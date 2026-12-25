@@ -88,6 +88,54 @@ func dispatchTestCtx() context.Context {
 	return llm.WithAgentSessionID(context.Background(), "session-1")
 }
 
+// An addressless subagent_* query acts on the newest subagent of the asking
+// run. The executor has to name that task before the tool's own lookup runs —
+// the started card goes out first — so the address comes from the same ledger
+// lookup the tool uses, and only for the tools whose lookup has that
+// latest-scoped fallback.
+func TestAddresslessSubagentQueryTargetAddress(t *testing.T) {
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	ctx := llm.WithAgentSessionID(primaryContext("conv-addr"), "conv-addr")
+	appendEntry := func(taskID, runID string, updatedAt int64) {
+		entry := agent.HistoryEntry{
+			TaskID: taskID, RunID: runID, ExecutionID: runID, AgentType: "explore",
+			SessionID: "conv-addr", WorkerSessionID: "ws-" + taskID, Status: agent.StatusRunning,
+			Title: "Map the router", StartedAt: updatedAt, UpdatedAt: updatedAt,
+		}
+		if err := agent.AppendHistory(f.root, entry); err != nil {
+			t.Fatalf("append history: %v", err)
+		}
+	}
+
+	if taskID, runID := subagentQueryTargetAddress(ctx, f.fac, "subagent_wait", map[string]any{}); taskID != "" || runID != "" {
+		t.Fatalf("no subagent yet resolved to %q/%q", taskID, runID)
+	}
+	appendEntry("task-older", "run-older", 100)
+	appendEntry("task-newer", "run-newer", 200)
+	if taskID, runID := subagentQueryTargetAddress(ctx, f.fac, "subagent_wait", map[string]any{"timeout_ms": 5}); taskID != "task-newer" || runID != "run-newer" {
+		t.Fatalf("addressless wait resolved to %q/%q, want task-newer/run-newer", taskID, runID)
+	}
+	// A call that names its own target keeps the address the model gave.
+	if taskID, runID := subagentQueryTargetAddress(ctx, f.fac, "subagent_wait", map[string]any{"task_id": "task-x"}); taskID != "" || runID != "" {
+		t.Fatalf("an addressed wait was restamped to %q/%q", taskID, runID)
+	}
+	if taskID, runID := subagentQueryTargetAddress(ctx, f.fac, "subagent_wait", map[string]any{"run_id": "run-x"}); taskID != "" || runID != "" {
+		t.Fatalf("a run-addressed wait was restamped to %q/%q", taskID, runID)
+	}
+	// subagent_close requires an address and the dispatch tools name their own
+	// tasks: neither is ever stamped.
+	for _, name := range []string{"subagent_close", "subagent_send", "subagent_run", "subagent_fanout", "subagent_list", "shell"} {
+		if taskID, runID := subagentQueryTargetAddress(ctx, f.fac, name, map[string]any{}); taskID != "" || runID != "" {
+			t.Fatalf("%s was stamped with %q/%q", name, taskID, runID)
+		}
+	}
+	for _, name := range []string{"subagent_status", "subagent_continue"} {
+		if taskID, _ := subagentQueryTargetAddress(ctx, f.fac, name, map[string]any{}); taskID != "task-newer" {
+			t.Fatalf("%s resolved to %q, want task-newer", name, taskID)
+		}
+	}
+}
+
 // The blocking path: output comes back governed, and the roster sees the run
 // open and close.
 func TestDispatchSubagentAnnouncesAndFinishes(t *testing.T) {

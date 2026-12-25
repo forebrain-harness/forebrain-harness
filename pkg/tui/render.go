@@ -5824,6 +5824,9 @@ func (r *Renderer) renderFanout(f Frame) {
 				summary += " " + ds
 			}
 		}
+		if left := fanoutWaitCountdown(f, fanoutClockNow()); left != "" {
+			summary += " " + left
+		}
 		headerLine := wrapToolDisplayLineWidth(fanoutHeaderLine(f, summary, r.spinnerPhase, r.diffTheme), "   ", r.layoutTermWidth())
 		_, _ = fmt.Fprintln(r.out, headerLine)
 		owner(-1, strings.Count(headerLine, "\n")+1)
@@ -5956,6 +5959,23 @@ var (
 		"127", "127", "170", "170", "170", "176", "176", "176", "182", "182", "182", "182",
 	}
 )
+
+// fanoutWaitCountdown is how long a running wait call's budget has left, as the
+// card header shows it ("4m 51s left"). It is read at paint time from the
+// deadline the card carries, rounded up so the last second still reads as one
+// and the line never says "0s" while the call is still waiting. Empty for every
+// card that carries no deadline.
+func fanoutWaitCountdown(f Frame, now time.Time) string {
+	if f.FanoutWaitDeadline.IsZero() {
+		return ""
+	}
+	left := f.FanoutWaitDeadline.Sub(now)
+	if left < 0 {
+		left = 0
+	}
+	seconds := int(math.Ceil(left.Seconds()))
+	return formatWorkingElapsed(time.Duration(seconds)*time.Second) + " left"
+}
 
 // fanoutClockSuffix is the elapsed time a task row's title carries: the final
 // elapsed of an ended execution, or a running clock read at paint time. Rows
