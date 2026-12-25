@@ -41,7 +41,7 @@ catalog:
   vue: ^3.5.25
   vue-sonner: ^2.0.9
   xlsx: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
-  zod: ^4.6.5
+  zod: ^4.6.7
 
 catalogMode: prefer
 
@@ -58,6 +58,7 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
+  dompurify: 3.5.2
   semver: 7.7.3
 
 peerDependencyRules:
@@ -71,5 +72,4 @@ trustPolicy: no-downgrade
 trustPolicyExclude:
   - chokidar@4.0.3
   - langium@3.3.1
-  - lucide-vue-next@0.460.0
   - undici-types@6.21.0
