@@ -954,3 +954,43 @@ func TestInternalChatWSServesOnlyItsOwnSession(t *testing.T) {
 	require.Equal(t, "session_bound", bound.Op)
 	require.Equal(t, "sid", bound.SessionID)
 }
+
+// TestAdminShutdownRequiresControlPlaneAuth pins the auth on the stop
+// endpoint: the path is not in the exemption table, so the full chain answers
+// 401 without credentials and only lets the gateway token through.
+func TestAdminShutdownRequiresControlPlaneAuth(t *testing.T) {
+	require.False(t, appcfg.GatewayControlPlaneAuthExemptPath("/admin/shutdown", nil))
+
+	reached := 0
+	s := &Server{Env: tokenAuthEnv("gw-secret")}
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/admin/shutdown" {
+			reached++
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/shutdown", nil)
+	rr := httptest.NewRecorder()
+	chain.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("without credentials: status = %d, want 401", rr.Code)
+	}
+	if reached != 0 {
+		t.Fatal("an unauthenticated /admin/shutdown reached the handler")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/admin/shutdown", nil)
+	req.Header.Set("Authorization", "Bearer gw-secret")
+	rr = httptest.NewRecorder()
+	chain.ServeHTTP(rr, req)
+	if rr.Code == http.StatusUnauthorized {
+		t.Fatalf("with the gateway token: status = %d, want the handler's answer", rr.Code)
+	}
+	if reached != 1 {
+		t.Fatalf("authenticated POST /admin/shutdown reached the handler %d times, want 1", reached)
+	}
+}

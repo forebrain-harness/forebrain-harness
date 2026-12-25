@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -27,6 +28,53 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
+
+// POST /admin/shutdown is what `forebrain gateway stop` calls: the route
+// answers 202 and ends Run without waiting for a signal.
+func TestAdminShutdownEndpointEndsRun(t *testing.T) {
+	srv := NewRestServer("127.0.0.1:0")
+	attachAdminShutdownRoute(srv)
+
+	addrCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(func(a net.Addr) { addrCh <- a.String() })
+	}()
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-errCh:
+		t.Fatalf("Run returned before it was ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run never became ready")
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post("http://"+addr+"/admin/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /admin/shutdown: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if string(body) != `{"ok":true}` {
+		t.Fatalf("body = %q, want %q", body, `{"ok":true}`)
+	}
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return within 5s of POST /admin/shutdown")
+	}
+}
 
 func TestRestServerRunReportsBusyPort(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
