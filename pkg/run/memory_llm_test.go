@@ -248,6 +248,39 @@ func (s *citationStreamingStubLLM) Execute(ctx context.Context, _ []llm.Message,
 	return s.result, nil
 }
 
+// A finished answer that names the citation markup in prose is the answer's own
+// text. In the session of 2026-12-25 the model ended a complete reply (finish
+// reason stop, 1274 output tokens) with "只回 `<oai-mem-citation>` 时…"; the
+// middleware cut everything from that tag on, and the lone backtick it left made
+// the response read as cut off (llm.AnswerCutOff) so the turn ended with
+// "Response incomplete" and lost the rest of the reply.
+func TestWrapMemoryCitationLLM_ProseTagMentionIsNotCutOff(t *testing.T) {
+	answer := "### 验证\n\n- 全量回归通过：`pkg/llm`、`pkg/run` 均 `ok`。\n\n" +
+		"补充说明：修复后模型只回 `<oai-mem-citation>` 时回合会正常结束、不再报错（该块的引用 provenance 被解析，因无可见正文不落空气泡）。至于模型为什么上一轮正文末尾漏发引用块，属于偶发行为，代码侧不再因此打断整轮。"
+	cfg := &appcfg.Root{}
+	cfg.Features.Memories = boolPtr(true)
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(answer)})
+	inner := &citationStreamingStubLLM{
+		chunks: []string{answer[:40], answer[40:]},
+		result: &llm.Result{Message: &msg},
+	}
+	var streamed strings.Builder
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{OnDelta: func(delta string) { streamed.WriteString(delta) }})
+	res, err := wrapMemoryCitationLLM(inner, cfg, newCitationTestStore(t)).Execute(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Message.TextContent(); got != answer {
+		t.Fatalf("answer was altered:\n got %q\nwant %q", got, answer)
+	}
+	if streamed.String() != answer {
+		t.Fatalf("streamed answer was altered:\n got %q\nwant %q", streamed.String(), answer)
+	}
+	if llm.AnswerCutOff(res.Message.TextContent()) {
+		t.Fatal("a finished answer that names the tag reads as a cut-off answer")
+	}
+}
+
 func TestWrapMemoryCitationLLM_FiltersStreamingChunks(t *testing.T) {
 	cfg := &appcfg.Root{}
 	cfg.Features.Memories = boolPtr(true)

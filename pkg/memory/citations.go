@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,8 +11,6 @@ const (
 	citationOpen  = "<oai-mem-citation>"
 	citationClose = "</oai-mem-citation>"
 )
-
-var citationRe = regexp.MustCompile(`(?s)<oai-mem-citation>(.*?)</oai-mem-citation>`)
 
 type CitationStreamFilter struct {
 	buffer strings.Builder
@@ -31,7 +28,9 @@ func (f *CitationStreamFilter) Push(chunk string) string {
 }
 
 // Finish flushes remaining visible text. An unterminated complete citation tag
-// is treated as hidden through EOF; a partial opening-tag prefix remains visible.
+// whose body opens a citation block is treated as hidden through EOF; a partial
+// opening-tag prefix remains visible, and so does a tag that merely names the
+// markup (see classifyCitationBody).
 func (f *CitationStreamFilter) Finish() string {
 	if f == nil {
 		return ""
@@ -45,28 +44,45 @@ func (f *CitationStreamFilter) drain(eof bool) string {
 	var visible strings.Builder
 	for value != "" {
 		open := strings.Index(value, citationOpen)
-		if open >= 0 {
-			visible.WriteString(value[:open])
-			value = value[open+len(citationOpen):]
-			close := strings.Index(value, citationClose)
+		if open < 0 {
+			if eof {
+				visible.WriteString(value)
+				return visible.String()
+			}
+			keep := longestCitationOpenPrefix(value)
+			visible.WriteString(value[:len(value)-keep])
+			f.buffer.WriteString(value[len(value)-keep:])
+			return visible.String()
+		}
+		visible.WriteString(value[:open])
+		body := value[open+len(citationOpen):]
+		switch classifyCitationBody(body) {
+		case citationBodyMarkup:
+			close := strings.Index(body, citationClose)
 			if close < 0 {
+				// A block the model started and has not closed yet: hidden,
+				// and through EOF when it never closes.
 				if !eof {
 					f.buffer.WriteString(citationOpen)
-					f.buffer.WriteString(value)
+					f.buffer.WriteString(body)
 				}
 				return visible.String()
 			}
-			value = value[close+len(citationClose):]
+			value = body[close+len(citationClose):]
 			continue
+		case citationBodyUndecided:
+			if !eof {
+				f.buffer.WriteString(citationOpen)
+				f.buffer.WriteString(body)
+				return visible.String()
+			}
+			// At EOF the body never reached a child tag, so it holds nothing
+			// to hide: the tag is text the answer wrote.
 		}
-		if eof {
-			visible.WriteString(value)
-			return visible.String()
-		}
-		keep := longestCitationOpenPrefix(value)
-		visible.WriteString(value[:len(value)-keep])
-		f.buffer.WriteString(value[len(value)-keep:])
-		return visible.String()
+		// Prose naming the markup: the tag stays, and scanning resumes after
+		// it so a real block later in the same answer still strips.
+		visible.WriteString(citationOpen)
+		value = body
 	}
 	return visible.String()
 }
@@ -84,6 +100,44 @@ func longestCitationOpenPrefix(value string) int {
 	return 0
 }
 
+// citationBlockOpeners are the child tags a real citation block opens with:
+// the instruction hands the model a block whose body starts with
+// <citation_entries> and <rollout_ids>, and older turns spelled the ids
+// <thread_ids>. A body that opens with anything else is an answer naming the
+// markup — a code span quoting `<oai-mem-citation>`, a sentence about the tag —
+// and is the model's own text, not hidden markup.
+var citationBlockOpeners = []string{"<citation_entries>", "<rollout_ids>", "<thread_ids>"}
+
+type citationBodyKind int
+
+const (
+	// citationBodyUndecided: more bytes are needed to tell the two apart.
+	citationBodyUndecided citationBodyKind = iota
+	// citationBodyMarkup: the body opens a citation block.
+	citationBodyMarkup
+	// citationBodyProse: the body cannot be a citation block.
+	citationBodyProse
+)
+
+// classifyCitationBody reads the bytes following an <oai-mem-citation> tag and
+// says whether they open the citation block or are the answer's own prose.
+// Leading blanks are skipped because the model indents the block it was shown.
+func classifyCitationBody(rest string) citationBodyKind {
+	trimmed := strings.TrimLeft(rest, " \t\r\n")
+	if trimmed == "" {
+		return citationBodyUndecided
+	}
+	for _, opener := range citationBlockOpeners {
+		if strings.HasPrefix(trimmed, opener) {
+			return citationBodyMarkup
+		}
+		if strings.HasPrefix(opener, trimmed) {
+			return citationBodyUndecided
+		}
+	}
+	return citationBodyProse
+}
+
 type CitationEntry struct {
 	Path      string `json:"path"`
 	LineStart int    `json:"line_start"`
@@ -96,20 +150,38 @@ type MemoryCitation struct {
 	RolloutIDs []string        `json:"rollout_ids"`
 }
 
+// StripAndParseCitations removes the hidden <oai-mem-citation> blocks from text
+// and parses what they cite. A tag is markup only when the bytes after it open a
+// real citation block (classifyCitationBody); everywhere else it is the answer's
+// own text and stays, together with what follows it. The scan decides tag by
+// tag rather than pairing the first opening tag with the next closing one: a
+// prose mention before a real block must not swallow the text between them.
 func StripAndParseCitations(text string) (string, *MemoryCitation) {
 	var bodies []string
-	stripped := citationRe.ReplaceAllStringFunc(text, func(match string) string {
-		parts := citationRe.FindStringSubmatch(match)
-		if len(parts) == 2 {
-			bodies = append(bodies, parts[1])
+	var visible strings.Builder
+	rest := text
+	for {
+		open := strings.Index(rest, citationOpen)
+		if open < 0 {
+			visible.WriteString(rest)
+			break
 		}
-		return ""
-	})
-	if open := strings.Index(stripped, citationOpen); open >= 0 {
-		bodies = append(bodies, stripped[open+len(citationOpen):])
-		stripped = stripped[:open]
+		body := rest[open+len(citationOpen):]
+		if classifyCitationBody(body) != citationBodyMarkup {
+			visible.WriteString(rest[:open+len(citationOpen)])
+			rest = body
+			continue
+		}
+		visible.WriteString(rest[:open])
+		closeAt := strings.Index(body, citationClose)
+		if closeAt < 0 {
+			bodies = append(bodies, body)
+			break
+		}
+		bodies = append(bodies, body[:closeAt])
+		rest = body[closeAt+len(citationClose):]
 	}
-	return stripped, ParseMemoryCitation(bodies)
+	return visible.String(), ParseMemoryCitation(bodies)
 }
 
 func ParseMemoryCitation(bodies []string) *MemoryCitation {

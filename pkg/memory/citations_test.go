@@ -86,7 +86,51 @@ func TestCitationStreamFilterEOFBehavior(t *testing.T) {
 		t.Fatalf("partial opening tag visible = %q", visible)
 	}
 	var open CitationStreamFilter
-	if visible := open.Push("hello <oai-mem-citation>secret") + open.Finish(); visible != "hello " {
-		t.Fatalf("unterminated citation visible = %q", visible)
+	if visible := open.Push("hello <oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[x") + open.Finish(); visible != "hello " {
+		t.Fatalf("unterminated citation block visible = %q", visible)
+	}
+	// The answer named the tag instead of starting a block: it is prose, and
+	// cutting it at the tag deleted the rest of a finished answer.
+	var prose CitationStreamFilter
+	if visible := prose.Push("修复后模型只回 `<oai-mem-citation>` 时回合会正常结束") + prose.Finish(); visible != "修复后模型只回 `<oai-mem-citation>` 时回合会正常结束" {
+		t.Fatalf("prose naming the tag visible = %q", visible)
+	}
+}
+
+// A finished answer that quotes the citation tag in prose must reach the
+// transcript whole: everything between and after those tags is the model's own
+// text. The session of 2026-12-25 wrote exactly this shape — an opening tag in
+// one sentence, a complete pair in a code span, and a closing tag named later —
+// and the harvester ate the text up to the next closing tag as one block.
+func TestStripAndParseCitationsKeepsProseMentionOfTag(t *testing.T) {
+	in := "结尾没有 `<oai-mem-citation>`，却带了一个多余的工具调用；下一轮输出了 `<oai-mem-citation>…</oai-mem-citation>`（每次 335–417 字符）。补充说明：修复后模型只回 `<oai-mem-citation>` 时回合会正常结束、不再报错（`</oai-mem-citation>` 也同理）。代码侧不再因此打断整轮。"
+	visible, citation := StripAndParseCitations(in)
+	if visible != in {
+		t.Fatalf("visible = %q, want the answer whole", visible)
+	}
+	if citation != nil {
+		t.Fatalf("citation = %#v, want none", citation)
+	}
+}
+
+// The prose a real block sits next to is still the answer's text, and the block
+// itself still strips and parses.
+func TestStripAndParseCitationsKeepsProseAroundARealBlock(t *testing.T) {
+	in := "只回 `<oai-mem-citation>` 时回合正常结束。\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[x]\n</citation_entries>\n<rollout_ids>\nfirst\n</rollout_ids>\n</oai-mem-citation>\n收尾。"
+	visible, citation := StripAndParseCitations(in)
+	if visible != "只回 `<oai-mem-citation>` 时回合正常结束。\n\n收尾。" {
+		t.Fatalf("visible = %q", visible)
+	}
+	if citation == nil || len(citation.Entries) != 1 || citation.Entries[0].Path != "MEMORY.md" || len(citation.RolloutIDs) != 1 {
+		t.Fatalf("citation = %#v", citation)
+	}
+}
+
+func TestStripAndParseCitationsKeepsUnterminatedBlockHidden(t *testing.T) {
+	// A block the model started and never finished is still markup: it stays
+	// out of the visible text even though nothing in it parses.
+	in := "answer<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[cut"
+	if visible, _ := StripAndParseCitations(in); visible != "answer" {
+		t.Fatalf("visible = %q", visible)
 	}
 }
