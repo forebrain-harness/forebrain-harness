@@ -4137,3 +4137,68 @@ func TestCompatUnaryContentArrayBecomesMessageParts(t *testing.T) {
 		})
 	}
 }
+
+// TestCompatStreamSkipsCommentOnlySSEFrame pins the QKey relay preamble: the
+// stream opens with a comment line followed by a blank line before the first
+// data frame. The SDK's SSE decoder dispatches on every blank line, so the
+// blank separator after a comment-only frame reaches json.Unmarshal as empty
+// data ("unexpected end of JSON input") unless the compat normalizer drops
+// events that carry no data field.
+func TestCompatStreamSkipsCommentOnlySSEFrame(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, ": qkey validating response\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Nearly"},"finish_reason":null}]}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"here"},"finish_reason":null}]}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"3","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewCompatLLMWithPromptCaching("sk-test", server.URL+"/v1", "m", 0, 16, "", []byte(`{"stream":true}`), false)
+	res, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if got := res.Message.TextContent(); got != "here" {
+		t.Fatalf("message text = %q, want here", got)
+	}
+	if _, got, ok := llm.DecodeCompatReasoning(res.Message.Name); !ok || got != "Nearly" {
+		t.Fatalf("reasoning carry = %q (ok=%v), want Nearly", got, ok)
+	}
+	if res.StopReason != "stop" {
+		t.Fatalf("StopReason = %q, want stop", res.StopReason)
+	}
+}
+
+func TestCompatStreamSkipsKeepaliveAndEmptyDataFrames(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, ": keepalive\r\n\r\n")
+		_, _ = io.WriteString(w, `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hel"},"finish_reason":null}]}`+"\r\n\r\n")
+		_, _ = io.WriteString(w, ": keepalive\r\n\r\n")
+		_, _ = io.WriteString(w, "data: \r\n\r\n")
+		_, _ = io.WriteString(w, `data: {"id":"2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}`+"\r\n\r\n")
+		_, _ = io.WriteString(w, `data: {"id":"3","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\r\n\r\n")
+		_, _ = io.WriteString(w, "data: [DONE]\r\n\r\n")
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewCompatLLMWithPromptCaching("sk-test", server.URL+"/v1", "m", 0, 16, "", []byte(`{"stream":true}`), false)
+	res, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if got := res.Message.TextContent(); got != "hello" {
+		t.Fatalf("message text = %q, want hello", got)
+	}
+	if res.StopReason != "stop" {
+		t.Fatalf("StopReason = %q, want stop", res.StopReason)
+	}
+}

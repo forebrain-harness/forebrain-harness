@@ -577,16 +577,38 @@ func normalizeOpenAICompatReasoningEventStreamBody(body io.ReadCloser, ex *compa
 		}()
 		const maxLineSize = 1 << 20 // 1 MiB — reasoning content can exceed the default 4 KiB bufio buffer.
 		reader := bufio.NewReaderSize(body, maxLineSize)
+		// frameHasData tracks whether the SSE frame being read carried a
+		// non-empty data field. The SDK's SSE decoder dispatches an event on
+		// every blank line, including one that ends a comment-only preamble
+		// (QKey's ": qkey validating response" followed by a blank line) or a
+		// keep-alive: the empty event then reaches json.Unmarshal as "" and
+		// fails the stream with "unexpected end of JSON input". The SSE spec
+		// dispatches no event without data, so those separators are dropped.
+		frameHasData := false
 		for {
 			line, err := reader.ReadBytes('\n')
 			if len(line) > 0 {
 				if errors.Is(err, io.EOF) && !bytes.HasSuffix(line, []byte("\n")) {
 					line = append(line, '\n')
 				}
-				out := normalizeOpenAICompatReasoningEventStreamLine(line, ex)
-				if _, writeErr := pw.Write(out); writeErr != nil {
-					_ = pw.CloseWithError(writeErr)
-					return
+				trimmed := bytes.TrimRight(line, "\r\n")
+				drop := false
+				if len(trimmed) == 0 {
+					drop = !frameHasData
+					frameHasData = false
+				} else if bytes.HasPrefix(trimmed, []byte("data:")) {
+					if len(bytes.TrimSpace(trimmed[len("data:"):])) == 0 {
+						drop = true // an empty data field carries no event payload
+					} else {
+						frameHasData = true
+					}
+				}
+				if !drop {
+					out := normalizeOpenAICompatReasoningEventStreamLine(line, ex)
+					if _, writeErr := pw.Write(out); writeErr != nil {
+						_ = pw.CloseWithError(writeErr)
+						return
+					}
 				}
 			}
 			if errors.Is(err, io.EOF) {
