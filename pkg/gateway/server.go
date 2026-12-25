@@ -870,6 +870,7 @@ func (s *Server) AttachREST(srv *RestServer) {
 	srv.Get("/healthz", ok)
 	srv.Get("/readyz", ok)
 
+	attachAdminShutdownRoute(srv)
 	s.AttachExtraRoutes(srv)
 	// Channels are mounted on the registry's own route table rather than this
 	// router, because they have to be replaceable when the primary agent
@@ -884,6 +885,20 @@ func (s *Server) AttachREST(srv *RestServer) {
 		slog.Error("channel bind: resolve active primary agent", "err", err)
 	}
 	s.attachStaticUI(srv)
+}
+
+// attachAdminShutdownRoute mounts POST /admin/shutdown, the endpoint
+// `forebrain gateway stop` calls. Auth is the control-plane middleware's: the
+// path is neither exempt nor an anonymous GET, so it needs the token. The
+// response is written before RequestShutdown: waiting for Shutdown inside the
+// handler would hold its own request open until the 15-second timeout.
+func attachAdminShutdownRoute(srv *RestServer) {
+	srv.Post("/admin/shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+		srv.RequestShutdown()
+	})
 }
 
 // The default origin check applies: a browser handshake must come from the
