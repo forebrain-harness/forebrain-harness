@@ -3151,6 +3151,54 @@ func TestReaderHandsAKeyToTheModalThatOwnsTheInput(t *testing.T) {
 	}
 }
 
+// End to end through the real background reader and handChunkToModal: a window
+// focus report the reader takes while the modal owns the input lands in the
+// pending queue and must not cancel an open user_interaction form as an Esc.
+func TestFocusReportHandedOverByRealReaderDoesNotCancelQuestion(t *testing.T) {
+	takePendingTerminalInput()
+	t.Cleanup(func() { takePendingTerminalInput() })
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe error: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, testRawInputHistoryStore{})
+	t.Cleanup(func() {
+		cancel()
+		r.Close()
+		w.Close()
+		for range events {
+		}
+	})
+	interactiveInputPauseDepth.Store(1)
+	t.Cleanup(func() { interactiveInputPauseDepth.Store(0) })
+
+	for _, seq := range []string{"\x1b[O", "\x1b[I"} {
+		if _, err := w.WriteString(seq); err != nil {
+			t.Fatalf("write focus report: %v", err)
+		}
+		// The reader polls on a 20ms cadence while unpaused (only the modal's
+		// pause depth is held here, exactly as in the handoff window). Give it
+		// time to read this whole report and hand it to the modal queue.
+		time.Sleep(40 * time.Millisecond)
+
+		rs := newRawSelector(r, nil)
+		overlay := questionOverlayForInputTest(t, rs)
+		key, err := rs.readKey()
+		if err != nil {
+			t.Fatalf("readKey: %v", err)
+		}
+		decision, done := overlay.handleKey(key)
+		if done || decision.Cancelled {
+			t.Fatalf("real reader handoff of %q cancelled the question: key=%+v", seq, key)
+		}
+		if got := takePendingTerminalInput(); len(got) != 0 {
+			t.Fatalf("bytes left after %q: %q", seq, got)
+		}
+	}
+}
+
 // pngTestHeader is the full 8-byte PNG signature. Mention classification
 // sniffs content, so a stub shorter than this is not recognized as an image.
 var pngTestHeader = []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}

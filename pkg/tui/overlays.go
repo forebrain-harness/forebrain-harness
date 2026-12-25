@@ -4902,6 +4902,12 @@ func (s *rawSelector) discardPreOpenInput() {
 	}
 	stdinReadMu.Lock()
 	defer stdinReadMu.Unlock()
+	// Even where the modal reads the fd itself, the background reader may have
+	// already taken pre-open bytes off the fd before reaching its pause check
+	// and handed them to this modal through pendingTerminalInput. Drop both
+	// stores, or a pre-open Esc (such as one pressed to leave a subagent view)
+	// cancels a question the user has not even seen yet.
+	takePendingTerminalInput()
 	drainImmediatelyAvailableInput(s.in)
 }
 
@@ -5172,19 +5178,59 @@ func (s *rawSelector) readModalByteWithin(d time.Duration) (byte, bool, error) {
 		}
 		return b, true, nil
 	}
-	readable, _ := pollReadableInputFD(int(s.in.Fd()), int(d/time.Millisecond))
-	if !readable {
-		return 0, false, nil
+	// readModalByte takes pendingTerminalInput before the fd, so the timed
+	// read must follow the same order. Polling only the fd used to miss the
+	// rest of an escape sequence sitting in the queue (its ESC was popped
+	// from the queue, its tail was not on the fd) and report a window focus
+	// report or arrow key as a bare Esc that cancels a question. Poll in short
+	// slices until d elapses so bytes queued while waiting are seen too.
+	deadline := time.Now().Add(d)
+	for {
+		if b, ok := takePendingTerminalInputByte(); ok {
+			return b, true, nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return 0, false, nil
+		}
+		waitMs := int(remaining / time.Millisecond)
+		if remaining%time.Millisecond != 0 {
+			waitMs++
+		}
+		if waitMs > 5 {
+			waitMs = 5
+		}
+		readable, err := pollReadableInputFD(int(s.in.Fd()), waitMs)
+		if err != nil {
+			return 0, false, err
+		}
+		if !readable {
+			continue
+		}
+		// A byte queued while poll slept is older than what is on the fd now:
+		// take it first, exactly as readModalByte would.
+		if b, ok := takePendingTerminalInputByte(); ok {
+			return b, true, nil
+		}
+		buf := make([]byte, 1)
+		n, err := s.in.Read(buf)
+		if err != nil {
+			return 0, false, err
+		}
+		if n == 0 {
+			return 0, false, nil
+		}
+		return buf[0], true, nil
 	}
-	buf := make([]byte, 1)
-	n, err := s.in.Read(buf)
-	if err != nil {
-		return 0, false, err
-	}
-	if n == 0 {
-		return 0, false, nil
-	}
-	return buf[0], true, nil
+}
+
+// pushBackModalInputByte puts a byte read one ahead back at the front of the
+// modal's byte stream, so it stays ahead of both later queued bytes and the fd.
+func pushBackModalInputByte(b byte) {
+	pendingTerminalInputMu.Lock()
+	pendingTerminalInput = append([]byte{b}, pendingTerminalInput...)
+	pendingTerminalInputMu.Unlock()
+	signalPendingTerminalInput()
 }
 
 func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
@@ -5235,8 +5281,9 @@ func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
 				return parsedKey{kind: rawKeyNewline}, nil
 			}
 			// Not part of a sequence: it is the next keypress, read one chunk
-			// early. Hand it back to the input pipeline instead of dropping it.
-			keepTerminalInputForInputPipeline([]byte{next})
+			// early. Hand it back to the front of this modal's stream instead
+			// of dropping it or moving it behind bytes queued after it.
+			pushBackModalInputByte(next)
 			return parsedKey{kind: rawKeyEscape}, nil
 		}
 		// SGR mouse report: ESC [ < Cb ; Cx ; Cy (M|m). Read until the M/m

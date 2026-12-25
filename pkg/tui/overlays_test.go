@@ -1783,6 +1783,190 @@ func TestRawSelectorHandsBackTheByteAfterABareEscape(t *testing.T) {
 	}
 }
 
+func questionOverlayForInputTest(t *testing.T, rs *rawSelector) *questionOverlay {
+	t.Helper()
+	form := state.AskForm{Kind: "user_interaction", SessionID: "s1", Questions: []state.AskQuestion{{
+		ID: "q1", Prompt: "Pick one",
+		Options: []state.AskOption{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+	}}}
+	payload, err := json.Marshal(form)
+	if err != nil {
+		t.Fatalf("marshal form: %v", err)
+	}
+	overlay, err := newQuestionOverlay(context.Background(), io.Discard, rs, turn.ToolApprovalRequest{AskFormJSON: string(payload)})
+	if err != nil {
+		t.Fatalf("newQuestionOverlay: %v", err)
+	}
+	return overlay
+}
+
+// A window switch makes the terminal send CSI I / CSI O. When the background
+// reader takes those bytes during a modal's input handoff, handChunkToModal
+// queues them in pendingTerminalInput — not on the fd. readKey must read the
+// whole sequence from that queue, never report the queued ESC as a bare Esc
+// that cancels an open question.
+func TestQuestionOverlayIsNotCancelledByAHandedOverFocusReport(t *testing.T) {
+	for _, seq := range []string{"\x1b[I", "\x1b[O"} {
+		t.Run(fmt.Sprintf("%q", seq), func(t *testing.T) {
+			t.Cleanup(func() { takePendingTerminalInput() })
+			takePendingTerminalInput()
+
+			readEnd, writeEnd, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("os.Pipe: %v", err)
+			}
+			defer readEnd.Close()
+			defer writeEnd.Close()
+
+			keepTerminalInputForInputPipeline([]byte(seq))
+
+			rs := newRawSelector(readEnd, nil)
+			overlay := questionOverlayForInputTest(t, rs)
+			key, err := rs.readKey()
+			if err != nil {
+				t.Fatalf("readKey: %v", err)
+			}
+			decision, done := overlay.handleKey(key)
+			if done || decision.Cancelled {
+				t.Fatalf("focus report %q cancelled the question: key=%v decision=%+v", seq, key, decision)
+			}
+		})
+	}
+}
+
+// Esc pressed to leave a subagent view just as its question overlay opens is
+// read by the background reader and handed to the modal queue before the
+// modal's first read. discardPreOpenInput promises to drop pre-open input; it
+// must drop that queue as well as the fd, or the pre-open Esc cancels the new
+// question instead of being ignored.
+func TestDiscardPreOpenInputDropsKeysQueuedForModalHandoff(t *testing.T) {
+	t.Cleanup(func() { takePendingTerminalInput() })
+	takePendingTerminalInput()
+
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer readEnd.Close()
+	defer writeEnd.Close()
+
+	renderer := NewRenderer(io.Discard, io.Discard)
+	renderer.viewportMode = true
+	rs := newRawSelector(readEnd, renderer)
+
+	// Pre-open Esc handed over by the reader during input handoff.
+	keepTerminalInputForInputPipeline([]byte{0x1b})
+	rs.discardPreOpenInput()
+
+	// A real key typed after the modal took the screen.
+	if _, err := writeEnd.Write([]byte("x")); err != nil {
+		t.Fatalf("write post-open key: %v", err)
+	}
+
+	overlay := questionOverlayForInputTest(t, rs)
+	key, err := rs.readKey()
+	if err != nil {
+		t.Fatalf("readKey: %v", err)
+	}
+	decision, done := overlay.handleKey(key)
+	if key.kind != rawKeyRune || key.r != 'x' || done {
+		t.Fatalf("post-open key was swallowed by pre-open queue bytes: key=%v %+v decision=%+v", key, key, decision)
+	}
+}
+
+// An escape sequence can arrive part in the modal's queue and part still on the
+// fd, or with its tail queued a moment after its ESC. readKey must assemble the
+// whole sequence from the one ordered stream, not declare a bare Esc.
+func TestQuestionOverlayReadsEscapeSequenceSplitAcrossQueueAndFD(t *testing.T) {
+	t.Run("esc in queue tail on fd", func(t *testing.T) {
+		t.Cleanup(func() { takePendingTerminalInput() })
+		takePendingTerminalInput()
+
+		readEnd, writeEnd, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		defer readEnd.Close()
+		defer writeEnd.Close()
+
+		if _, err := writeEnd.Write([]byte("[A")); err != nil {
+			t.Fatalf("write tail: %v", err)
+		}
+		keepTerminalInputForInputPipeline([]byte{0x1b})
+
+		rs := newRawSelector(readEnd, nil)
+		overlay := questionOverlayForInputTest(t, rs)
+		key, err := rs.readKey()
+		if err != nil {
+			t.Fatalf("readKey: %v", err)
+		}
+		decision, done := overlay.handleKey(key)
+		if key.kind != rawKeyUp || done {
+			t.Fatalf("split arrow key = %v, want rawKeyUp (decision=%+v)", key, decision)
+		}
+	})
+
+	t.Run("tail queued during wait", func(t *testing.T) {
+		t.Cleanup(func() { takePendingTerminalInput() })
+		takePendingTerminalInput()
+
+		readEnd, writeEnd, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		defer readEnd.Close()
+		defer writeEnd.Close()
+
+		keepTerminalInputForInputPipeline([]byte{0x1b})
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			keepTerminalInputForInputPipeline([]byte("[B"))
+		}()
+
+		rs := newRawSelector(readEnd, nil)
+		overlay := questionOverlayForInputTest(t, rs)
+		key, err := rs.readKey()
+		if err != nil {
+			t.Fatalf("readKey: %v", err)
+		}
+		decision, done := overlay.handleKey(key)
+		if key.kind != rawKeyDown || done {
+			t.Fatalf("late-queued arrow key = %v, want rawKeyDown (decision=%+v)", key, decision)
+		}
+	})
+}
+
+// Reading one byte past a bare Esc must put it back ahead of everything else
+// the modal has not read yet, never behind later queued bytes.
+func TestRawSelectorPushbackKeepsQueuedOrder(t *testing.T) {
+	t.Cleanup(func() { takePendingTerminalInput() })
+	takePendingTerminalInput()
+
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer readEnd.Close()
+	defer writeEnd.Close()
+
+	keepTerminalInputForInputPipeline([]byte{0x1b, 'x', 'y'})
+
+	sel := newRawSelector(readEnd, nil)
+	key, err := sel.readKey()
+	if err != nil || key.kind != rawKeyEscape {
+		t.Fatalf("first key = %v, err=%v, want bare Esc", key, err)
+	}
+	for _, want := range []rune{'x', 'y'} {
+		key, err = sel.readKey()
+		if err != nil {
+			t.Fatalf("readKey after Esc: %v", err)
+		}
+		if key.kind != rawKeyRune || key.r != want {
+			t.Fatalf("key after Esc = %v, want rune %q", key, want)
+		}
+	}
+}
+
 func TestApprovalOverlay_PlanDenyMultilineInput(t *testing.T) {
 	req := withServiceDecisions(turn.ToolApprovalRequest{
 		ToolName:           "exit_plan_mode",
