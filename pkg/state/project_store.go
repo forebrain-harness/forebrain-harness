@@ -948,8 +948,6 @@ type ListProjectsOptions struct {
 }
 
 // projectListWhere is the filter both list reads apply, so the page a table
-// draws and the total it pages through always count the same rows.
-// projectListWhere is the filter both list reads apply, so the page a table
 // draws and the total it pages through always count the same rows. The search
 // arm follows each engine's own case rule: SQLite's LIKE ignores ASCII case,
 // MySQL's utf8mb4_bin collation does not, so it lowercases both sides, and
@@ -958,15 +956,9 @@ func (s *ProjectStore) projectListWhere(d dbx.Dialect, opts ListProjectsOptions)
 	where := "agent_id=" + dbx.Placeholder(d, 1)
 	args := []any{s.agentID}
 	if q := strings.TrimSpace(opts.Search); q != "" {
-		like := "%" + q + "%"
-		switch d {
-		case dbx.Postgres:
-			where += " AND (name ILIKE " + dbx.Placeholder(d, 2) + " OR root ILIKE " + dbx.Placeholder(d, 3) + ")"
-		case dbx.MySQL:
-			where += " AND (LOWER(name) LIKE LOWER(" + dbx.Placeholder(d, 2) + ") OR LOWER(root) LIKE LOWER(" + dbx.Placeholder(d, 3) + "))"
-		default:
-			where += " AND (name LIKE " + dbx.Placeholder(d, 2) + " OR root LIKE " + dbx.Placeholder(d, 3) + ")"
-		}
+		like := "%" + escapeLikeArg(q) + "%"
+		where += " AND (" + titleLikeFor(d, "name", dbx.Placeholder(d, 2)) +
+			" OR " + titleLikeFor(d, "root", dbx.Placeholder(d, 3)) + ")"
 		args = append(args, like, like)
 	}
 	return where, args

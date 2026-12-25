@@ -674,23 +674,16 @@ type ListTasksOptions struct {
 }
 
 // taskListWhere is the filter both task-list reads apply, so the page a table
-// draws and the total it pages through always count the same rows.
-// taskListWhere is the filter both task-list reads apply, so the page a table
 // draws and the total it pages through always count the same rows. The search
 // arm follows each engine's own case rule, as the project list's does.
 func (s *ProjectStore) taskListWhere(d dbx.Dialect, projectID string, opts ListTasksOptions) (string, []any) {
 	where := "t.agent_id=" + dbx.Placeholder(d, 1) + " AND t.project_id=" + dbx.Placeholder(d, 2)
 	args := []any{s.agentID, strings.TrimSpace(projectID)}
 	if q := strings.TrimSpace(opts.Search); q != "" {
-		like := "%" + q + "%"
-		switch d {
-		case dbx.Postgres:
-			where += " AND (t.title ILIKE " + dbx.Placeholder(d, 3) + " OR t.external_ref ILIKE " + dbx.Placeholder(d, 4) + " OR t.id ILIKE " + dbx.Placeholder(d, 5) + ")"
-		case dbx.MySQL:
-			where += " AND (LOWER(t.title) LIKE LOWER(" + dbx.Placeholder(d, 3) + ") OR LOWER(t.external_ref) LIKE LOWER(" + dbx.Placeholder(d, 4) + ") OR LOWER(t.id) LIKE LOWER(" + dbx.Placeholder(d, 5) + "))"
-		default:
-			where += " AND (t.title LIKE " + dbx.Placeholder(d, 3) + " OR t.external_ref LIKE " + dbx.Placeholder(d, 4) + " OR t.id LIKE " + dbx.Placeholder(d, 5) + ")"
-		}
+		like := "%" + escapeLikeArg(q) + "%"
+		where += " AND (" + titleLikeFor(d, "t.title", dbx.Placeholder(d, 3)) +
+			" OR " + titleLikeFor(d, "t.external_ref", dbx.Placeholder(d, 4)) +
+			" OR " + titleLikeFor(d, "t.id", dbx.Placeholder(d, 5)) + ")"
 		args = append(args, like, like, like)
 	}
 	if status := strings.TrimSpace(opts.Status); status != "" {

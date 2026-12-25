@@ -243,6 +243,41 @@ func TestProjectListSortPinAndSearch(t *testing.T) {
 	}
 }
 
+// TestProjectSearchMatchesLiterally pins that a project search reads % and _
+// as the characters they are: the term goes into LIKE as a pattern, so without
+// an escape character "alpha_1" also matched "alphaX1" and "%" matched every
+// row. alphaX1 is the decoy the raw pattern reaches and alpha_1 the only row
+// the term names; the same pair is repeated for % with a name that holds one.
+func TestProjectSearchMatchesLiterally(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newProjectStoreForTest(t, "main")
+	for _, p := range []struct{ name, root string }{
+		{"alpha_1", "/tmp/underscore-one"},
+		{"alphaX1", "/tmp/underscore-decoy"},
+		{"beta", "/tmp/beta"},
+		{"100% full", "/tmp/percent"},
+	} {
+		if _, err := store.Create(ctx, CreateProjectInput{Name: p.name, Root: p.root}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, term, want string }{
+		{"underscore", "alpha_1", "alpha_1"},
+		{"percent", "%", "100% full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := store.ListProjects(ctx, ListProjectsOptions{Search: tc.term}, 50, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Name != tc.want {
+				t.Fatalf("search %q returned %d rows (%v), want only %q: the term must match literally",
+					tc.term, len(rows), rows, tc.want)
+			}
+		})
+	}
+}
+
 // TestListProjectsPageKeepsPinnedFirstAndCountsTotal pins the paging contract
 // the project table relies on: the pinned project leads whatever the sort key
 // and direction are, the same search decides both the page and the total, and

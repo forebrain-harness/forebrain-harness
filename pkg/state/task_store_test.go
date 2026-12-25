@@ -376,6 +376,35 @@ func TestListTasksPageLatestExecutionsAndFilters(t *testing.T) {
 	}
 }
 
+// TestTaskSearchMatchesLiterally is the task list's half of the project list's
+// regression (TestProjectSearchMatchesLiterally): the search term is a pattern
+// to LIKE, so "alpha_1" must not reach the alphaX1 decoy and "%" must not reach
+// every task. The decoys match against the pattern a raw term would build.
+func TestTaskSearchMatchesLiterally(t *testing.T) {
+	ctx := context.Background()
+	projects, _, batch := newTaskStoreForTest(t)
+	for _, title := range []string{"alpha_1", "alphaX1", "beta", "100% full"} {
+		if _, err := projects.CreateTask(ctx, Task{ProjectID: batch.ID, Title: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, term, want string }{
+		{"underscore", "alpha_1", "alpha_1"},
+		{"percent", "%", "100% full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, _, err := projects.ListTasksPage(ctx, batch.ID, ListTasksOptions{Search: tc.term}, 50, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Title != tc.want {
+				t.Fatalf("search %q returned %d rows (%v), want only the task titled %q: the term must match literally",
+					tc.term, len(rows), rows, tc.want)
+			}
+		})
+	}
+}
+
 func TestListTaskExecutionsPage(t *testing.T) {
 	ctx := context.Background()
 	projects, sessions, batch := newTaskStoreForTest(t)
