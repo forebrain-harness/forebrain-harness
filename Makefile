@@ -72,7 +72,7 @@ PDFIUM_RPATH := -Wl,-rpath,$(PDFIUM_DIR)/lib
 endif
 export CGO_LDFLAGS := -L$(PDFIUM_DIR)/lib -lpdfium $(PDFIUM_RPATH) $(CGO_LDFLAGS)
 
-.PHONY: all ui chrome libtokenizers pdfium pdfium-fonts console-fonts build test hooks docker release clean
+.PHONY: all ui chrome libtokenizers pdfium pdfium-fonts console-fonts build test test-web test-all hooks docker release clean
 
 all: build
 
@@ -154,6 +154,14 @@ endif
 
 test: libtokenizers pdfium pdfium-fonts
 	$(TEST_ENV) CGO_ENABLED=1 go test -tags fts5 -timeout 30m ./... -count=1
+
+## test-web: install the frontend workspace and run its typecheck, unit
+## tests and build (the same four commands the CI frontend job runs).
+test-web:
+	cd frontend && pnpm install && pnpm typecheck && pnpm test && pnpm build
+
+## test-all: the whole repository's tests, the Go suite and the frontend's.
+test-all: test test-web
 
 ## hooks: point git at this repository's hooks (commit title check + DCO
 ## sign-off). A developer choice: installing them equals agreeing to the DCO.
