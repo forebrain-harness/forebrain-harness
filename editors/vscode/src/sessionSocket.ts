@@ -98,7 +98,6 @@ export class SessionSocket {
   async open(): Promise<void> {
     if (this.closed) throw new Error('the session socket is closed');
     if (this.ready) return;
-    const opened = new Promise<void>((resolve, reject) => this.opening.push({ resolve, reject }));
     const answer = await this.options.server.request<{ socket: number }>('ws.open', undefined);
     if (this.closed) throw new Error('the session socket is closed');
     this.socketId = answer.socket;
@@ -113,6 +112,10 @@ export class SessionSocket {
         else this.markDown();
       }
     });
+    // Parked only once ws.open has answered: a failed request throws out of
+    // open() and must leave neither a waiter for a later markUp to resolve nor
+    // a promise nobody settles.
+    const opened = new Promise<void>((resolve, reject) => this.opening.push({ resolve, reject }));
     this.markUp();
     return opened;
   }

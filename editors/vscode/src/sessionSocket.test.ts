@@ -8,11 +8,14 @@ class FakeServer {
   readonly notes: { method: string; params: any }[] = [];
   /** When set, every `ws.send` rejects the way a dropped link does. */
   failSends = false;
+  /** When set, `ws.open` rejects the way a dropped link does. */
+  failOpens = false;
   private readonly listeners = new Set<(note: { method: string; params: any }) => void>();
 
   async request(method: string, params?: unknown): Promise<any> {
     this.sent.push({ method, params });
     if (method === 'ws.open') {
+      if (this.failOpens) throw new Error('the link is down');
       this.notify('ws.state', { socket: 1, up: true });
       return { socket: 1 };
     }
@@ -141,4 +144,19 @@ test('the four busy refusal codes are recognised, any other code is not', () => 
   for (const code of ['', 'session_not_found', 'turn_refused']) {
     assert.equal(isBusyRefusal(code), false, JSON.stringify(code));
   }
+});
+
+test('an open() whose ws.open fails rejects and leaves nothing parked for the next open', async () => {
+  const { socket, server, links } = makeHarness();
+  server.failOpens = true;
+  await assert.rejects(socket.open(), /the link is down/);
+  await assert.rejects(socket.open(), /the link is down/);
+  const parked = (socket as unknown as { opening: unknown[] }).opening;
+  assert.equal(parked.length, 0, 'a failed open leaves no waiter behind');
+  assert.deepEqual(links, [], 'the link never reported up');
+  server.failOpens = false;
+  await socket.open();
+  assert.deepEqual(links, [true]);
+  assert.equal((socket as unknown as { opening: unknown[] }).opening.length, 0);
+  await socket.close();
 });
