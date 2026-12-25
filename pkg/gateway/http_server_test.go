@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -880,5 +882,63 @@ func TestServeSPAStaticAssetCaching(t *testing.T) {
 		if rr.Body.String() != c.wantBody {
 			t.Fatalf("%s: body=%q want %q", c.path, rr.Body.String(), c.wantBody)
 		}
+		if got := rr.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+			t.Fatalf("%s: Vary=%q want Accept-Encoding", c.path, got)
+		}
+	}
+}
+
+// TestServeSPAGzipNegotiation verifies that text assets are gzip-compressed
+// only when the client asks for it, and stay intact otherwise.
+func TestServeSPAGzipNegotiation(t *testing.T) {
+	asset := strings.Repeat("console.log('hashed asset');\n", 64)
+	fsys := fstest.MapFS{
+		"index.html":         {Data: []byte("<!doctype html><title>ui</title>")},
+		"assets/app-HASH.js": {Data: []byte(asset)},
+	}
+
+	compressed := httptest.NewRequest(http.MethodGet, "/assets/app-HASH.js", nil)
+	compressed.Header.Set("Accept-Encoding", "gzip")
+	rr := httptest.NewRecorder()
+	serveSPA(rr, compressed, fsys)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("gzip request: code=%d want 200", rr.Code)
+	}
+	if got := rr.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding=%q want gzip", got)
+	}
+	if got := rr.Header().Get("Content-Length"); got != strconv.Itoa(rr.Body.Len()) {
+		t.Fatalf("Content-Length=%q want %d", got, rr.Body.Len())
+	}
+	if got := rr.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+		t.Fatalf("Vary=%q want Accept-Encoding", got)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(rr.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	if string(out) != asset {
+		t.Fatalf("decompressed body differs from source (%d vs %d bytes)", len(out), len(asset))
+	}
+
+	identity := httptest.NewRequest(http.MethodGet, "/assets/app-HASH.js", nil)
+	identity.Header.Set("Accept-Encoding", "identity")
+	rr = httptest.NewRecorder()
+	serveSPA(rr, identity, fsys)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("identity request: code=%d want 200", rr.Code)
+	}
+	if got := rr.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("Content-Encoding=%q want none for identity", got)
+	}
+	if rr.Body.String() != asset {
+		t.Fatalf("uncompressed body differs from source (%d vs %d bytes)", rr.Body.Len(), len(asset))
+	}
+	if got := rr.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+		t.Fatalf("Vary=%q want Accept-Encoding", got)
 	}
 }

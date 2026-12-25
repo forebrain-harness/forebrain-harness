@@ -2,18 +2,22 @@
 package gateway
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"embed"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -522,6 +526,10 @@ func serveSPA(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
 					// index.html names the current hashes: it must be revalidated.
 					w.Header().Set("Cache-Control", "no-cache")
 				}
+				w.Header().Add("Vary", "Accept-Encoding")
+				if serveGzipped(w, r, fsys, name, st.Size()) {
+					return
+				}
 				http.ServeFileFS(w, r, fsys, name)
 				return
 			}
@@ -537,8 +545,68 @@ func serveSPA(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Add("Vary", "Accept-Encoding")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if clientAcceptsGzip(r) && len(index) >= minGzipBytes {
+		writeGzip(w, "text/html; charset=utf-8", index)
+		return
+	}
 	_, _ = w.Write(index)
+}
+
+const minGzipBytes = 1024
+
+// gzipExtensions are the text assets worth compressing. Everything else under
+// assets/ (images, fonts, wasm) is already compressed or not worth the CPU.
+var gzipExtensions = map[string]bool{
+	".js":   true,
+	".css":  true,
+	".html": true,
+	".svg":  true,
+	".json": true,
+	".map":  true,
+}
+
+func clientAcceptsGzip(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+}
+
+// serveGzipped writes name from fsys compressed when the client accepts gzip
+// and the file is a text asset of at least minGzipBytes. It reports whether it
+// answered the request; false leaves the caller to serve the raw file.
+func serveGzipped(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string, size int64) bool {
+	if !clientAcceptsGzip(r) || size < minGzipBytes || !gzipExtensions[strings.ToLower(path.Ext(name))] {
+		return false
+	}
+	data, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return false
+	}
+	ctype := mime.TypeByExtension(path.Ext(name))
+	if ctype == "" {
+		ctype = http.DetectContentType(data)
+	}
+	writeGzip(w, ctype, data)
+	return true
+}
+
+// writeGzip sets the encoding headers and writes data gzip-compressed, with an
+// explicit Content-Length so net/http does not fall back to chunked encoding.
+func writeGzip(w http.ResponseWriter, ctype string, data []byte) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		http.Error(w, "compress failed", http.StatusInternalServerError)
+		return
+	}
+	if err := zw.Close(); err != nil {
+		http.Error(w, "compress failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	_, _ = w.Write(buf.Bytes())
 }
 
 // cleanFSPath converts a request path to an fs.FS path ("api/x"), rejecting
