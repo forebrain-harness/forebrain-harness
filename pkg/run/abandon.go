@@ -55,7 +55,7 @@ func AbandonParkedRun(ctx context.Context, ctl *Controller, runs *state.RunStore
 		)
 		if err != nil {
 			ctl.Finish(runID)
-			slog.Error("parked run abandon could not be persisted", "run_id", runID, "err", err)
+			slog.ErrorContext(ctx, "parked run abandon could not be persisted", "run_id", runID, "err", err)
 			return false
 		}
 	}
