@@ -3,6 +3,7 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -242,6 +243,61 @@ func TestTodoSaveWriteError(t *testing.T) {
 	}
 	if err := Save(tmpDir, "blocked", List{Items: []Item{{ID: "1"}}}); err == nil {
 		t.Fatal("expected write error")
+	}
+}
+
+// A checklist write replaces the file through a sibling temp file, so the
+// directory must hold no temp file once Save has returned, and a Save that
+// cannot be written must leave the checklist already on disk untouched.
+func TestTodoSaveLeavesNoTempFileBehind(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := Save(tmpDir, "tmp_clean", List{Items: []Item{{ID: "1", Content: "step"}}}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	dir := filepath.Dir(todoPath(tmpDir, "tmp_clean"))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read todo dir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("temp file left behind after Save: %s", e.Name())
+		}
+	}
+	if len(entries) != 1 {
+		t.Fatalf("todo dir holds %d entries, want only the checklist", len(entries))
+	}
+}
+
+func TestTodoSaveFailsAndKeepsTheOldFileWhenTheDirIsUnwritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("0o500 does not stop writes on Windows")
+	}
+	tmpDir := t.TempDir()
+	sid := "unwritable"
+	if err := Save(tmpDir, sid, List{Items: []Item{{ID: "1", Content: "step", Status: StatusPending}}}); err != nil {
+		t.Fatalf("seed Save: %v", err)
+	}
+	p := todoPath(tmpDir, sid)
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read todo file: %v", err)
+	}
+	dir := filepath.Dir(p)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod todo dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	if err := Save(tmpDir, sid, List{Items: []Item{{ID: "2", Content: "other", Status: StatusCompleted}}}); err == nil {
+		t.Fatal("Save into a read-only todo directory reported success")
+	}
+	after, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("the failed write lost the checklist: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("checklist changed under a failed write:\n%s\nwant:\n%s", after, before)
 	}
 }
 

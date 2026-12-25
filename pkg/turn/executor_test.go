@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -164,6 +165,44 @@ func TestBuildInitPromptExistingFile(t *testing.T) {
 	p := buildInitPrompt("/repo/FOREBRAIN.md", true)
 	require.True(t, strings.Contains(p, "improve the existing FOREBRAIN.md"))
 	require.True(t, strings.Contains(p, "First read the current FOREBRAIN.md"))
+}
+
+// A /plan that cannot write the mode file must say so: answering "Plan mode is
+// on" would leave the surface working in plan mode over a session the store
+// still records as agent, and starting the turn would run the whole turn on
+// that lie.
+func TestSlashPlanReportsASwitchThatCouldNotBeWritten(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("0o500 does not stop writes on Windows")
+	}
+	root := t.TempDir()
+	modes := filepath.Join(root, "state", "modes")
+	require.NoError(t, os.MkdirAll(modes, 0o755))
+	require.NoError(t, os.Chmod(modes, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(modes, 0o755) })
+
+	ctx := Context{
+		CommandContext: context.Background(),
+		StateRoot:      root,
+		SessionID:      "s1",
+		Surface:        SurfaceTUI,
+	}
+
+	t.Run("bare /plan", func(t *testing.T) {
+		res := Execute(ctx, "/plan")
+		require.True(t, res.Handled)
+		require.False(t, res.ModeChanged)
+		require.NotContains(t, res.Reply, "Plan mode is on")
+		require.Contains(t, res.Reply, "Plan mode could not be switched on")
+	})
+
+	t.Run("/plan with a description does not start the turn", func(t *testing.T) {
+		res := Execute(ctx, "/plan add a retry knob")
+		require.True(t, res.Handled)
+		require.False(t, res.ModeChanged)
+		require.False(t, res.ShouldContinueRun)
+		require.Contains(t, res.Reply, "Plan mode could not be switched on")
+	})
 }
 
 // fakeNewSessionStore records the id/title pairs passed to Ensure.

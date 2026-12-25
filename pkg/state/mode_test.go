@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -342,6 +343,61 @@ func TestSet_DefaultsEmptyMode(t *testing.T) {
 	}
 	if st.Mode != ModeAgent {
 		t.Fatalf("empty mode stored as %q, want %q", st.Mode, ModeAgent)
+	}
+}
+
+// A mode write replaces the file through a sibling temp file, so the directory
+// must hold no temp file once Set has returned, and a Set that cannot be
+// written must leave the mode file that was already there untouched.
+func TestSetLeavesNoTempFileBehind(t *testing.T) {
+	tmp := t.TempDir()
+	if err := Set(tmp, "tmp_clean", State{Mode: ModePlan}); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	dir := filepath.Dir(modePath(tmp, "tmp_clean"))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read mode dir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("temp file left behind after Set: %s", e.Name())
+		}
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(modePath(tmp, "tmp_clean")) {
+		t.Fatalf("mode dir holds %v, want only the mode file", entries)
+	}
+}
+
+func TestSetFailsAndKeepsTheOldFileWhenTheModeDirIsUnwritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("0o500 does not stop writes on Windows")
+	}
+	tmp := t.TempDir()
+	sid := "unwritable"
+	if err := Set(tmp, sid, State{Mode: ModePlan}); err != nil {
+		t.Fatalf("seed Set: %v", err)
+	}
+	p := modePath(tmp, sid)
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read mode file: %v", err)
+	}
+	dir := filepath.Dir(p)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod mode dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	if err := Set(tmp, sid, State{Mode: ModeAgent}); err == nil {
+		t.Fatal("Set into a read-only mode directory reported success")
+	}
+	after, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("the failed write lost the mode file: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("mode file changed under a failed write:\n%s\nwant:\n%s", after, before)
 	}
 }
 
