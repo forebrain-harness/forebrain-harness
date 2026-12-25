@@ -127,7 +127,7 @@ PY
   echo "serving: provider=$mode port=$PORT home=$HOME_DIR"
 }
 
-cmd_start() { # start [hang|stream|reply|usage|drip|toolcall|ask|shell|multishell|streamtools|tool|limit|subagent-limit|subagent-steer|subagent-ask|plan-review] [answer-text] [drip-delay]
+cmd_start() { # start [hang|stream|reply|usage|drip|toolcall|ask|shell|multishell|streamtools|streamapprove|tool|limit|netdrop|subagent-continue|subagent-limit|subagent-steer|subagent-ask|subagent-background|plan-review|gemini|lengthcontinue|stopcut|overflow-usage|goal] [answer-text] [drip-delay]
   local mode="${1:-hang}"
   cmd_serve "$@"
 
@@ -334,7 +334,7 @@ case "${1:-}" in
   *) cat >&2 <<USAGE
 usage: driver.sh <command>
   build                  build the binary into $WORK
-  start [hang|stream|reply|usage|drip|toolcall|ask|shell|multishell|streamtools|tool|limit|subagent-limit|subagent-steer|subagent-ask|plan-review] [answer-text] [drip-delay]
+  start [hang|stream|reply|usage|drip|toolcall|ask|shell|multishell|streamtools|streamapprove|tool|limit|netdrop|subagent-continue|subagent-limit|subagent-steer|subagent-ask|subagent-background|plan-review|gemini|lengthcontinue|stopcut|overflow-usage|goal] [answer-text] [drip-delay]
                          launch the TUI against a fake provider (default: hang)
                          drip = stream word by word; the only mode that proves
                          streaming actually renders
@@ -354,6 +354,17 @@ usage: driver.sh <command>
                          real approval overlay appears
                          ask = a two-question user_interaction call, so the real
                          question form with its Other field appears
+                        subagent-continue = the main agent dispatches a
+                        subagent_run probe on FAKE_SUBAGENT_TYPE (default
+                        plan; explore is recognised too — needs
+                        ENABLE_SUBAGENT=1); the subagent answers the round
+                        its last user message asks for (ROUND1 the first
+                        time, ROUND2 for a message carrying
+                        CONTINUE-THE-TASK); the request carrying the result
+                        continues the same task_id with subagent_continue,
+                        and the request carrying that result ends the turn
+                        with "primary done: continuation returned round
+                        two", or "... was refused"
                         subagent-limit = the main agent dispatches a
                         general-purpose probe (needs ENABLE_SUBAGENT=1); the
                         subagent's own request is refused with a usage-limit 429
@@ -380,12 +391,25 @@ usage: driver.sh <command>
                         in the subagent's view; answering it (Enter) resumes the
                         subagent, which finishes with a fixed line (the
                         answer-text argument is unused)
+                        subagent-background = the main agent dispatches a
+                        general-purpose probe (needs ENABLE_SUBAGENT=1) with
+                        subagent_send, so nobody waits on it, and ends its
+                        turn; the subagent's own request sends one delta and
+                        hangs, so its roster row keeps reading "running" under
+                        the turn's "Worked for" line — Down, Down, x must stop
+                        it ("You stopped the general-purpose subagent", the
+                        card's tally "1 cancelled", a subagent_ended event)
                         plan-review = the planner enters plan mode, submits a
                         plan, a reviewer answers a verdict, the engine delivers
                         that review back to the planner and it submits the plan
                         again — the second approval is the one showing the
                         review's conclusion line (plan 382); the answer-text
                         argument is unused
+                         Every mode, with what to use it to test, is the mode
+                         table in SKILL.md; the modes without a block above
+                         (streamapprove, netdrop, gemini, lengthcontinue,
+                         stopcut, overflow-usage, goal) are described only
+                         there
                          RESUME_ID=<session> resumes that session instead of
                          starting a new one (does not reset the home)
                          ENABLE_SUBAGENT=1 enables the subagent tools

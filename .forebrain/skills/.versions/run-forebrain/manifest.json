@@ -1,6 +1,6 @@
 {
   "name": "run-forebrain",
-  "current": 2,
+  "current": 3,
   "versions": [
     {
       "v": 1,
@@ -22,7 +22,17 @@
         "added": 6,
         "removed": 2
       }
+    },
+    {
+      "v": 3,
+      "at": "2026-12-25T01:17:06Z",
+      "kind": "published",
+      "note": "Sync the draft with the formal directory (.forebrain/skills paths, subagent-continue mode); add the subagent-background mode for the roster's x stopping a background subagent after the turn ended; complete driver.sh's usage list and SKILL.md's mode table to all 25 provider modes",
+      "stat": {
+        "files": 10,
+        "added": 225,
+        "removed": 15
+      }
     }
-  ],
-  "draft_base": 2
+  ]
 }

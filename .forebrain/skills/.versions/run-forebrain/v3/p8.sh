@@ -63,7 +63,7 @@ agents:
       enable_subagent: true
 YAML
 
-  printf '%s' "$DEEPSEEK_API_KEY" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-flash "https://api.deepseek.com"
+  printf '%s' "$DEEPSEEK_API_KEY" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-flash "https://api.deepseek.com"
 
   local launch="$BIN"
   if [ -n "${RESUME_ID:-}" ]; then launch="$BIN resume $RESUME_ID"; fi

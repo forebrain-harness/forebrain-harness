@@ -107,6 +107,16 @@ Modes:
           subagent done" — the answer-text argument is unused in this mode;
           the conversation's later requests answer "primary done".
           Needs ENABLE_SUBAGENT=1.
+  subagent-background
+          drive "a background subagent outlives the turn that dispatched
+          it, and the agent roster's x stops it". The conversation's first
+          request dispatches the general-purpose probe with subagent_send,
+          which nobody waits on, and its later requests answer "primary
+          done", so the primary turn ends while the subagent still runs. The
+          subagent's own request sends one delta and then hangs: its roster
+          row stays, reading "running", until the roster's x cancels the
+          execution - which closes the connection under this handler.
+          Needs ENABLE_SUBAGENT=1.
   overflow-usage
           drive "a context overflow with usage, and the window the engine
           learns from it moving the compaction trigger" (plan 283 F3). Every
@@ -383,6 +393,7 @@ SUBAGENT_LIMIT_RESETS_AT = []
 SUBAGENT_LIMIT_MAIN = itertools.count()
 SUBAGENT_STEER_MAIN = itertools.count()
 SUBAGENT_ASK_MAIN = itertools.count()
+SUBAGENT_BACKGROUND_MAIN = itertools.count()
 # The "subagent-ask" mode's gate: the first option's label is far past the old
 # 5-word cap and the question carries five options, past the old 4-option cap —
 # the shapes the validator used to reject on the subagent's first attempt, and
@@ -668,6 +679,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if MODE == "subagent-ask":
             self.serve_subagent_ask(body)
+            return
+
+        if MODE == "subagent-background":
+            self.serve_subagent_background(body)
             return
 
         if MODE == "plan-review":
@@ -1236,6 +1251,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "id": "call_ask_main_0",
                     "type": "function",
                     "function": {"name": "subagent_run", "arguments": SUBAGENT_NET_PROBE_ARGS},
+                }],
+            }))
+            self.write_event(chunk(finish="tool_calls"))
+        else:
+            self.write_event(chunk(delta={"role": "assistant", "content": "primary done"}))
+            self.write_event(chunk(finish="stop"))
+        self.write_raw(b"data: [DONE]\n\n")
+        self.write_raw(b"")
+
+    def serve_subagent_background(self, body):
+        """Drive "a background subagent outlives the turn that dispatched it,
+        and the roster's x stops it", told apart by request content.
+
+        The conversation's first request dispatches the probe with
+        subagent_send, which nobody waits on; its later requests answer a
+        fixed line, so the primary turn ends while the subagent still runs.
+        The subagent's own request sends one delta and then hangs, so its
+        roster row stays "running" until the roster's x cancels the
+        execution - the context going away closes this connection.
+        """
+        system, _ = _system_and_last_user(body)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        if SUBAGENT_SYSTEM_MARK in system:
+            sys.stderr.write("SUBAGENT-BACKGROUND holding the subagent\n")
+            sys.stderr.flush()
+            self.write_event(chunk(delta={"role": "assistant", "content": "probe still working"}))
+            while True:
+                time.sleep(3600)
+        elif next(SUBAGENT_BACKGROUND_MAIN) == 0:
+            self.write_event(chunk(delta={
+                "role": "assistant",
+                "content": "delegating the probe in the background",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_background_0",
+                    "type": "function",
+                    "function": {"name": "subagent_send", "arguments": SUBAGENT_NET_PROBE_ARGS},
                 }],
             }))
             self.write_event(chunk(finish="tool_calls"))

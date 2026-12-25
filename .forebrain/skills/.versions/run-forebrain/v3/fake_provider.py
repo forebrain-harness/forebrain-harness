@@ -58,6 +58,17 @@ Modes:
           teaching the harness about that tool. FAKE_REPLY_DELAY=<seconds> holds
           the plain-text replies that follow the script, which is how to keep a
           queued steer in flight.
+  subagent-continue
+          drive "a subagent runs, finishes, and the primary continues it".
+          The subagent is recognised by its system prompt (plan or explore) and
+          answered by the round its last user message asks for: the first round
+          answers with the round-one report, a follow-up carrying
+          CONTINUE-THE-TASK with the round-two report. The conversation's first
+          request dispatches subagent_run on FAKE_SUBAGENT_TYPE (default plan);
+          the request carrying its result continues it with subagent_continue
+          on the same task_id; the request carrying that result ends the turn,
+          saying whether the continuation round actually returned ROUND2.
+          Needs ENABLE_SUBAGENT=1.
   subagent-limit
           drive "a subagent hits the usage limit" and what each kind of
           dispatch does about it, told apart by request content. The
@@ -95,6 +106,16 @@ Modes:
           the subagent, which finishes with the fixed line "answer received,
           subagent done" — the answer-text argument is unused in this mode;
           the conversation's later requests answer "primary done".
+          Needs ENABLE_SUBAGENT=1.
+  subagent-background
+          drive "a background subagent outlives the turn that dispatched
+          it, and the agent roster's x stops it". The conversation's first
+          request dispatches the general-purpose probe with subagent_send,
+          which nobody waits on, and its later requests answer "primary
+          done", so the primary turn ends while the subagent still runs. The
+          subagent's own request sends one delta and then hangs: its roster
+          row stays, reading "running", until the roster's x cancels the
+          execution - which closes the connection under this handler.
           Needs ENABLE_SUBAGENT=1.
   overflow-usage
           drive "a context overflow with usage, and the window the engine
@@ -372,6 +393,7 @@ SUBAGENT_LIMIT_RESETS_AT = []
 SUBAGENT_LIMIT_MAIN = itertools.count()
 SUBAGENT_STEER_MAIN = itertools.count()
 SUBAGENT_ASK_MAIN = itertools.count()
+SUBAGENT_BACKGROUND_MAIN = itertools.count()
 # The "subagent-ask" mode's gate: the first option's label is far past the old
 # 5-word cap and the question carries five options, past the old 4-option cap —
 # the shapes the validator used to reject on the subagent's first attempt, and
@@ -416,6 +438,23 @@ def _prompt_estimate(body):
         if isinstance(content, str):
             total += len(content)
     return total // 4
+
+
+def _subagent_continue_tool_results(body):
+    """Every tool-result message's text, in request order."""
+    try:
+        messages = json.loads(body).get("messages") or []
+    except Exception:
+        return []
+    out = []
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+        out.append(content if isinstance(content, str) else "")
+    return out
 
 
 def _has_tool_result(body):
@@ -626,6 +665,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.serve_goal(body)
             return
 
+        if MODE == "subagent-continue":
+            self.serve_subagent_continue(body)
+            return
+
         if MODE == "subagent-limit":
             self.serve_subagent_limit(body)
             return
@@ -636,6 +679,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if MODE == "subagent-ask":
             self.serve_subagent_ask(body)
+            return
+
+        if MODE == "subagent-background":
+            self.serve_subagent_background(body)
             return
 
         if MODE == "plan-review":
@@ -889,6 +936,99 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.write_raw(b"data: [DONE]\n\n")
         self.write_raw(b"")
 
+    def serve_subagent_continue(self, body):
+        """Drive "a subagent runs, finishes, and the primary continues it".
+
+        The subagent is recognised by its system prompt (plan or explore) and
+        answered by the round its last user message asks for: the first round
+        answers with the round-one report, a follow-up carrying CONTINUE-THE-TASK
+        with the round-two report. The conversation's first request dispatches
+        subagent_run on FAKE_SUBAGENT_TYPE (default plan); the request carrying
+        its result continues it with subagent_continue on the same task_id; the
+        request carrying that result ends the turn, saying whether the
+        continuation round actually returned ROUND2.
+        """
+        system, last_user = _system_and_last_user(body)
+        kind = None
+        if "You are a plan subagent" in system:
+            kind = "plan"
+        elif "You are an explore subagent" in system:
+            kind = "explore"
+        if kind is not None:
+            if "CONTINUE-THE-TASK" in last_user:
+                sys.stderr.write("SUBAGENT-CONTINUE %s round 2 answered\n" % kind)
+                sys.stderr.flush()
+                self.answer_text("ROUND2-%s: addressed the follow-up" % kind.upper())
+            else:
+                sys.stderr.write("SUBAGENT-CONTINUE %s round 1 answered\n" % kind)
+                sys.stderr.flush()
+                self.answer_text("ROUND1-%s: first round report" % kind.upper())
+            return
+
+        if not _is_turn_request(body) and _request_tool_count(body) == 0:
+            self.serve_background(body)
+            return
+
+        results = _subagent_continue_tool_results(body)
+        if not results:
+            kind = os.environ.get("FAKE_SUBAGENT_TYPE", "plan")
+            sys.stderr.write("SUBAGENT-CONTINUE main dispatched subagent_type=%s\n" % kind)
+            sys.stderr.flush()
+            args = json.dumps({"title": "probe", "task": "do the task", "subagent_type": kind})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.write_event(chunk(delta={
+                "role": "assistant",
+                "content": "dispatching the probe",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_continue_0",
+                    "type": "function",
+                    "function": {"name": "subagent_run", "arguments": args},
+                }],
+            }))
+            self.write_event(chunk(finish="tool_calls"))
+            self.write_raw(b"data: [DONE]\n\n")
+            self.write_raw(b"")
+            return
+
+        last = results[-1]
+        if '"task_id"' in last and '"agent_type"' in last and '"record"' not in last:
+            task_id = None
+            try:
+                task_id = json.loads(last).get("task_id")
+            except Exception:
+                task_id = None
+            sys.stderr.write("SUBAGENT-CONTINUE main continues task_id=%s\n" % task_id)
+            sys.stderr.flush()
+            args = json.dumps({"task_id": task_id, "message": "CONTINUE-THE-TASK: finish what is left"})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.write_event(chunk(delta={
+                "role": "assistant",
+                "content": "continuing the probe",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_continue_1",
+                    "type": "function",
+                    "function": {"name": "subagent_continue", "arguments": args},
+                }],
+            }))
+            self.write_event(chunk(finish="tool_calls"))
+            self.write_raw(b"data: [DONE]\n\n")
+            self.write_raw(b"")
+            return
+
+        flat = " ".join(last.split())
+        sys.stderr.write("SUBAGENT-CONTINUE main saw continue result: %s\n" % flat[:500])
+        sys.stderr.flush()
+        text = "primary done: continuation returned round two" if "ROUND2-" in last else "primary done: continuation was refused"
+        self.answer_text(text)
+
     def serve_subagent_limit(self, body):
         """Drive "a subagent hits the usage limit", told apart by request
         content rather than request order.
@@ -1111,6 +1251,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "id": "call_ask_main_0",
                     "type": "function",
                     "function": {"name": "subagent_run", "arguments": SUBAGENT_NET_PROBE_ARGS},
+                }],
+            }))
+            self.write_event(chunk(finish="tool_calls"))
+        else:
+            self.write_event(chunk(delta={"role": "assistant", "content": "primary done"}))
+            self.write_event(chunk(finish="stop"))
+        self.write_raw(b"data: [DONE]\n\n")
+        self.write_raw(b"")
+
+    def serve_subagent_background(self, body):
+        """Drive "a background subagent outlives the turn that dispatched it,
+        and the roster's x stops it", told apart by request content.
+
+        The conversation's first request dispatches the probe with
+        subagent_send, which nobody waits on; its later requests answer a
+        fixed line, so the primary turn ends while the subagent still runs.
+        The subagent's own request sends one delta and then hangs, so its
+        roster row stays "running" until the roster's x cancels the
+        execution - the context going away closes this connection.
+        """
+        system, _ = _system_and_last_user(body)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        if SUBAGENT_SYSTEM_MARK in system:
+            sys.stderr.write("SUBAGENT-BACKGROUND holding the subagent\n")
+            sys.stderr.flush()
+            self.write_event(chunk(delta={"role": "assistant", "content": "probe still working"}))
+            while True:
+                time.sleep(3600)
+        elif next(SUBAGENT_BACKGROUND_MAIN) == 0:
+            self.write_event(chunk(delta={
+                "role": "assistant",
+                "content": "delegating the probe in the background",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_background_0",
+                    "type": "function",
+                    "function": {"name": "subagent_send", "arguments": SUBAGENT_NET_PROBE_ARGS},
                 }],
             }))
             self.write_event(chunk(finish="tool_calls"))

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Acceptance for the MCP startup work, on the real TUI binary.
 #
-# It mirrors .claude/skills/run-forebrain/driver.sh: same isolated FOREBRAIN_HOME, same
+# It mirrors .forebrain/skills/run-forebrain/driver.sh: same isolated FOREBRAIN_HOME, same
 # fake provider, same tmux capture. The one difference is the configuration it
 # writes, which is the point — the TUI has to be driven with an MCP server that
 # does not answer, because that is the case this work is about.
@@ -38,7 +38,7 @@ cmd_build() {
 }
 
 start_provider() {
-  python3 "$REPO/.claude/skills/run-forebrain/fake_provider.py" "${1:-hang}" "$PORT" FAKE_ANSWER 0.6 \
+  python3 "$REPO/.forebrain/skills/run-forebrain/fake_provider.py" "${1:-hang}" "$PORT" FAKE_ANSWER 0.6 \
     > "$WORK/provider.log" 2>&1 &
   echo $! > "$WORK/provider.pid"
   local i
@@ -95,7 +95,7 @@ YAML
 
   # Models live in the state database's model table, not the yaml (plans
   # 262/315); seed the fake provider's row the same way driver.sh does.
-  printf '%s' "sk-local-fake" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-chat "http://127.0.0.1:$PORT"
+  printf '%s' "sk-local-fake" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-chat "http://127.0.0.1:$PORT"
 
   start_provider "${2:-hang}"
 
