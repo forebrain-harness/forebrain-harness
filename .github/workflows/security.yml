@@ -1,9 +1,9 @@
 name: Security
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -28,4 +28,29 @@ jobs:
           scripts/fetch-pdfium.sh
           echo "PKG_CONFIG_PATH=$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)" >> "$GITHUB_ENV"
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        # The scanner is pinned so a new scanner release cannot turn an
+        # unrelated change red.
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # The frontend's runtime dependency graph is audited on every change, not
+  # only when Dependabot opens its weekly bump: a high advisory that lands in
+  # between two bumps has to fail the pull request that would ship it.
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Third-party actions are pinned to a full commit SHA; Dependabot
+      # updates the pin together with the trailing version comment.
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10.24.0
+      - name: pnpm audit --prod --audit-level=high
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm audit --prod --audit-level=high
