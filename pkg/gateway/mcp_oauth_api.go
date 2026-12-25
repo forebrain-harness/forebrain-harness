@@ -25,6 +25,13 @@ type gatewayMcpPKCE struct {
 	ExpiresUnix  int64
 }
 
+// mcpPKCEStateCap caps how many pending authorizations the gateway keeps. Most
+// of them are abandoned — the browser tab is closed, the user walks away — and
+// an abandoned entry is never taken, so without a bound the table would grow
+// for the life of the process. 128 is far more than the handful a person starts
+// at once, so eviction never reaches a flow still waiting for its callback.
+const mcpPKCEStateCap = 128
+
 func (s *Server) mcpPKCEPut(state string, e gatewayMcpPKCE) {
 	if s == nil {
 		return
@@ -34,7 +41,29 @@ func (s *Server) mcpPKCEPut(state string, e gatewayMcpPKCE) {
 	if s.mcpOAuthPKCE == nil {
 		s.mcpOAuthPKCE = make(map[string]gatewayMcpPKCE)
 	}
+	// A pending authorization expires (the flow allows 15 minutes); once it
+	// has, no callback can complete it, so it is dropped before the new entry
+	// goes in.
+	now := time.Now().Unix()
+	for k, v := range s.mcpOAuthPKCE {
+		if v.ExpiresUnix > 0 && v.ExpiresUnix < now {
+			delete(s.mcpOAuthPKCE, k)
+		}
+	}
 	s.mcpOAuthPKCE[state] = e
+	// Whatever outlived its expiry by a second still cannot exceed the cap:
+	// the entry closest to expiring goes first.
+	for len(s.mcpOAuthPKCE) > mcpPKCEStateCap {
+		var oldest string
+		var oldestAt int64
+		first := true
+		for k, v := range s.mcpOAuthPKCE {
+			if first || v.ExpiresUnix < oldestAt {
+				oldest, oldestAt, first = k, v.ExpiresUnix, false
+			}
+		}
+		delete(s.mcpOAuthPKCE, oldest)
+	}
 }
 
 func (s *Server) mcpPKCETake(state string) (gatewayMcpPKCE, bool) {
