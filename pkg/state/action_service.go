@@ -376,7 +376,9 @@ func (s *ActionService) ApproveWithAnswer(ctx context.Context, id, reason, answe
 		return nil, err
 	}
 	n, err := res.RowsAffected()
-	_ = err
+	if err != nil {
+		return nil, err
+	}
 	if n == 0 {
 		return nil, ErrNotPending
 	}
@@ -398,7 +400,9 @@ func (s *ActionService) Deny(ctx context.Context, id string, reason string) (*Ac
 		return nil, err
 	}
 	n, err := res.RowsAffected()
-	_ = err
+	if err != nil {
+		return nil, err
+	}
 	if n == 0 {
 		return nil, ErrNotPending
 	}
@@ -424,7 +428,9 @@ func (s *ActionService) DenyWithAnswer(ctx context.Context, id, reason, answerJS
 		return nil, err
 	}
 	n, err := res.RowsAffected()
-	_ = err
+	if err != nil {
+		return nil, err
+	}
 	if n == 0 {
 		return nil, ErrNotPending
 	}
@@ -450,7 +456,9 @@ func (s *ActionService) Cancel(ctx context.Context, id string, reason string) (*
 		return nil, err
 	}
 	n, err := res.RowsAffected()
-	_ = err
+	if err != nil {
+		return nil, err
+	}
 	if n == 0 {
 		return nil, ErrNotPending
 	}
@@ -578,7 +586,9 @@ func (s *ActionService) DenyIfPending(ctx context.Context, id, reason string) (b
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	_ = err
+	if err != nil {
+		return false, err
+	}
 	return n > 0, nil
 }
 

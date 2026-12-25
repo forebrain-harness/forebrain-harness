@@ -270,6 +270,46 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 }
 
+// TestSettleWithAnswerChecksRowsAffected pins the three writes that settle a
+// pending action while recording an answer: a driver error from RowsAffected
+// is now reported as itself, so the matched row count is the only thing that
+// makes a settle ErrNotPending — a settled action still returns the action,
+// and a second settle is still refused.
+func TestSettleWithAnswerChecksRowsAffected(t *testing.T) {
+	ctx := context.Background()
+	svc := &ActionService{DB: openActionsDB(t)}
+
+	approveTarget, err := svc.CreatePending(ctx, "conv", "approve-answer", nil)
+	if err != nil {
+		t.Fatalf("CreatePending approve error: %v", err)
+	}
+	approved, err := svc.ApproveWithAnswer(ctx, approveTarget.ID, " yes ", `{"scope":"session"}`)
+	if err != nil {
+		t.Fatalf("ApproveWithAnswer error: %v", err)
+	}
+	if approved.Status != ActionApproved || approved.AnswerJSON != `{"scope":"session"}` {
+		t.Fatalf("approved=%+v", approved)
+	}
+	if _, err := svc.ApproveWithAnswer(ctx, approveTarget.ID, "again", ""); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("expected approve ErrNotPending, got %v", err)
+	}
+
+	denyTarget, err := svc.CreatePending(ctx, "conv", "deny-answer", nil)
+	if err != nil {
+		t.Fatalf("CreatePending deny error: %v", err)
+	}
+	denied, err := svc.DenyWithAnswer(ctx, denyTarget.ID, " no ", `{"engine_closed":true}`)
+	if err != nil {
+		t.Fatalf("DenyWithAnswer error: %v", err)
+	}
+	if denied.Status != ActionDenied || denied.Error != "no" || denied.AnswerJSON != `{"engine_closed":true}` {
+		t.Fatalf("denied=%+v", denied)
+	}
+	if _, err := svc.DenyWithAnswer(ctx, denyTarget.ID, "again", ""); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("expected deny ErrNotPending, got %v", err)
+	}
+}
+
 func TestServiceValidationAndErrors(t *testing.T) {
 	ctx := context.Background()
 	var nilSvc *ActionService
