@@ -4800,6 +4800,57 @@ func TestAgentRosterHotkeyStopNoOpWhenNotFocused(t *testing.T) {
 	}
 }
 
+// The conversation's turn ending does not end the subagents a dispatch left
+// running, and the roster is the one place that stops them. The idle loop
+// routes every hotkey the raw reader emits through handleIdleHotkey, so the
+// bare 'x' must be answered there too — not only on the running-turn path
+// (owner report: x on a subagent row did nothing once the turn had ended).
+func TestAgentRosterHotkeyStopCancelsSubagentWhileIdle(t *testing.T) {
+	session := &fakeSession{}
+	state := &streamState{
+		sessionID: "parent",
+		agentRoster: AgentRosterSnapshot{Rows: []AgentRosterRow{
+			{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+			{ID: "child-agent", Kind: "subagent", Label: "plan", Status: "running", SessionID: "child-session", RunID: "run-1"},
+		}},
+	}
+	renderer := NewRenderer(io.Discard, io.Discard)
+	renderer.viewportMode = true
+	// Down takes the keyboard onto the roster (cursor on the primary row), the
+	// second Down moves it onto the subagent's.
+	state.handleOverlayNav(hotkeyOverlayDown, renderer)
+	state.handleOverlayNav(hotkeyOverlayDown, renderer)
+	if !state.agentRosterFocused {
+		t.Fatal("Down must focus the roster")
+	}
+
+	if !handleIdleHotkey(context.Background(), session, renderer, state, nil, nil, hotkeyRosterStop) {
+		t.Fatal("x on a focused subagent row must be handled while idle")
+	}
+	if session.cancelSubagentQuery.AgentID != "child-agent" || session.cancelSubagentQuery.RunID != "run-1" {
+		t.Fatalf("cancel query=%#v want child-agent/run-1", session.cancelSubagentQuery)
+	}
+}
+
+// Enter/x on the roster are inert until the user has actually navigated onto
+// it: the same gate holds while idle.
+func TestAgentRosterHotkeyStopNoOpWhileIdleWhenNotFocused(t *testing.T) {
+	session := &fakeSession{}
+	state := &streamState{
+		sessionID: "parent",
+		agentRoster: AgentRosterSnapshot{Rows: []AgentRosterRow{
+			{ID: "child-agent", Kind: "subagent", Label: "plan", SessionID: "child-session", RunID: "run-1"},
+		}},
+	}
+	renderer := NewRenderer(io.Discard, io.Discard)
+
+	handleIdleHotkey(context.Background(), session, renderer, state, nil, nil, hotkeyRosterStop)
+
+	if session.cancelSubagentQuery.AgentID != "" {
+		t.Fatalf("expected no cancel when roster not focused, got %#v", session.cancelSubagentQuery)
+	}
+}
+
 // Arming the roster-stop shortcut publishes the draft the composer shows at
 // that moment. The raw reader stops on x only while its line still equals that
 // draft, so a draft typed before focusing the roster must not keep x as input

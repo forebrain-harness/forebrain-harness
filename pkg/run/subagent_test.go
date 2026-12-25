@@ -1460,6 +1460,78 @@ func TestSpawnAsyncSubagentTurnsPanicIntoDurableFailure(t *testing.T) {
 	}
 }
 
+// A background dispatch outlives the turn that made it, and the agent roster's
+// "x" is how the user stops it afterwards. The roster row carries what the
+// spawn announced — the roster key and the execution id — and the surface's
+// cancel asks the registry by that run id first (ChatSession.CancelSubagent),
+// so the stop is proven on that very query once the dispatching turn's context
+// is gone: the execution ends as cancelled, its ended event says so, its run
+// record closes as cancelled and nothing is left in the live registry.
+func TestSpawnAsyncSubagentIsStoppedFromTheRosterAfterItsTurnEnded(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	runSvc := &state.RunStore{DB: db}
+	ensureRunSessions(t, db, "session-1")
+	parent, err := runSvc.CreateRun(ctx, "session-1", "parent")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+
+	probe := &channelEventProbe{}
+	ex := &channelTestExecutor{hold: true, release: make(chan struct{}), started: make(chan struct{}, 1)}
+	// A real workspace root: the ledger and the live registry are both keyed
+	// by it, and the settled record is read back from the ledger.
+	owner := &Runner{Deps: &Deps{RunRT: runSvc, WorkspaceRoot: t.TempDir()}, SubagentExecutor: ex, Control: NewController(), Events: probe}
+	fac := Factory{AgentName: "main", Owner: owner, Home: t.TempDir()}
+	turnCtx, endTurn := context.WithCancel(toolpkg.WithRunID(llm.WithAgentSessionID(ctx, "session-1"), parent.ID))
+	entry, err := spawnAsyncSubagent(turnCtx, fac, "task-async-stop", "short title", "hold until stopped", "general-purpose", "")
+	if err != nil {
+		t.Fatalf("spawnAsyncSubagent: %v", err)
+	}
+	// The dispatching turn ends while the subagent is still running.
+	endTurn()
+	select {
+	case <-ex.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background dispatch never started running")
+	}
+	spawned := probe.ofType(event.RunEventSubagentSpawned)
+	if len(spawned) != 1 {
+		t.Fatalf("spawn events = %d, want 1", len(spawned))
+	}
+	var spawn event.SubagentSpawnedPayload
+	if err := json.Unmarshal(spawned[0].Payload, &spawn); err != nil || spawn.AgentID != entry.TaskID || spawn.ExecutionID != entry.ExecutionID {
+		t.Fatalf("spawn = %#v (err=%v), want the roster key %q and execution %q", spawn, err, entry.TaskID, entry.ExecutionID)
+	}
+
+	// What the roster row carries from that event, and the query the surface's
+	// cancel asks the registry first.
+	reg := agent.RegistryFor(fac.subagentScopeRoot())
+	if !reg.Cancel(agent.Query{RunID: spawn.ExecutionID}) {
+		t.Fatal("the roster could not stop the background subagent by its execution id")
+	}
+	if got := lastSubagentEndedStatus(t, probe); got != string(agent.StatusCancelled) {
+		t.Fatalf("ended status = %q, want cancelled", got)
+	}
+	if record := waitSubagentRecordSettled(t, fac, entry.SessionID, entry.TaskID); record.Status != agent.StatusCancelled {
+		t.Fatalf("record status = %q, want cancelled", record.Status)
+	}
+	if _, ok := reg.Get(agent.Query{TaskID: entry.TaskID}); ok {
+		t.Fatal("the stopped dispatch is still in the live registry")
+	}
+	runRecord, err := runSvc.GetRun(ctx, entry.RunID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if runRecord.Status != state.RunStatusCancelled {
+		t.Fatalf("run status = %q, want %q", runRecord.Status, state.RunStatusCancelled)
+	}
+}
+
 type namedScriptLLM struct {
 	name  string
 	calls int

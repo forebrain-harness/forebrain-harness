@@ -230,7 +230,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/tui",
-      "loc": 77493,
+      "loc": 77502,
       "fan_in": 0,
       "fan_out": 20
     },

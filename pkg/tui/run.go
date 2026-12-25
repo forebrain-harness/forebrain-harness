@@ -6614,6 +6614,15 @@ func handleIdleHotkey(ctx context.Context, session Session, renderer *Renderer, 
 		}
 		state.restoreLatestQueuedEditableSubmission(session)
 		return true
+	case hotkeyRosterStop:
+		// Bare 'x' intercepted by the raw reader while the roster is focused on
+		// a subagent row. The main turn ending does not end the subagents a
+		// dispatch left running, so the idle composer must answer the key the
+		// running-turn path answers (handleActiveRunInput) — through the same
+		// cancel path as line-submission "x" + Enter. Inert, as there, until the
+		// roster is focused: the press is then nobody's and the loop goes on.
+		state.agentControlPrefixArmed = false
+		return state.handleAgentRosterLineInput(session, renderer, nil, "x")
 	case hotkeyBackground:
 		// No backgroundable foreground task is focused at idle.
 		state.agentControlPrefixArmed = false
