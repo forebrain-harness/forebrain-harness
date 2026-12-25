@@ -2,6 +2,8 @@ package run
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strings"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -16,7 +18,9 @@ import (
 //
 // It reports false when runID is unknown or not parked: a running turn keeps
 // its ordinary Cancel path, because its executor is still there to settle it.
-// The run is finished before returning, releasing its session slot.
+// It also reports false when the durable settle failed, because a wait row
+// that survived it re-parks the conversation's next Submit; the run is
+// finished in memory either way, releasing its session slot.
 func AbandonParkedRun(ctx context.Context, ctl *Controller, runs *state.RunStore, runID string) bool {
 	if ctl == nil {
 		return false
@@ -44,9 +48,16 @@ func AbandonParkedRun(ctx context.Context, ctl *Controller, runs *state.RunStore
 		ctx = context.Background()
 	}
 	if runs != nil {
-		_ = runs.ClearWait(ctx, runID)
-		_ = runs.SetStatus(ctx, runID, state.RunStatusCancelled)
-		_ = runs.CancelRunningDescendants(ctx, runID)
+		err := errors.Join(
+			runs.ClearWait(ctx, runID),
+			runs.SetStatus(ctx, runID, state.RunStatusCancelled),
+			runs.CancelRunningDescendants(ctx, runID),
+		)
+		if err != nil {
+			ctl.Finish(runID)
+			slog.Error("parked run abandon could not be persisted", "run_id", runID, "err", err)
+			return false
+		}
 	}
 	ctl.Finish(runID)
 	return true

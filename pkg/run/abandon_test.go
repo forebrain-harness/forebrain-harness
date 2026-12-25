@@ -147,3 +147,26 @@ func TestAbandonParkedRunCancelsItsDescendants(t *testing.T) {
 		t.Fatalf("child status = %q; want %q", got.Status, state.RunStatusCancelled)
 	}
 }
+
+// TestAbandonParkedRunReportsASettleItCouldNotPersist pins the failure path. A
+// run whose durable settle failed is still finished in memory — its executor is
+// gone, so nothing else would release the session slot — but the abandon must
+// not claim it settled: a wait row that survived it re-parks the conversation's
+// next Submit on an approval nobody will answer.
+func TestAbandonParkedRunReportsASettleItCouldNotPersist(t *testing.T) {
+	ctx := context.Background()
+	f := newAbandonParkedFixture(t)
+
+	// Closing the store is the failure a real settle reports; the fixture
+	// holds the production RunStore rather than a stub.
+	if err := f.runs.DB.Close(); err != nil {
+		t.Fatalf("close state: %v", err)
+	}
+
+	if AbandonParkedRun(ctx, f.ctl, f.runs, f.park.ID) {
+		t.Fatalf("abandon of %s claimed the run settled although the settle could not be persisted", f.park.ID)
+	}
+	if _, ok := f.ctl.Get(f.park.ID); ok {
+		t.Fatalf("controller still holds %s; the run must be finished in memory on both paths", f.park.ID)
+	}
+}
