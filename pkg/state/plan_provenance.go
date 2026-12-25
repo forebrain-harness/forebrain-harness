@@ -69,7 +69,13 @@ func WritePlanProvenance(path string, p PlanProvenance) error {
 	if updated == content {
 		return nil
 	}
-	return os.WriteFile(path, []byte(updated), 0o644)
+	// Stamp the file without taking away the permissions it already had: this
+	// is the user's (or the model's) plan file, not a state file we own.
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	return writeFileAtomic(path, []byte(updated), perm)
 }
 
 func upsertPlanProvenance(content string, block []string) string {

@@ -109,8 +109,42 @@ func Set(home, sessionID string, st State) error {
 		st.PrePlanMode = normalizeMode(st.PrePlanMode)
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
-	_ = err
-	return os.WriteFile(p, append(b, '\n'), 0o600)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p, append(b, '\n'), 0o600)
+}
+
+// writeFileAtomic replaces path with data the same way pkg/run/image_source.go
+// does: write a sibling temp file, fsync, then rename over the target, so a
+// reader never sees a half-written file and a crash never truncates it.
+//
+// The temp file sits in the target's own directory, so the rename stays on one
+// filesystem and is atomic; any failure removes it before returning.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(name, perm)
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 // Switch changes a session's mode while preserving the bookkeeping the

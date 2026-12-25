@@ -54,8 +54,11 @@ func Load(home, sessionID string) (List, error) {
 func Save(home, sessionID string, l List) error {
 	p := todoPath(home, sessionID)
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	b, _ := json.MarshalIndent(l, "", "  ")
-	return os.WriteFile(p, append(b, '\n'), 0o600)
+	b, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p, append(b, '\n'), 0o600)
 }
 
 // Replace writes items as the complete checklist for the session: the rows are
