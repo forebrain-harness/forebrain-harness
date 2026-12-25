@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
@@ -845,4 +846,39 @@ func TestRewindSavepointNonGatedAndGapsEndToEnd(t *testing.T) {
 			t.Fatalf("rows after revert = %+v, want none", rows)
 		}
 	})
+}
+
+// TestServeSPAStaticAssetCaching verifies the cache policy of the embedded UI:
+// content-hashed files under assets/ are immutable, everything else (notably
+// index.html, which names the current hashes) must be revalidated.
+func TestServeSPAStaticAssetCaching(t *testing.T) {
+	index := "<!doctype html><title>ui</title>"
+	asset := strings.Repeat("console.log('hashed asset');\n", 64)
+	fsys := fstest.MapFS{
+		"index.html":         {Data: []byte(index)},
+		"assets/app-HASH.js": {Data: []byte(asset)},
+	}
+
+	cases := []struct {
+		path     string
+		wantCode int
+		wantBody string
+		wantCC   string
+	}{
+		{"/", http.StatusOK, index, "no-cache"},
+		{"/assets/app-HASH.js", http.StatusOK, asset, "public, max-age=31536000, immutable"},
+	}
+	for _, c := range cases {
+		rr := httptest.NewRecorder()
+		serveSPA(rr, httptest.NewRequest(http.MethodGet, c.path, nil), fsys)
+		if rr.Code != c.wantCode {
+			t.Fatalf("%s: code=%d want %d", c.path, rr.Code, c.wantCode)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != c.wantCC {
+			t.Fatalf("%s: Cache-Control=%q want %q", c.path, got, c.wantCC)
+		}
+		if rr.Body.String() != c.wantBody {
+			t.Fatalf("%s: body=%q want %q", c.path, rr.Body.String(), c.wantBody)
+		}
+	}
 }

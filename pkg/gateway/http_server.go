@@ -514,6 +514,14 @@ func serveSPA(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
 			st, statErr := f.Stat()
 			_ = f.Close()
 			if statErr == nil && !st.IsDir() {
+				if strings.HasPrefix(name, "assets/") {
+					// vite writes a content hash into every name under assets/, so the
+					// bytes behind a URL never change.
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					// index.html names the current hashes: it must be revalidated.
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				http.ServeFileFS(w, r, fsys, name)
 				return
 			}
@@ -528,6 +536,7 @@ func serveSPA(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(index)
 }
