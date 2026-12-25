@@ -3,6 +3,7 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -114,6 +115,31 @@ func TestWritePlanProvenanceMissingFileIsANoOp(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("missing plan file was created: %v", err)
+	}
+}
+
+// The stamp rewrites the user's own plan file, so it keeps whatever
+// permissions that file had instead of forcing it to 0644.
+func TestWritePlanProvenanceKeepsTheFilesOwnPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no unix permission bits to preserve")
+	}
+	path := filepath.Join(t.TempDir(), "001-plan.md")
+	if err := os.WriteFile(path, []byte("# Plan 001\n\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("chmod plan file: %v", err)
+	}
+	if err := WritePlanProvenance(path, PlanProvenance{Model: "openai/gpt-5.1"}); err != nil {
+		t.Fatalf("WritePlanProvenance: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("plan file mode = %04o, want 0600 (its own)", got)
 	}
 }
 
