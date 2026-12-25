@@ -514,6 +514,12 @@ func CompressorFor(stateRoot string, db *sql.DB) *Compressor {
 	if store, err := state.OpenOutputHistory(context.Background(), db, stateRoot); err == nil {
 		c.store = store
 	}
+	if old, ok := compressors[stateRoot]; ok && old.store != nil {
+		// The replaced compressor's store borrowed the database it was opened
+		// against, so closing it releases only the store: the handle belongs
+		// to the composition root, which is why this cache was keyed by it.
+		_ = old.store.Close()
+	}
 	compressors[stateRoot] = c
 	return c
 }

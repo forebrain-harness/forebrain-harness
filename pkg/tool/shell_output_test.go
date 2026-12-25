@@ -351,6 +351,30 @@ func displayRel(dir, path string) string {
 	return rel
 }
 
+// A state root remapped to a fresh database gets a compressor built against
+// it, and the one it replaced has its store closed: the cache is replaced, not
+// cleared, so the old binding would otherwise stay open for the process's life.
+func TestCompressorForClosesTheReplacedStore(t *testing.T) {
+	dir := t.TempDir()
+	ResetCompressors()
+	defer ResetCompressors()
+
+	first := CompressorFor(dir, openStateDBForTest(t))
+	if first.Store() == nil {
+		t.Fatal("the first compressor has no store")
+	}
+	second := CompressorFor(dir, openStateDBForTest(t))
+	if second == first {
+		t.Fatal("a different database must get a compressor of its own")
+	}
+	if _, err := first.Store().Save(state.Entry{OriginalOutput: "x"}); err == nil {
+		t.Fatal("the replaced compressor's store is still open")
+	}
+	if _, err := second.Store().Save(state.Entry{OriginalOutput: "x"}); err != nil {
+		t.Fatalf("the new compressor's store must still work: %v", err)
+	}
+}
+
 func TestCompressShellOutputFailOpen(t *testing.T) {
 	// nil runtime / tiny output must pass through untouched.
 	if got := compressShellOutput(t.Context(), nil, "make", "x"); got.Output != "" || got.Meta.Applied {
