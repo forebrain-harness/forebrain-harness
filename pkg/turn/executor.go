@@ -526,7 +526,11 @@ func execPlan(ctx Context, line string, toks []string) Result {
 	existing := state.PlanSetForSession(ctx.ProjectRoot, ctx.stateRoot(), ctx.SessionID).Document()
 	entered := false
 	if st.Mode != state.ModePlan {
-		_, _ = state.Switch(ctx.stateRoot(), ctx.SessionID, state.ModePlan)
+		if _, err := state.Switch(ctx.stateRoot(), ctx.SessionID, state.ModePlan); err != nil {
+			// A switch that did not land on disk is not a plan mode: saying so
+			// would leave the surface in plan mode over an agent-mode session.
+			return Result{Handled: true, Reply: "Plan mode could not be switched on: " + err.Error()}
+		}
 		entered = true
 	}
 	if desc == "" {
