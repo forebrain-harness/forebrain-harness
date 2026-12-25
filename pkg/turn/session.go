@@ -217,7 +217,9 @@ func PersistCancelledTurn(ctx context.Context, store CancelledTurnStore, in Canc
 		}
 	}
 	if reasoning := strings.TrimSpace(in.PartialReasoning); reasoning != "" {
-		_, _ = store.AppendMessageForRun(ctx, in.SessionID, in.RunID, "reasoning", reasoning, "", "", state.MessageExecTiming{})
+		if _, err := store.AppendMessageForRun(ctx, in.SessionID, in.RunID, "reasoning", reasoning, "", "", state.MessageExecTiming{}); err != nil {
+			slog.ErrorContext(ctx, "persist the cancelled turn's reasoning", "session_id", in.SessionID, "run_id", in.RunID, "err", err)
+		}
 	}
 	// The run ended here, so its clock is stamped here too: a stopped or
 	// failed run closed with a "Worked for" line live, and replay gives it back.
@@ -390,6 +392,15 @@ func PersistAssistantTurn(ctx context.Context, store AssistantTurnStore, in Assi
 // appendAssistantRows writes the turn's output, every row bound to its run.
 func appendAssistantRows(ctx context.Context, store AssistantTurnStore, in AssistantTurn) {
 	resolved, reasoning := AssistantOutcomeText(in.Result)
+	// report hands a failed append to the surface that ran the turn. The run is
+	// already marked done by the time this runs, so a dropped row would leave
+	// the transcript missing content the user was told they got with nothing
+	// else observing it.
+	report := func(err error) {
+		if err != nil && in.OnSequenceError != nil {
+			in.OnSequenceError(err)
+		}
+	}
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
 		text = strings.TrimSpace(resolved)
@@ -403,19 +414,19 @@ func appendAssistantRows(ctx context.Context, store AssistantTurnStore, in Assis
 		// orchestration's transcript progress writer), so the last block is not
 		// written again here — that would show it twice on replay. The sequence
 		// append reconciles whatever the block-end writes left unpersisted.
-		err := store.AppendMessageSequenceForRun(
+		report(store.AppendMessageSequenceForRun(
 			ctx, in.SessionID, in.RunID, in.Result.Session,
 			in.Model, state.MarshalTokenUsage(in.Result.LastResponseUsageCopy()),
-		)
-		if err != nil && in.OnSequenceError != nil {
-			in.OnSequenceError(err)
-		}
+		))
 		return
 	}
 	// A surface with no accumulated session (a single structured answer): its
 	// reasoning has no block-end writer, so this is the only place it is kept.
+	// A reasoning row that fails is reported but does not stop the answer: the
+	// answer is what the user was told they got.
 	if reasoning != "" {
-		_, _ = store.AppendMessageForRun(ctx, in.SessionID, in.RunID, "reasoning", reasoning, "", "", state.MessageExecTiming{})
+		_, err := store.AppendMessageForRun(ctx, in.SessionID, in.RunID, "reasoning", reasoning, "", "", state.MessageExecTiming{})
+		report(err)
 	}
 	if text == "" {
 		return
@@ -424,13 +435,14 @@ func appendAssistantRows(ctx context.Context, store AssistantTurnStore, in Assis
 	if in.Result != nil {
 		assistant.MemoryCitation = in.Result.MemoryCitation
 	}
-	_, _ = store.AppendStructuredMessageForRun(
+	_, err := store.AppendStructuredMessageForRun(
 		ctx, in.SessionID, in.RunID, "assistant", text, "",
 		state.MessagePartsJSON(assistant, text),
 		in.Model,
 		state.MarshalTokenUsage(in.Result.LastResponseUsageCopy()),
 		"", "", state.MessageExecTiming{},
 	)
+	report(err)
 }
 
 // CancelledToolCallNote is what a call that never ran reports back to the model.

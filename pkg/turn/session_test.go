@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -709,5 +710,61 @@ func TestCancelledToolAnswerCarriesFacts(t *testing.T) {
 		res.Skill != nil || res.Capture != nil || res.Budget != nil || res.Peers != nil ||
 		res.Generic != nil {
 		t.Fatalf("cancelled facts carry a family branch: %+v", res)
+	}
+}
+
+// failingAssistantStore refuses both writes a single-answer turn makes, the way
+// a closed or locked database does.
+type failingAssistantStore struct {
+	reasoningErr error
+	answerErr    error
+	reasoning    int
+	answers      int
+}
+
+func (f *failingAssistantStore) AppendMessageForRun(_ context.Context, _, _, _, _, _, _ string, _ state.MessageExecTiming) (int64, error) {
+	f.reasoning++
+	return 0, f.reasoningErr
+}
+
+func (f *failingAssistantStore) AppendMessageSequenceForRun(_ context.Context, _, _ string, _ []llm.Message, _, _ string) error {
+	return nil
+}
+
+func (f *failingAssistantStore) StampRunTiming(_ context.Context, _ string, _ state.RunTiming) error {
+	return nil
+}
+
+func (f *failingAssistantStore) AppendStructuredMessageForRun(_ context.Context, _, _, _, _, _, _, _, _, _, _ string, _ state.MessageExecTiming) (int64, error) {
+	f.answers++
+	return 0, f.answerErr
+}
+
+// TestPersistAssistantTurnReportsASingleAnswerThatFailedToLand pins the
+// single-answer branch of PersistAssistantTurn: with no accumulated session the
+// reasoning row and the answer are appended directly, and each failed append
+// has to reach OnSequenceError exactly as the accumulated-session branch
+// reports its own. The run is already done by then, so nothing else observes
+// the dropped row — the user was shown an answer the transcript never got.
+func TestPersistAssistantTurnReportsASingleAnswerThatFailedToLand(t *testing.T) {
+	reasoningBoom := errors.New("reasoning row refused")
+	answerBoom := errors.New("answer row refused")
+	store := &failingAssistantStore{reasoningErr: reasoningBoom, answerErr: answerBoom}
+	res := &agent.Result{
+		Parts:     []llm.ContentPart{llm.Text("Here is the answer.")},
+		Reasoning: "step one",
+	}
+	var reported []error
+	PersistAssistantTurn(context.Background(), store, AssistantTurn{
+		SessionID:       "s1",
+		RunID:           "run-1",
+		Result:          res,
+		OnSequenceError: func(err error) { reported = append(reported, err) },
+	})
+	if store.reasoning != 1 || store.answers != 1 {
+		t.Fatalf("wrote reasoning=%d answers=%d, want both attempted: a failed reasoning row must not stop the answer", store.reasoning, store.answers)
+	}
+	if len(reported) != 2 || !errors.Is(reported[0], reasoningBoom) || !errors.Is(reported[1], answerBoom) {
+		t.Fatalf("reported %v, want the reasoning failure then the answer's", reported)
 	}
 }
