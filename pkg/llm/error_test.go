@@ -142,6 +142,8 @@ func TestIsRetryableNetworkErrorClassification(t *testing.T) {
 	opTimeout := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("i/o timeout")}
 	urlErr := &url.Error{Op: "Post", URL: "https://api.example/v1/chat", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}
 	nxdomain := &net.DNSError{Err: "no such host", Name: "api.example.invalid", IsNotFound: true}
+	dnsLookup := &url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: nxdomain}}
 	badStatus := &APIError{StatusCode: http.StatusBadRequest, Message: "unexpected role"}
 	rateLimited := &APIError{StatusCode: http.StatusTooManyRequests, Message: "slow down"}
 	wrappedTransport := &APIError{Err: opTimeout}
@@ -188,7 +190,8 @@ func TestIsRetryableNetworkErrorClassification(t *testing.T) {
 		{name: "rate limited", err: rateLimited, want: false},
 		{name: "unauthorized", err: unauthorized, want: false},
 		{name: "not found", err: notFound, want: false},
-		{name: "dns nxdomain", err: nxdomain, want: false},
+		{name: "dns nxdomain", err: nxdomain, want: true},
+		{name: "url-wrapped dns lookup miss", err: dnsLookup, want: true},
 		{name: "x509 unknown authority", err: x509.UnknownAuthorityError{}, want: false},
 		{name: "x509 hostname", err: x509.HostnameError{Host: "api.example"}, want: false},
 		{name: "x509 invalid certificate", err: x509.CertificateInvalidError{Reason: x509.Expired}, want: false},

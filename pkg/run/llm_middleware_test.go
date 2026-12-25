@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -250,6 +251,57 @@ func TestNetworkRetryHonoursContextCancellationDuringBackoff(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("cancellation took %v, want an immediate return", elapsed)
+	}
+}
+
+// dnsLookupError is the owner's TUI error verbatim: Go's HTTP client wrapping
+// the dial's DNS lookup miss.
+func dnsLookupError(host string) error {
+	return &url.Error{
+		Op:  "Post",
+		URL: "https://" + host + "/chat/completions",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}},
+	}
+}
+
+// A DNS lookup miss is a network failure: the main conversation and the
+// subagent fork chain both wrap this middleware, so "no such host" must
+// retry on the network budget instead of ending the turn on the first try.
+func TestNetworkRetryRetriesDNSLookupFailure(t *testing.T) {
+	inner := &netRetryTestLLM{failure: dnsLookupError("qkey.evtoken.top")}
+	wrapped := wrapNetworkRetryLLM(inner, 2, 0)
+
+	var notes []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnTransportRetry: func(tr llm.TransportRetry) { notes = append(notes, tr) },
+	})
+	if _, err := wrapped.Execute(ctx, nil, nil); err != nil {
+		t.Fatalf("Execute: %v (the retry should succeed once DNS resolves)", err)
+	}
+	if inner.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2 (failed lookup + retry)", inner.calls)
+	}
+	if len(notes) != 2 || notes[0].Retry != 1 || notes[0].Total != 2 || notes[0].Cleared {
+		t.Fatalf("notifications = %+v, want retry 1/2 then its cleared notice", notes)
+	}
+}
+
+// A DNS outage that outlasts network_retry_max gives up with the network
+// give-up sentence numbered by the retries shown, never the raw lookup error
+// for a single attempt.
+func TestNetworkRetryDNSLookupFailureExhaustionMessage(t *testing.T) {
+	inner := &scriptedErrLLM{errs: []error{dnsLookupError("api.deepseek.com")}}
+	wrapped := wrapNetworkRetryLLM(inner, 1, 0)
+
+	_, err := wrapped.Execute(context.Background(), nil, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 1 retry: ") {
+		t.Fatalf("error = %v, want the gave-up sentence after the 1 announced retry", err)
+	}
+	if !strings.Contains(err.Error(), "lookup api.deepseek.com") {
+		t.Fatalf("error = %v, want the DNS failure preserved", err)
+	}
+	if inner.calls != 3 {
+		t.Fatalf("provider calls = %d, want 1 + 1 streaming retry + 1 non-streaming", inner.calls)
 	}
 }
 

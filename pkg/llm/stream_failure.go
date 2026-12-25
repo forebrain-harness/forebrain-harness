@@ -293,9 +293,13 @@ func completeDespiteError(cause StreamFailureCause, snap StreamProgressSnapshot)
 // rate/usage limit, context-length compaction, the structural 400 resend),
 // which keep that recovery, and 404's one non-streaming fallback first.
 func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryCounts, p streamRetryPolicy) (dec streamDecision, pass, ok bool) {
-	// DNS and certificate failures are request-level facts the same way a
-	// status is: the request as sent can never be answered.
-	nxdomain := isNXDOMAIN(err)
+	// Certificate failures are request-level facts the same way a status is:
+	// the request as sent can never be answered. DNS lookup failures are not
+	// in this set — "no such host" is a transport failure the stream table
+	// retries on the network budget, since a resolver outage or a network
+	// transition clears. A bare x509.HostnameError's Error() dereferences a
+	// nil certificate, so the certificate check stays ahead of every text
+	// read below.
 	certFailed := isCertificateFailure(err)
 	// A blank-output error is already owned by the blank-output retry layer
 	// directly under this one (plans/273): it re-sent the request itself, and
@@ -305,25 +309,25 @@ func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryC
 	// failure that streaming cannot fix. This verdict stands even when the
 	// last blank attempt streamed reasoning (ProgressThinkingOnly) or partial
 	// text (ProgressPartialOutput), so it is matched before the ProgressNothing
-	// gate below. DNS and certificate failures are excluded before the match:
-	// their text is never read here, and a bare x509.HostnameError's Error()
+	// gate below. Certificate failures are excluded before the match: their
+	// text is never read here, and a bare x509.HostnameError's Error()
 	// dereferences a nil certificate.
-	if !nxdomain && !certFailed && APIErrorIsBlankModelOutput(err) {
+	if !certFailed && APIErrorIsBlankModelOutput(err) {
 		return streamDecision{}, true, true
 	}
 	if snap.Kind != ProgressNothing {
 		return streamDecision{}, false, false
 	}
 	status := statusOf(err)
-	if !nxdomain && !certFailed && IsExceeded(err) {
+	if !certFailed && IsExceeded(err) {
 		// Context-length overflow is recovered by compaction above this layer,
 		// whatever status carries it (400 or 413) and even with no HTTP status
-		// (an SSE error frame inside a 200 stream). DNS/cert failures are excluded
-		// first: IsExceeded reads err.Error(), and a bare x509.HostnameError's
-		// Error() dereferences a nil certificate.
+		// (an SSE error frame inside a 200 stream). Certificate failures are
+		// excluded first: IsExceeded reads err.Error(), and a bare
+		// x509.HostnameError's Error() dereferences a nil certificate.
 		return streamDecision{}, true, true
 	}
-	if status < 400 && !nxdomain && !certFailed {
+	if status < 400 && !certFailed {
 		return streamDecision{}, false, false
 	}
 	switch {

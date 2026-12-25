@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -34,6 +35,9 @@ func TestClassifyStreamFailure(t *testing.T) {
 		{name: "stall", err: &StreamStallError{After: time.Second}, want: CauseStalled},
 		{name: "stall wrapped", err: fmt.Errorf("watchdog: %w", &StreamStallError{After: time.Second}), want: CauseStalled},
 		{name: "net op error", err: opErr, want: CauseConnectionLost},
+		{name: "dns lookup miss", err: &url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions",
+			Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "api.deepseek.com", IsNotFound: true}}},
+			want: CauseConnectionLost},
 		{name: "truncated", err: fmt.Errorf("gpt-main: %w", ErrStreamTruncated), want: CauseTruncated},
 		{name: "connection lost after sleep", err: opErr, snap: StreamProgressSnapshot{Slept: 6 * time.Second}, want: CauseSuspended},
 		{name: "json syntax error", err: fmt.Errorf("decode: %w", &json.SyntaxError{}), want: CauseMalformed},
@@ -227,7 +231,7 @@ func TestRequestLevelDecision(t *testing.T) {
 		{name: "status-less context-length stream error passes to compaction", err: &APIError{Code: "context_length_exceeded", Message: "context window exceeded"}, snap: nothing, pass: true, ok: true},
 		{name: "413 passes to compaction", err: &APIError{StatusCode: http.StatusRequestEntityTooLarge}, snap: nothing, pass: true, ok: true},
 		{name: "400 passes untouched", err: &APIError{StatusCode: http.StatusBadRequest}, snap: nothing, pass: true, ok: true},
-		{name: "dns failure passes untouched", err: nxdomain, snap: nothing, pass: true, ok: true},
+		{name: "dns failure is a transport failure, not request-level", err: nxdomain, snap: nothing, ok: false},
 		{name: "certificate failure passes untouched", err: x509.HostnameError{Host: "api.example"}, snap: nothing, pass: true, ok: true},
 		{name: "transport error without a status is not request-level", err: &net.OpError{Op: "read", Net: "tcp", Err: errors.New("reset")}, snap: nothing, ok: false},
 		{name: "408 after output is not request-level", err: &APIError{StatusCode: http.StatusRequestTimeout}, snap: StreamProgressSnapshot{Kind: ProgressOutput}, ok: false},

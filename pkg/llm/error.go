@@ -28,15 +28,15 @@ var ErrStreamNoEvents = errors.New("stream closed before any event")
 // IsRetryableNetworkError reports whether err is a failure a resend can
 // plausibly fix: transport-level ones (timeouts, resets, aborted/dropped
 // connections, truncated streams, streams that went silent, non-streaming
-// requests that ran out of NonStreamingTimeout) and the server's
-// transient statuses (408,
+// requests that ran out of NonStreamingTimeout, and DNS lookup failures
+// including "no such host", which a resolver outage or a network transition
+// clears on its own) and the server's transient statuses (408,
 // 409 and 5xx except 529, which has its own recovery layer). It is the retry
 // predicate of the network-retry middleware; everything else — cancellation,
-// provider rejections, request encoding, DNS NXDOMAIN (a misspelled base_url
-// is permanent) and TLS certificate failures (permanent in proxy
-// environments) — is excluded so the retry loop never parks a turn on an
-// error that cannot clear. 429 stays out too: rate limits and usage caps
-// have their own path.
+// provider rejections, request encoding and TLS certificate failures
+// (permanent in proxy environments) — is excluded so the retry loop never
+// parks a turn on an error that cannot clear. 429 stays out too: rate limits
+// and usage caps have their own path.
 func IsRetryableNetworkError(err error) bool {
 	if err == nil {
 		return false
@@ -66,15 +66,16 @@ func IsRetryableNetworkError(err error) bool {
 }
 
 // isTransportFailure reports whether err is a transport-level failure: a
-// network error, an unexpected or bare EOF, a reset or aborted connection, a
-// truncated stream, or a non-streaming request that ran out of its deadline.
+// network error (DNS lookup failures included — "no such host" clears when a
+// resolver outage recovers or the machine's network comes back), an
+// unexpected or bare EOF, a reset or aborted connection, a truncated stream,
+// or a non-streaming request that ran out of its deadline.
 // It is the transport slice of IsRetryableNetworkError. The failures a resend
 // cannot plausibly fix are not transport: cancellation and the caller's own
-// deadlines, DNS NXDOMAIN (a misspelled base_url is permanent), TLS
-// certificate failures (permanent in proxy environments), and the server's
-// own statuses — though a provider error that wraps a transport failure in
-// its Err is the transport failure it wraps, exactly as the retry predicate
-// reads it.
+// deadlines, TLS certificate failures (permanent in proxy environments), and
+// the server's own statuses — though a provider error that wraps a transport
+// failure in its Err is the transport failure it wraps, exactly as the retry
+// predicate reads it.
 func isTransportFailure(err error) bool {
 	if err == nil {
 		return false
@@ -89,9 +90,6 @@ func isTransportFailure(err error) bool {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) && !isSocketTimeout(err) {
-		return false
-	}
-	if isNXDOMAIN(err) {
 		return false
 	}
 	if isCertificateFailure(err) {
@@ -131,13 +129,6 @@ func isTransportFailure(err error) bool {
 func isSocketTimeout(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr) && opErr.Timeout()
-}
-
-// isNXDOMAIN reports whether err is a DNS name-resolution miss: a misspelled
-// base_url is permanent, so it is not a failure a resend can fix.
-func isNXDOMAIN(err error) bool {
-	var dnsErr *net.DNSError
-	return errors.As(err, &dnsErr) && dnsErr.IsNotFound
 }
 
 // isCertificateFailure reports whether err is a TLS certificate failure.

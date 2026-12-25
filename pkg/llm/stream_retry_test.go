@@ -103,6 +103,16 @@ func connDropped() error {
 	return &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
 }
 
+// dnsLookupMiss is the error the owner saw in the TUI: the Go HTTP client's
+// Post wrapping the dial's DNS lookup miss.
+func dnsLookupMiss(host string) error {
+	return &url.Error{
+		Op:  "Post",
+		URL: "https://" + host + "/chat/completions",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}},
+	}
+}
+
 func okResult(text string) (*Result, error) {
 	msg := AssistantMessage([]ContentPart{Text(text)})
 	return &Result{Message: &msg}, nil
@@ -856,6 +866,55 @@ func TestOnlySilentResendsReturnTheErrorAsItIs(t *testing.T) {
 	var exhausted *MaxAttemptsExceededError
 	if errors.As(err, &exhausted) || err == nil || err.Error() != "unclassified failure" {
 		t.Fatalf("error = %v, want the failure as it is", err)
+	}
+}
+
+// A DNS lookup miss ("no such host") is a network failure like any other dial
+// error: a resolver/libc hiccup or a machine waking before its network is back
+// must be retried on the shared network budget, not surface as an immediate
+// error card. Once resolution recovers the retry succeeds.
+func TestDNSLookupFailureRetriesAndRecovers(t *testing.T) {
+	dnsFail := func(context.Context) (*Result, error) { return nil, dnsLookupMiss("qkey.evtoken.top") }
+	recovered := func(context.Context) (*Result, error) { return okResult("recovered") }
+	err, inner, rec := runFastStreamRetry(t, 3, dnsFail, recovered)
+	if err != nil {
+		t.Fatalf("Execute: %v (the retry should succeed once DNS recovers)", err)
+	}
+	live := rec.live()
+	if len(live) != 1 || live[0].Retry != 1 || live[0].Total != 3 {
+		t.Fatalf("announced retries = %+v, want retry 1/3 alone", live)
+	}
+	if inner.calls != 2 {
+		t.Fatalf("inner calls = %d, want 2 (failed lookup + retry)", inner.calls)
+	}
+}
+
+// A DNS outage that outlasts the budget spends every announced retry and the
+// one non-streaming attempt, then gives up as exhaustion numbered by the
+// retries shown — exactly like a dropped connection.
+func TestDNSLookupFailureSpendsTheNetworkBudget(t *testing.T) {
+	const maxRetries = 3
+	dnsFail := func(context.Context) (*Result, error) { return nil, dnsLookupMiss("api.deepseek.com") }
+	var attempts []func(ctx context.Context) (*Result, error)
+	for range maxRetries + 2 {
+		attempts = append(attempts, dnsFail)
+	}
+	err, inner, rec := runFastStreamRetry(t, maxRetries, attempts...)
+	live := rec.live()
+	if len(live) != maxRetries {
+		t.Fatalf("announced retries = %+v, want %d", live, maxRetries)
+	}
+	for i, tr := range live {
+		if tr.Retry != i+1 || tr.Total != maxRetries {
+			t.Fatalf("announcement %d = %d/%d, want %d/%d", i, tr.Retry, tr.Total, i+1, maxRetries)
+		}
+	}
+	if inner.calls != maxRetries+2 {
+		t.Fatalf("inner calls = %d, want %d (first + %d retries + 1 non-streaming)", inner.calls, maxRetries+2, maxRetries)
+	}
+	var exhausted *MaxAttemptsExceededError
+	if !errors.As(err, &exhausted) || exhausted.Attempts-1 != maxRetries {
+		t.Fatalf("error = %v, want exhaustion after %d retries", err, maxRetries)
 	}
 }
 
