@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,7 +88,12 @@ func Get(home, sessionID string) (State, error) {
 		return State{}, err
 	}
 	var st State
-	if json.Unmarshal(b, &st) != nil {
+	if err := json.Unmarshal(b, &st); err != nil {
+		// A mode file we cannot parse names no mode we can honour, and an
+		// unreadable mode must never lock the user inside plan mode: it fails
+		// toward agent. Writes are atomic now, so a bad file is outside damage
+		// rather than a half-written Set, and this log line is how it surfaces.
+		slog.Warn("session mode file is corrupt; treating the session as agent", "path", p)
 		return State{Mode: ModeAgent}, nil
 	}
 	if st.Mode == "" {
