@@ -54,6 +54,10 @@ type Routes interface {
 type RestServer struct {
 	router      *Router
 	middlewares []func(http.Handler) http.Handler
+	// shutdown is closed by RequestShutdown — the hook POST /admin/shutdown
+	// calls — and Run's select listens on it beside the OS signals.
+	shutdown     chan struct{}
+	shutdownOnce sync.Once
 	*http.Server
 }
 
@@ -67,7 +71,8 @@ func NewRestServer(addr string) *RestServer {
 	router := New()
 	router.NotFound = http.HandlerFunc(http.NotFound)
 	return &RestServer{
-		router: router,
+		router:   router,
+		shutdown: make(chan struct{}),
 		Server: &http.Server{
 			Addr: addr,
 			// The server's own error reports go through slog; see
@@ -229,9 +234,19 @@ func joinRoutePath(prefix, path string) string {
 	return prefix + path
 }
 
+// RequestShutdown asks Run to stop serving and shut the server down. It is the
+// hook POST /admin/shutdown calls; repeated calls are harmless.
+func (srv *RestServer) RequestShutdown() {
+	if srv == nil {
+		return
+	}
+	srv.shutdownOnce.Do(func() { close(srv.shutdown) })
+}
+
 // Run listens on srv.Addr, calls ready with the bound address once the socket
-// is open, serves until SIGINT/SIGTERM, then shuts down gracefully. Failures
-// return as errors — a busy port is a sentence, not a stack trace.
+// is open, serves until SIGINT/SIGTERM or RequestShutdown, then shuts down
+// gracefully. Failures return as errors — a busy port is a sentence, not a
+// stack trace.
 func (srv *RestServer) Run(ready func(net.Addr)) error {
 	addr := srv.Addr
 	if addr == "" {
@@ -260,6 +275,7 @@ func (srv *RestServer) Run(ready func(net.Addr)) error {
 	defer signal.Stop(c)
 	select {
 	case <-c:
+	case <-srv.shutdown:
 	case err := <-serveErr:
 		if err != nil {
 			return fmt.Errorf("gateway serve: %w", err)
