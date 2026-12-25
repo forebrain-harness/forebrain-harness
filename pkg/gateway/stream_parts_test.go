@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -278,4 +279,62 @@ func TestStreamPartsTransportRetryDropsTheDeadAttempt(t *testing.T) {
 	// a finish or an exhaustion it is the only announcement the final dead
 	// attempt ever gets.
 	require.Equal(t, "", child.Content)
+}
+
+// A subagent's in-flight text is kept only as its tail, the way a tool call's
+// output is: a block that streams past the cap cannot hold its whole answer in
+// the registry. The same cap serves the primary agent's partial, which the
+// snapshot reads from the StreamPartial itself.
+func TestStreamPartsKeepOnlyTheTailOfStreamedText(t *testing.T) {
+	parts := newStreamParts()
+	head := strings.Repeat("a", streamPartMaxBytes)
+	tail := "the words that just arrived"
+	parts.observe(event.NewRunEvent("", "child-run", "session-1", event.RunEventAssistantDelta,
+		event.AssistantDeltaPayload{Text: head + tail, AgentID: "task-1"}, time.Now()))
+	parts.observe(event.NewRunEvent("", "child-run", "session-1", event.RunEventReasoningDelta,
+		event.ReasoningDeltaPayload{Text: head + tail, AgentID: "task-1"}, time.Now()))
+
+	child, ok := parts.snapshotRun("child-run", "task-1")
+	require.True(t, ok)
+	require.Len(t, child.Content, streamPartMaxBytes)
+	require.True(t, strings.HasSuffix(child.Content, tail), "the tail is what a late page missed")
+	require.Len(t, child.Reasoning, streamPartMaxBytes)
+	require.True(t, strings.HasSuffix(child.Reasoning, tail))
+}
+
+// The cap is a byte cap on text, so the cut lands on a rune boundary: half a
+// rune at the head of the kept tail would be written out as broken UTF-8.
+func TestStreamPartsCutTextOnARuneBoundary(t *testing.T) {
+	parts := newStreamParts()
+	// Three-byte runes make the byte cap fall inside a character.
+	chunk := strings.Repeat("中", (streamPartMaxBytes/3)+1)
+	for i := 0; i < 4; i++ {
+		parts.observe(event.NewRunEvent("", "child-run", "session-1", event.RunEventAssistantDelta,
+			event.AssistantDeltaPayload{Text: chunk + "end", AgentID: "task-1"}, time.Now()))
+	}
+	child, ok := parts.snapshotRun("child-run", "task-1")
+	require.True(t, ok)
+	require.LessOrEqual(t, len(child.Content), streamPartMaxBytes)
+	require.True(t, utf8.ValidString(child.Content), "the kept tail starts on a rune boundary")
+	require.True(t, strings.HasSuffix(child.Content, "end"))
+}
+
+// A run whose terminal event never arrived is dropped once it has been silent
+// for half an hour, so it stops being pushed to every page bound to the
+// session. A run that is still moving stays.
+func TestStreamPartsDropARunIdleForHalfAnHour(t *testing.T) {
+	parts := newStreamParts()
+	parts.observe(event.NewRunEvent("", "stale-run", "session-1", event.RunEventAssistantDelta,
+		event.AssistantDeltaPayload{Text: "searching", AgentID: "task-1"}, time.Now()))
+	parts.observe(event.NewRunEvent("", "live-run", "session-1", event.RunEventAssistantDelta,
+		event.AssistantDeltaPayload{Text: "still going", AgentID: "task-2"}, time.Now()))
+	parts.mu.Lock()
+	parts.runs["stale-run"].lastEvent = time.Now().Add(-streamPartRunIdleAfter - time.Minute)
+	parts.mu.Unlock()
+
+	snaps := parts.sessionSnapshots("session-1")
+	require.Len(t, snaps, 1)
+	require.Equal(t, "live-run", snaps[0].RunID)
+	_, ok := parts.snapshotRun("stale-run", "task-1")
+	require.False(t, ok, "the idle run's entry is gone from the registry")
 }

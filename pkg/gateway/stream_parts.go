@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -15,6 +17,29 @@ import (
 // arrives mid-turn needs is the tail it missed; the frontend shows what is
 // kept.
 const streamPartMaxBytes = 256 << 10
+
+// streamPartRunIdleAfter is how long a run's entry may sit untouched before a
+// session snapshot drops it. A run's entry is normally removed by its terminal
+// event; one whose terminal event never arrived — a publishing path that
+// missed it, a run that died with its owner — would otherwise hold its text
+// and tool output for the life of the process and be pushed to every page
+// bound to the session. Half an hour of silence is far past the gap between
+// two events of a run that is still going.
+const streamPartRunIdleAfter = 30 * time.Minute
+
+// streamPartTail keeps the last max bytes of text, cutting at the next UTF-8
+// rune start so the kept tail never begins mid-character. A stream fragment
+// is text, and half a rune at the head would be written out as broken UTF-8.
+func streamPartTail(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	cut := len(text) - max
+	for cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut++
+	}
+	return text[cut:]
+}
 
 // streamParts is the gateway's in-memory record of what the runs this process
 // is executing are producing right now: each run's unfinished answer and
@@ -43,6 +68,9 @@ type streamPartRun struct {
 	text      map[string]*streamPartText // child runs: agentID -> unfinished block
 	tools     map[string]*streamPartTool // agentID + "\x00" + stepID -> tool
 	toolOrder []string
+	// lastEvent is when this run last moved — the clock sessionSnapshots uses
+	// to drop an entry whose terminal event never arrived.
+	lastEvent time.Time
 }
 
 type streamPartText struct {
@@ -78,6 +106,7 @@ func (s *streamParts) registerPrimary(runID, sessionID string, partial *turn.Str
 		s.runs[runID] = run
 	}
 	run.partial = partial
+	run.lastEvent = time.Now()
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		run.sessionID = sid
 	}
@@ -114,6 +143,7 @@ func (s *streamParts) observe(evt event.RunEvent) {
 		run = &streamPartRun{runID: runID, text: map[string]*streamPartText{}, tools: map[string]*streamPartTool{}}
 		s.runs[runID] = run
 	}
+	run.lastEvent = time.Now()
 	if sid := strings.TrimSpace(evt.SessionID); sid != "" {
 		run.sessionID = sid
 	}
@@ -126,7 +156,8 @@ func (s *streamParts) observe(evt event.RunEvent) {
 		if run.ownsPrimaryText(p.AgentID) {
 			return
 		}
-		run.textFor(p.AgentID).content += p.Text
+		buf := run.textFor(p.AgentID)
+		buf.content = streamPartTail(buf.content+p.Text, streamPartMaxBytes)
 	case event.RunEventReasoningDelta:
 		var p event.ReasoningDeltaPayload
 		if json.Unmarshal(evt.Payload, &p) != nil {
@@ -135,7 +166,8 @@ func (s *streamParts) observe(evt event.RunEvent) {
 		if run.ownsPrimaryText(p.AgentID) {
 			return
 		}
-		run.textFor(p.AgentID).reasoning += p.Text
+		buf := run.textFor(p.AgentID)
+		buf.reasoning = streamPartTail(buf.reasoning+p.Text, streamPartMaxBytes)
 	case event.RunEventReasoningDone:
 		var p event.ReasoningDonePayload
 		if json.Unmarshal(evt.Payload, &p) != nil {
@@ -214,10 +246,7 @@ func (r *streamPartRun) appendToolOutput(stepID, agentID, text string) {
 		r.tools[key] = tool
 		r.toolOrder = append(r.toolOrder, key)
 	}
-	tool.text += text
-	if len(tool.text) > streamPartMaxBytes {
-		tool.text = tool.text[len(tool.text)-streamPartMaxBytes:]
-	}
+	tool.text = streamPartTail(tool.text+text, streamPartMaxBytes)
 }
 
 func (r *streamPartRun) dropTool(stepID, agentID string) {
@@ -279,6 +308,12 @@ func (s *streamParts) snapshotRun(runID, agentID string) (streamPartialSnapshot,
 // sessionSnapshots returns every in-flight stream of one conversation: the
 // primary agent's run and each child run it dispatched. A binding pushes one
 // stream_partial per entry.
+//
+// A run whose terminal event never arrived is dropped here once it has been
+// silent for streamPartRunIdleAfter: this is the one path that visits the
+// registry without a run's own event, so it is where such an entry is
+// collected. Nothing else is touched — the run's transcript and tool steps are
+// written elsewhere and stay as they are.
 func (s *streamParts) sessionSnapshots(sessionID string) []streamPartialSnapshot {
 	if s == nil {
 		return nil
@@ -289,8 +324,13 @@ func (s *streamParts) sessionSnapshots(sessionID string) []streamPartialSnapshot
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
 	out := make([]streamPartialSnapshot, 0, len(s.runs))
-	for _, run := range s.runs {
+	for runID, run := range s.runs {
+		if !run.lastEvent.IsZero() && now.Sub(run.lastEvent) > streamPartRunIdleAfter {
+			delete(s.runs, runID)
+			continue
+		}
 		if run.sessionID != sessionID {
 			continue
 		}
