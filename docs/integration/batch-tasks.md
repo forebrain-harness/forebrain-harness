@@ -4,7 +4,7 @@
 **非交互式**的执行通道：业务系统通过 HTTP 建任务、通过 websocket 发起执行并接收流式输出，
 中间没有人查看、没有人插话、模型也不会回头提问。
 
-- 默认网关地址：`http://127.0.0.1:8787`（由 `gateway.http_addr` 配置）
+- 默认网关地址：`http://127.0.0.1:6060`（由 `gateway.http_addr` 配置）
 - 所有 HTTP 接口前缀：`/api`（对话相关的 v1 接口是 `/api/v1/...`）
 - websocket：`ws://<host>/ws/chat`
 
@@ -54,13 +54,13 @@ pending ──(首个回合开始)──▶ running ──┬──▶ completed
 
 ```yaml
 gateway:
-  http_addr: 127.0.0.1:8787
+  http_addr: 127.0.0.1:6060
   auth:
-    mode: token            # none | token
     token: ${FOREBRAIN_GATEWAY_TOKEN}
 ```
 
-`mode: token` 时，每个请求必须带下面任意一种凭据（决策点是
+网关没有「关闭鉴权」的模式：`token` 为空就是配置错误（请求一律 401），每个请求必须带下面
+任意一种凭据（决策点是
 `pkg/gateway/controlplane.go` 的 `authorizeControlPlane`，HTTP 中间件与 websocket 握手用的是
 同一个函数）：
 
@@ -72,7 +72,7 @@ gateway:
 
 ```http
 POST /api/v1/projects HTTP/1.1
-Host: 127.0.0.1:8787
+Host: 127.0.0.1:6060
 Authorization: Bearer <token>
 Content-Type: application/json
 
@@ -98,7 +98,7 @@ websocket 握手用同一个 token（浏览器会自动带上 cookie；服务端
 ```python
 import websockets
 headers = {"Authorization": "Bearer <token>"}
-async with websockets.connect("ws://127.0.0.1:8787/ws/chat", extra_headers=headers) as ws:
+async with websockets.connect("ws://127.0.0.1:6060/ws/chat", extra_headers=headers) as ws:
     ...
 ```
 
@@ -594,7 +594,7 @@ macOS seatbelt 的库/二进制/设备白名单），不是"除项目根以外�
 目标存在项目行上，`PATCH /api/v1/projects/{project_id}` 读写，形如：
 
 ```bash
-curl -X PATCH http://127.0.0.1:8787/api/v1/projects/prj_xxx \
+curl -X PATCH http://127.0.0.1:6060/api/v1/projects/prj_xxx \
   -H "Authorization: Bearer $FOREBRAIN_GATEWAY_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"task_notify":[{"channel":"feishu","target":"oc_1a2b3c"},{"channel":"telegram","target":"-1001234567890"}]}'
