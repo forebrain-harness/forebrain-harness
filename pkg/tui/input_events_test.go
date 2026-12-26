@@ -4495,6 +4495,109 @@ func registerTUISkills(t *testing.T, names ...string) {
 	}
 }
 
+func TestRenderComposerState_InlineSlashMenuDrawnOnNonLeadingDraft(t *testing.T) {
+	registerTUISkills(t, "alpha582", "beta582")
+	newMentionTestRoot(t)
+	t.Cleanup(func() {
+		mentionOverlayActive.Store(false)
+		slashOverlayActive.Store(false)
+		composerReadOnly.Store(false)
+		setMentionRoot("")
+	})
+
+	const width = 110
+	cardBorder := strings.Repeat("─", width-1)
+	for _, tc := range []struct {
+		name      string
+		draft     string
+		wantRow   string
+		wantFirst string
+		wantCard  bool
+	}{
+		{"non-leading token in prose", "look /alpha5", "/alpha582", "alpha582", true},
+		{"later non-leading token in prose", "先看 alpha 再看 /beta5", "/beta582", "beta582", true},
+		// A draft starting with "/" keeps the pre-existing slash-mode outer layout.
+		{"inline token after leading slash", "/improve 看下 /beta5", "/beta582", "beta582", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			renderer := NewRenderer(nil, nil)
+			renderer.viewportMode = true
+			state := &streamState{sessionID: "conv", session: &fakeSession{}}
+			state.composer.Cursor = len([]rune(tc.draft))
+			state.composer.HandleDraftUpdate(tc.draft, nil)
+			o := state.composer.SlashOverlay
+			if o == nil || !o.Inline || !o.Active || len(o.Visible) == 0 {
+				t.Fatalf("fixture: %q must open an active inline picker with rows, got %#v", tc.draft, o)
+			}
+			if o.Visible[0].Name != tc.wantFirst {
+				t.Fatalf("fixture: %q top match = %q, want %q", tc.draft, o.Visible[0].Name, tc.wantFirst)
+			}
+
+			renderComposerWithState(renderer, state)
+			block := renderer.buildComposerBlock(renderer.composerState, width)
+			plain := stripANSI(strings.Join(block.lines, "\n"))
+			if !strings.Contains(plain, tc.wantRow) {
+				t.Fatalf("rendered composer is missing menu row %q for draft %q:\n%s", tc.wantRow, tc.draft, plain)
+			}
+			if !strings.Contains(plain, composerPromptMarker) || !strings.Contains(plain, tc.draft) {
+				t.Fatalf("composer text missing from rendered block:\n%s", plain)
+			}
+			if tc.wantCard {
+				if strings.Count(plain, cardBorder) < 2 {
+					t.Fatalf("inline picker on %q must keep top and bottom card borders:\n%s", tc.draft, plain)
+				}
+			} else if strings.Contains(plain, cardBorder) {
+				t.Fatalf("leading-slash draft %q must keep slash-mode layout without card borders:\n%s", tc.draft, plain)
+			}
+			if block.cursorRow < 0 || block.cursorRow >= len(block.lines) {
+				t.Fatalf("cursorRow = %d out of range [0, %d)", block.cursorRow, len(block.lines))
+			}
+			if got := stripANSI(block.lines[block.cursorRow]); !strings.Contains(got, tc.draft) {
+				t.Fatalf("cursorRow %d line = %q, want composer draft %q", block.cursorRow, got, tc.draft)
+			}
+			if !slashOverlayActive.Load() {
+				t.Fatalf("inline picker with rows for %q must hold the keyboard", tc.draft)
+			}
+		})
+	}
+}
+
+func TestRenderComposerState_InlineSlashMenuNoMatchOnNonLeadingDraft(t *testing.T) {
+	registerTUISkills(t, "alpha582", "beta582")
+	newMentionTestRoot(t)
+	t.Cleanup(func() {
+		mentionOverlayActive.Store(false)
+		slashOverlayActive.Store(false)
+		composerReadOnly.Store(false)
+		setMentionRoot("")
+	})
+
+	const width = 110
+	draft := "look /zzzznope"
+	renderer := NewRenderer(nil, nil)
+	renderer.viewportMode = true
+	state := &streamState{sessionID: "conv", session: &fakeSession{}}
+	state.composer.Cursor = len([]rune(draft))
+	state.composer.HandleDraftUpdate(draft, nil)
+	o := state.composer.SlashOverlay
+	if o == nil || !o.Inline || len(o.Visible) != 0 {
+		t.Fatalf("fixture: %q must open an empty inline picker, got %#v", draft, o)
+	}
+
+	renderComposerWithState(renderer, state)
+	block := renderer.buildComposerBlock(renderer.composerState, width)
+	plain := stripANSI(strings.Join(block.lines, "\n"))
+	if !strings.Contains(plain, "No matching commands") {
+		t.Fatalf("rendered composer is missing empty-menu notice for draft %q:\n%s", draft, plain)
+	}
+	if strings.Count(plain, strings.Repeat("─", width-1)) < 2 {
+		t.Fatalf("empty inline picker must keep card borders:\n%s", plain)
+	}
+	if slashOverlayActive.Load() {
+		t.Fatal("empty inline picker must not claim the keyboard")
+	}
+}
+
 func TestComposerStateHandleDraftUpdate_MidLineSlashOpensInlinePicker(t *testing.T) {
 	t.Parallel()
 	c := &ComposerState{Cursor: len([]rune("hello /co"))}

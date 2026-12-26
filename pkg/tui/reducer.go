@@ -4860,7 +4860,7 @@ func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText
 	}
 	cursorRow += layout.cursorRowFromTop
 	lines = append(lines, strings.TrimRight(renderSharedBlockBorderLine(termWidth), "\r\n"))
-	if len(overlayRows) == 0 {
+	if cs.SlashMenu == nil && len(overlayRows) == 0 {
 		// The footer is laid out to exactly the terminal width, so its last
 		// painted cell sits in the deferred-wrap column; a trailing \x1b[K
 		// would erase that cell on terminals that keep the wrap pending
@@ -4875,7 +4875,13 @@ func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText
 		lines = append(lines, "")
 		lines = append(lines, rosterLines...)
 	}
-	if len(overlayRows) > 0 {
+	// SlashMenu and OverlayRows are mutually exclusive in renderComposerWithState;
+	// the card's bottom border above already separates the menu from the draft.
+	if cs.SlashMenu != nil {
+		layout := cs.SlashMenu.layout(termWidth-viewportRightPadding, slashPanelHeight(termHeightOrDefault())-2, r.slashMenuTop, true)
+		r.slashMenuTop = layout.top
+		lines = append(lines, selfContainedRows(layout.lines)...)
+	} else if len(overlayRows) > 0 {
 		lines = append(lines, r.composerMenuLines(overlayRows, termWidth)...)
 	}
 	for i := range lines {
