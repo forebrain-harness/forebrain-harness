@@ -49,7 +49,10 @@ function bar(
 }
 
 describe('the webview composer', () => {
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    setForebrainHttpAdapter(null)
+    vi.restoreAllMocks()
+  })
 
   it('draws the bar from the first frame: pill, plus, view mode, model, send', () => {
     const wrapper = bar()
@@ -99,6 +102,45 @@ describe('the webview composer', () => {
     expect(submit.exists()).toBe(true)
     await submit.vm.$emit('stop')
     expect(wrapper.emitted('stop')).toHaveLength(1)
+  })
+
+  it('renders shared skill chips from slash commands without rewriting the textarea text', async () => {
+    setForebrainHttpAdapter(async (config) => {
+      const url = String(config.url ?? '')
+      const body = url.includes('/slash/commands')
+        ? {
+            records: [{
+              canonicalName: 'improve', name: 'improve', description: 'improve skill', category: 'skill',
+              argumentHint: '', actionKind: 'local', allowedModes: [], supportsInlineArgs: true,
+              availableDuringRun: true, availableInSideConversation: true, visibility: 'public',
+            }],
+          }
+        : {}
+      return { data: JSON.stringify(body), status: 200, statusText: '', headers: {}, config } as never
+    })
+    try {
+      const wrapper = bar()
+      const textarea = wrapper.get('textarea')
+      const area = textarea.element as HTMLTextAreaElement
+      area.value = '先 /improve'
+      area.setSelectionRange(area.value.length, area.value.length)
+      await textarea.trigger('input')
+      // Wait for the picker request to cache the skill record, then move the
+      // caret off the token so the accepted skill draws as a chip.
+      await vi.waitFor(() => expect(wrapper.findAll('[role="menuitem"]').length).toBeGreaterThan(0))
+      area.setSelectionRange(0, 0)
+      await textarea.trigger('select')
+      await vi.waitFor(() => {
+        const chips = wrapper.findAll('[data-testid="composer-skill-chip"]')
+        expect(chips).toHaveLength(1)
+        expect(chips[0].text()).toContain('improve')
+      })
+      expect(area.value).toBe('先 /improve')
+      expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('先 /improve')
+      wrapper.unmount()
+    } finally {
+      setForebrainHttpAdapter(null)
+    }
   })
 
   it('hands a mode pick from the + sheet to the parent', async () => {

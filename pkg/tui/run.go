@@ -1125,6 +1125,10 @@ func Run(ctx context.Context, opts Options) error {
 				continue
 			}
 		}
+		if state.acceptInlineSlashEnter(opts.Session, line) {
+			renderComposerWithState(renderer, &state)
+			continue
+		}
 		// Enter on Active overlay substitutes the highlighted row from Visible
 		// for the "/" or "/prefix" the user typed and dispatches that command,
 		// keeping any message the prefix was typed in front of as its
@@ -2690,6 +2694,64 @@ type ComposerSubmission struct {
 	// slash parsing to the surface dispatcher; the runner loads the skill.
 	SkillName string
 	SkillPath string
+	// Skills carries every skill the message activates by name, in the order the
+	// composer resolved them (leading command first). Empty keeps the single
+	// SkillName/SkillPath fallback.
+	Skills []turn.SkillSelection
+}
+
+func turnSkillSelectionsForSubmission(sub ComposerSubmission) []turn.SkillSelection {
+	return normalizeTurnSkillSelections(sub.Skills, sub.SkillName, sub.SkillPath)
+}
+
+func normalizeTurnSkillSelections(skills []turn.SkillSelection, skillName, skillPath string) []turn.SkillSelection {
+	var candidates []turn.SkillSelection
+	if len(skills) > 0 {
+		candidates = skills
+	} else {
+		candidates = []turn.SkillSelection{{Name: skillName, Path: skillPath}}
+	}
+	var out []turn.SkillSelection
+	seen := make(map[string]struct{}, len(candidates))
+	for _, sel := range candidates {
+		name := strings.TrimSpace(sel.Name)
+		path := strings.TrimSpace(sel.Path)
+		if name == "" || path == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, turn.SkillSelection{Name: name, Path: path})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func runSkillSelectionsFromTurn(skills []turn.SkillSelection) []run.SkillSelection {
+	var out []run.SkillSelection
+	seen := make(map[string]struct{}, len(skills))
+	for _, sel := range skills {
+		name := strings.TrimSpace(sel.Name)
+		path := strings.TrimSpace(sel.Path)
+		if name == "" || path == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, run.SkillSelection{Name: name, Path: path})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *streamState) resumeInputReadIfNeeded() {
@@ -3202,6 +3264,7 @@ func expandSubagentSkillCommand(ctx context.Context, session Session, state *str
 	sub.PendingPastes = append([]PendingPaste(nil), draft.PendingPastes...)
 	sub.SkillName = strings.TrimSpace(outcome.SkillName)
 	sub.SkillPath = strings.TrimSpace(outcome.SkillPath)
+	sub.Skills = append([]turn.SkillSelection(nil), outcome.Skills...)
 	return sub, true
 }
 
@@ -3455,6 +3518,7 @@ func (s *streamState) composerSubmission() (ComposerSubmission, bool) {
 	actualText = stripComposerAttachmentPlaceholders(actualText, attachments)
 	submission, ok := buildComposerSubmission(actualText, displayText, attachments)
 	submission.PendingPastes = append([]PendingPaste(nil), s.composer.PendingPastes...)
+	submission.Skills = turn.SkillReferences(actualText)
 	return submission, ok
 }
 
@@ -3514,6 +3578,7 @@ func (s *streamState) rememberRestoredQueuedSubmission(submission ComposerSubmis
 		GoalObjective: strings.TrimSpace(submission.GoalObjective),
 		SkillName:     strings.TrimSpace(submission.SkillName),
 		SkillPath:     strings.TrimSpace(submission.SkillPath),
+		Skills:        append([]turn.SkillSelection(nil), submission.Skills...),
 	}
 	s.restoredQueuedSubmissionActive = true
 }
@@ -3567,6 +3632,7 @@ func queueInput(submission ComposerSubmission) run.Input {
 		Payload:   submission,
 		SkillName: strings.TrimSpace(submission.SkillName),
 		SkillPath: strings.TrimSpace(submission.SkillPath),
+		Skills:    runSkillSelectionsFromTurn(turnSkillSelectionsForSubmission(submission)),
 	}
 }
 
@@ -3916,6 +3982,7 @@ func (s *streamState) restoreWithdrawnWork(session Session) {
 			original.DisplayText = original.RawInput
 			original.Parts = []llm.ContentPart{llm.Text(original.RawInput)}
 			original.RawInput, original.GoalObjective, original.SkillName, original.SkillPath = "", "", "", ""
+			original.Skills = nil
 		}
 		oldest = append(oldest, original)
 		foreground.restored = true
@@ -3979,10 +4046,36 @@ func (s *streamState) submissionFromCurrentDraft() (ComposerSubmission, bool) {
 	return submission, ok
 }
 
+// acceptInlineSlashEnter accepts the highlighted skill when Enter is pressed
+// with the inline picker open on the draft's current token. The line was not
+// submitted; the composer keeps editing with "/<skill> " inserted.
+func (s *streamState) acceptInlineSlashEnter(session Session, line string) bool {
+	if s == nil {
+		return false
+	}
+	o := s.composer.SlashOverlay
+	if o == nil || !o.Inline || !o.Active || len(o.Visible) == 0 {
+		return false
+	}
+	if strings.TrimSpace(line) != strings.TrimSpace(s.composer.DraftText) {
+		return false
+	}
+	draft, cursor, ok := s.composer.AcceptSlashSelection()
+	if !ok {
+		return false
+	}
+	s.composer.DraftText = draft
+	s.composer.Cursor = composerCursorClamp(draft, cursor)
+	s.composer.HandleDraftUpdate(draft, session)
+	s.seedReader(draft, cursor)
+	return true
+}
+
 func cloneComposerSubmission(in ComposerSubmission) ComposerSubmission {
 	in.PendingPastes = append([]PendingPaste(nil), in.PendingPastes...)
 	in.Parts = append([]llm.ContentPart(nil), in.Parts...)
 	in.Attachments = append([]InputAttachment(nil), in.Attachments...)
+	in.Skills = append([]turn.SkillSelection(nil), in.Skills...)
 	return in
 }
 
@@ -4070,6 +4163,7 @@ func mergeComposerSubmissions(items []ComposerSubmission) ComposerSubmission {
 		Parts:       make([]llm.ContentPart, 0),
 		Attachments: make([]InputAttachment, 0),
 	}
+	skillSeen := make(map[string]struct{})
 	for _, item := range items {
 		if strings.TrimSpace(item.Text) != "" {
 			textParts = append(textParts, strings.TrimSpace(item.Text))
@@ -4104,18 +4198,26 @@ func mergeComposerSubmissions(items []ComposerSubmission) ComposerSubmission {
 		if strings.TrimSpace(item.RawInput) != "" {
 			rawParts = append(rawParts, strings.TrimSpace(item.RawInput))
 		}
-		// A turn carries at most one goal objective and one explicit skill
-		// activation, so keep the first of each rather than dropping them.
-		// Without this, merging queued/rejected input silently degrades /goal
-		// into a plain prompt (no continuation loop) and /skill into untrusted
-		// prompt text. Slash commands are expanded before queueing, so the
-		// structured payload has to survive the merge.
+		// A turn carries at most one goal objective, so keep the first. Explicit
+		// skills merge across all items in appearance order, deduplicated by
+		// lowercase name, so merging queued/rejected input never drops an extra
+		// skill. The single SkillName/SkillPath pair still keeps the first
+		// non-empty pair for legacy single-skill readers. Slash commands are
+		// expanded before queueing, so the structured payload has to survive.
 		if merged.GoalObjective == "" && strings.TrimSpace(item.GoalObjective) != "" {
 			merged.GoalObjective = strings.TrimSpace(item.GoalObjective)
 		}
 		if merged.SkillName == "" && strings.TrimSpace(item.SkillName) != "" {
 			merged.SkillName = strings.TrimSpace(item.SkillName)
 			merged.SkillPath = strings.TrimSpace(item.SkillPath)
+		}
+		for _, sel := range turnSkillSelectionsForSubmission(item) {
+			key := strings.ToLower(sel.Name)
+			if _, dup := skillSeen[key]; dup {
+				continue
+			}
+			skillSeen[key] = struct{}{}
+			merged.Skills = append(merged.Skills, sel)
 		}
 		merged.Attachments = append(merged.Attachments, item.Attachments...)
 	}
@@ -4609,8 +4711,8 @@ const (
 // discard cancel/quit progress the user already built up with Ctrl+C,
 // forcing the escalation to restart from "cancel" on every chained turn and
 // making sustained Ctrl+C presses unable to ever reach "quit".
-func runTurnWithSkill(ctx context.Context, sigCh <-chan os.Signal, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, line string, displayText string, rawInput string, attachments []InputAttachment, goalObjective string, skillName string, skillPath string, clipboard ClipboardImageReader, cmds *commandController, turnWorkedStatus *string, resetCtrlCOnEntry bool) (runTurnDisposition, error) {
-	return runTurnWithDispatch(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, line, displayText, rawInput, attachments, goalObjective, skillName, skillPath, nil, clipboard, cmds, turnWorkedStatus, resetCtrlCOnEntry)
+func runTurnWithSkill(ctx context.Context, sigCh <-chan os.Signal, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, line string, displayText string, rawInput string, attachments []InputAttachment, goalObjective string, skillName string, skillPath string, skills []turn.SkillSelection, clipboard ClipboardImageReader, cmds *commandController, turnWorkedStatus *string, resetCtrlCOnEntry bool) (runTurnDisposition, error) {
+	return runTurnWithDispatch(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, line, displayText, rawInput, attachments, goalObjective, skillName, skillPath, skills, nil, clipboard, cmds, turnWorkedStatus, resetCtrlCOnEntry)
 }
 
 // turnDispatch runs one turn's submission. It is a parameter because one kind of
@@ -4622,7 +4724,7 @@ func runTurnWithSkill(ctx context.Context, sigCh <-chan os.Signal, events <-chan
 type turnDispatch func(ctx context.Context, session Session) error
 
 // runTurnWithDispatch is runTurnWithSkill with the dispatch itself supplied.
-func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, line string, displayText string, rawInput string, attachments []InputAttachment, goalObjective string, skillName string, skillPath string, dispatch turnDispatch, clipboard ClipboardImageReader, cmds *commandController, turnWorkedStatus *string, resetCtrlCOnEntry bool) (runTurnDisposition, error) {
+func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, line string, displayText string, rawInput string, attachments []InputAttachment, goalObjective string, skillName string, skillPath string, skills []turn.SkillSelection, dispatch turnDispatch, clipboard ClipboardImageReader, cmds *commandController, turnWorkedStatus *string, resetCtrlCOnEntry bool) (runTurnDisposition, error) {
 	errCh := make(chan error, 1)
 	ctxDone := ctx.Done()
 	signalInterrupted := false
@@ -4716,6 +4818,7 @@ func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-c
 			GoalObjective: goalObjective,
 			SkillName:     skillName,
 			SkillPath:     skillPath,
+			Skills:        skills,
 			// The draft led with an image chip: the composer classified it as a
 			// plain message, so the surface must not re-read the chip-stripped
 			// text as a command even when it now begins "/" or "!".
@@ -4929,7 +5032,7 @@ func executeComposerSubmission(ctx context.Context, sigCh <-chan os.Signal, even
 	// the previous turn ended) rather than a fresh user action, so it must
 	// not reset the Ctrl+C escalation sequence - see the comment on
 	// runTurnWithSkill's resetCtrlCOnEntry parameter.
-	return runTurnWithSkill(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, actualText, displayText, submission.RawInput, attachments, submission.GoalObjective, submission.SkillName, submission.SkillPath, clipboard, cmds, turnWorkedStatus, !preserveComposer)
+	return runTurnWithSkill(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, actualText, displayText, submission.RawInput, attachments, submission.GoalObjective, submission.SkillName, submission.SkillPath, turnSkillSelectionsForSubmission(submission), clipboard, cmds, turnWorkedStatus, !preserveComposer)
 }
 
 // peerTurnDispatcher is the optional half of Session that runs a peer message as
@@ -4984,7 +5087,7 @@ func executePeerTurn(ctx context.Context, events <-chan inputEvent, notifyCh <-c
 	dispatch := func(ctx context.Context, session Session) error {
 		return dispatcher.DispatchPeerTurn(ctx, sessionID, envelope, prompt.Origin)
 	}
-	return runTurnWithDispatch(ctx, nil, events, notifyCh, processNotify, session, renderer, tracker, state, envelope, "", "", nil, "", "", "", dispatch, clipboard, cmds, turnWorkedStatus, false)
+	return runTurnWithDispatch(ctx, nil, events, notifyCh, processNotify, session, renderer, tracker, state, envelope, "", "", nil, "", "", "", nil, dispatch, clipboard, cmds, turnWorkedStatus, false)
 }
 
 func drainActiveRunEvents(ctx context.Context, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, clipboard ClipboardImageReader, cmds *commandController) <-chan inputEvent {
@@ -5174,7 +5277,7 @@ func adoptLiveConversationRun(ctx context.Context, sigCh <-chan os.Signal, event
 		return waiter.WaitForLiveRun(ctx, sessionID, runID)
 	}
 	_, err := runTurnWithDispatch(adoptCtx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state,
-		"", "", "", nil, "", "", "", dispatch, clipboard, cmds, turnWorkedStatus, false)
+		"", "", "", nil, "", "", "", nil, dispatch, clipboard, cmds, turnWorkedStatus, false)
 	return err
 }
 
@@ -5849,6 +5952,17 @@ func handleActiveRunInput(ctx context.Context, session Session, renderer *Render
 			return
 		}
 		commandText := strings.TrimSpace(text)
+		if state.acceptInlineSlashEnter(session, text) {
+			renderComposerWithState(renderer, state)
+			return
+		}
+		if overlay := state.composer.SlashOverlay; overlay != nil && overlay.Active && !overlay.Inline &&
+			len(overlay.Visible) > 0 && strings.HasPrefix(strings.TrimSpace(text), "/") {
+			text = state.composer.SlashPickerSubmitLine(text)
+			commandText = strings.TrimSpace(text)
+			state.composer.DraftText = text
+			state.composer.Cursor = len([]rune(text))
+		}
 		if strings.HasPrefix(commandText, "/") {
 			// Same rule as the idle loop: the submitted line has left the
 			// composer, so clear and repaint it before the handler runs
@@ -5919,15 +6033,28 @@ func handleActiveRunInput(ctx context.Context, session Session, renderer *Render
 				state.composer.Cursor = composerCursorClamp(newDraft, newCursor)
 				state.composer.HandleDraftUpdate(newDraft, session)
 				state.seedReader(newDraft, newCursor)
+				renderComposerWithState(renderer, state)
 				return
 			}
 			if acc, ok := state.composer.AcceptMentionSelection(); ok {
 				state.applyMentionAcceptance(acc)
+				renderComposerWithState(renderer, state)
 				return
 			}
 			return
 		}
 		if ev.hotkey == hotkeyEscapeInterrupt {
+			if state.composer.MentionOverlay != nil {
+				state.composer.MentionOverlay = nil
+				state.composer.MentionDismissedDraft = state.composer.DraftText
+				renderComposerWithState(renderer, state)
+				return
+			}
+			if state.composer.SlashOverlay != nil {
+				state.composer.SlashOverlay = nil
+				renderComposerWithState(renderer, state)
+				return
+			}
 			// When roster has focus, Esc unfocuses it rather than
 			// cancelling the active run (matches idle-loop behaviour).
 			if state.agentRosterFocused {
@@ -6492,6 +6619,7 @@ func applySlashOutcome(ctx context.Context, cmds *commandController, renderer *R
 		sub.PendingPastes = append([]PendingPaste(nil), draft.PendingPastes...)
 		sub.SkillName = strings.TrimSpace(outcome.SkillName)
 		sub.SkillPath = strings.TrimSpace(outcome.SkillPath)
+		sub.Skills = append([]turn.SkillSelection(nil), outcome.Skills...)
 		sub.GoalObjective = strings.TrimSpace(outcome.GoalObjective)
 		state.resetComposerForActiveRunDraft()
 		return true, true, sub, outcome.ExitRequested

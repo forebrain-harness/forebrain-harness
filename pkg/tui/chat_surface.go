@@ -250,21 +250,27 @@ func (s *ChatSession) dispatchSurfaceContent(ctx context.Context, sessionID, ch 
 	goalObjective := strings.TrimSpace(submission.GoalObjective)
 	skillName := strings.TrimSpace(submission.SkillName)
 	skillPath := strings.TrimSpace(submission.SkillPath)
-	var skills []turn.SkillSelection
+	skills := normalizeTurnSkillSelections(submission.Skills, submission.SkillName, submission.SkillPath)
+	trustedSkills := len(submission.Skills) > 0
 	// An image pasted at the start of the composer makes the line a plain
 	// message: the composer's first token is the chip, so it classifies the draft
 	// as text. Stripping the chip can leave UserText beginning "/" (or "!")
 	// without the user having typed a leading command, so the surface must not
 	// re-read it as one. LeadingImageChip carries that composer classification;
 	// a command actually typed in front of an image is expanded upstream and does
-	// not set it. A mid-sentence "/name" still names a skill below.
+	// not set it. A mid-sentence "/name" still names a skill below. A submission
+	// that already carries resolved Skills was expanded upstream (UserText may
+	// be the command's prompt rather than a slash line), so its list is trusted
+	// instead of re-parsing UserText.
 	res, ok := turn.Result{}, false
-	if !submission.LeadingImageChip {
+	if !submission.LeadingImageChip && !trustedSkills {
 		res, ok = s.slashCommandResult(ctx, sessionID, ch, userText)
 	}
 	if ok {
 		if res.ShouldContinueRun {
-			skills = res.Skills
+			if len(res.Skills) > 0 {
+				skills = append([]turn.SkillSelection(nil), res.Skills...)
+			}
 			next := strings.TrimSpace(res.ContinueInput)
 			if next != "" {
 				rawInput = userText
@@ -327,7 +333,9 @@ func (s *ChatSession) dispatchSurfaceContent(ctx context.Context, sessionID, ch 
 		// A plain message is not a slash command, but a mid-sentence "/name"
 		// still names a skill: the message runs as ordinary text and the
 		// runner loads the named skills first (see turn.SkillReferences).
-		skills = turn.SkillReferences(userText)
+		if !trustedSkills {
+			skills = turn.SkillReferences(userText)
+		}
 	}
 	// @ mentions are resolved in the composer, not here: picking a file leaves
 	// a bare path in the draft and picking an image attaches it outright, so a

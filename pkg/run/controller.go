@@ -64,9 +64,13 @@ type Input struct {
 	// the message is a skill command the user typed in a subagent's view: the
 	// execution that consumes it activates that skill. Empty for an ordinary
 	// message. They are the subagent counterpart of the skill fields on a
-	// dispatched turn.
+	// dispatched turn, and serve as the single-skill fallback when Skills is
+	// empty.
 	SkillName string
 	SkillPath string
+	// Skills carries every explicit skill the message activates, in order.
+	// Empty keeps the single SkillName/SkillPath behavior.
+	Skills []SkillSelection
 	// Origin names who wrote this message on the person's behalf when it was
 	// not the person (state.MessageOrigin*): a peer session's message reaches
 	// the model as a meta message carrying that origin. Empty for everything a

@@ -12472,3 +12472,45 @@ func TestSubagentDeliveredPayloadDerivesProcessExitFieldsThroughThePort(t *testi
 		t.Fatalf("display port asked %q, want the note read once", calls)
 	}
 }
+
+func TestSubagentSteerMergingUnionsSkillsInOrder(t *testing.T) {
+	steers := []Input{
+		{
+			Text: "first", Parts: []llm.ContentPart{llm.Text("first")},
+			Skills: []SkillSelection{{Name: "improve", Path: "/skills/improve/SKILL.md"}, {Name: "audit", Path: "/skills/audit/SKILL.md"}},
+		},
+		{
+			Text: "second", Parts: []llm.ContentPart{llm.Text("second")},
+			SkillName: "IMPROVE", SkillPath: "/skills/improve/SKILL.md",
+			Skills: []SkillSelection{{Name: "audit", Path: "/other/audit/SKILL.md"}, {Name: "frontend-design", Path: "/skills/frontend-design/SKILL.md"}},
+		},
+	}
+	merged, skills := mergeSteers(steers)
+	wantNames := []string{"improve", "audit", "frontend-design"}
+	if len(skills) != len(wantNames) {
+		t.Fatalf("merged skills = %#v, want %v", skills, wantNames)
+	}
+	for i, name := range wantNames {
+		if skills[i].Name != name {
+			t.Fatalf("merged skills[%d] = %q, want %q", i, skills[i].Name, name)
+		}
+	}
+	if merged.SkillName != "" || merged.SkillPath != "" || merged.Skills != nil {
+		t.Fatalf("merged input kept legacy skill fields: %#v", merged)
+	}
+	entries := steerEntries(steers)
+	if len(entries) != 2 || len(entries[0].Skills) != 2 || len(entries[1].Skills) != 2 {
+		t.Fatalf("steerEntries skills = %#v", entries)
+	}
+	if entries[1].Skills[0].Name != "audit" || entries[1].Skills[1].Name != "frontend-design" {
+		t.Fatalf("steerEntries[1].Skills = %#v, want list order", entries[1].Skills)
+	}
+	// Single-pair fallback still populates steerEntries.Skills and mergeSteers.
+	single := []Input{{Text: "solo", Parts: []llm.ContentPart{llm.Text("solo")}, SkillName: "audit", SkillPath: "/skills/audit/SKILL.md"}}
+	if got := steerEntries(single); len(got) != 1 || len(got[0].Skills) != 1 || got[0].Skills[0].Name != "audit" {
+		t.Fatalf("single-pair steerEntries = %#v", got)
+	}
+	if _, got := mergeSteers(single); len(got) != 1 || got[0].Name != "audit" {
+		t.Fatalf("single-pair mergeSteers skills = %#v", got)
+	}
+}

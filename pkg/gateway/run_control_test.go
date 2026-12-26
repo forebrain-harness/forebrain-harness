@@ -3376,22 +3376,36 @@ func TestPendingInputPreviewUnwrapsAgentMessage(t *testing.T) {
 // handler only answers what the command expands into.
 func registerProbeSkillCommand(t *testing.T) {
 	t.Helper()
+	registerProbeSkillCommands(t, "probe-skill")
+}
+
+func registerProbeSkillCommands(t *testing.T, names ...string) {
+	t.Helper()
 	turn.ResetDynamic()
 	t.Cleanup(turn.ResetDynamic)
-	require.NoError(t, turn.ReplaceDynamicSource("gw-run-input-test", []turn.DynamicCommand{{
-		Command: turn.Command{
-			Name: "probe-skill", Description: "probe", Category: turn.SkillCategory,
-			AllowedSurfaces:    []turn.Surface{turn.SurfaceTUI, turn.SurfaceWebChat},
-			SupportsInlineArgs: true, ArgumentHint: "[request]", Visibility: turn.VisibilityPublic,
-		},
-		SkillPath: "/skills/probe-skill/SKILL.md",
-		Handler: func(turn.Context, string, []string) turn.Result {
-			return turn.Result{
-				Handled: true, ShouldContinueRun: true, ContinueInput: "use probe-skill: go",
-				SkillName: "probe-skill", SkillPath: "/skills/probe-skill/SKILL.md",
-			}
-		},
-	}}))
+	commands := make([]turn.DynamicCommand, 0, len(names))
+	for _, name := range names {
+		skillName := name
+		commands = append(commands, turn.DynamicCommand{
+			Command: turn.Command{
+				Name: skillName, Description: "probe", Category: turn.SkillCategory,
+				AllowedSurfaces:    []turn.Surface{turn.SurfaceTUI, turn.SurfaceWebChat},
+				SupportsInlineArgs: true, ArgumentHint: "[request]", Visibility: turn.VisibilityPublic,
+			},
+			SkillPath: "/skills/" + skillName + "/SKILL.md",
+			Handler: func(_ turn.Context, _ string, toks []string) turn.Result {
+				request := ""
+				if len(toks) > 1 {
+					request = strings.TrimSpace(strings.Join(toks[1:], " "))
+				}
+				return turn.Result{
+					Handled: true, ShouldContinueRun: true, ContinueInput: "use " + skillName + ": " + request,
+					SkillName: skillName, SkillPath: "/skills/" + skillName + "/SKILL.md",
+				}
+			},
+		})
+	}
+	require.NoError(t, turn.ReplaceDynamicSource("gw-run-input-test", commands))
 }
 
 // A skill command typed into the web conversation while its run is live steers
@@ -3454,9 +3468,128 @@ func TestRunInputLeavesBuiltinAndPlainLinesAlone(t *testing.T) {
 		require.Len(t, entries, 1, tc.name)
 		require.Empty(t, entries[0].SkillName, tc.name)
 		require.Empty(t, entries[0].SkillPath, tc.name)
+		require.Empty(t, entries[0].Skills, tc.name)
 		require.Len(t, entries[0].Parts, 1, tc.name)
 		require.Equal(t, tc.message, entries[0].Parts[0].Text, tc.name)
 	}
+}
+
+func skillSelectionNames(skills []run.SkillSelection) []string {
+	names := make([]string, 0, len(skills))
+	for _, sel := range skills {
+		names = append(names, sel.Name)
+	}
+	return names
+}
+
+func TestRunInputSteersInlineSkillReferencesAlongsidePlainText(t *testing.T) {
+	s := newRunInputTestServer(t)
+	runID := "run-inline-skills"
+	q := trackedQueue(t, s, runID)
+	registerProbeSkillCommands(t, "probe-skill", "probe-two")
+
+	const message = "请用 /probe-skill 和 /probe-two 处理"
+	body, err := json.Marshal(map[string]string{"message": message})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/runs/"+runID+"/input", strings.NewReader(string(body)))
+	req.SetPathValue("id", runID)
+	rr := httptest.NewRecorder()
+	s.handleRunInput(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	entries := q.Runtime().Snapshot()
+	require.Len(t, entries, 1)
+	require.Equal(t, []string{"probe-skill", "probe-two"}, skillSelectionNames(entries[0].Skills))
+	require.Len(t, entries[0].Parts, 1)
+	require.Equal(t, message, entries[0].Parts[0].Text)
+}
+
+func TestRunInputSteersLeadingSkillWithInlineReferences(t *testing.T) {
+	s := newRunInputTestServer(t)
+	runID := "run-leading-inline-skills"
+	q := trackedQueue(t, s, runID)
+	registerProbeSkillCommands(t, "probe-skill", "probe-two")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/runs/"+runID+"/input", strings.NewReader(`{"message":"/probe-skill 请 /probe-two 一起"}`))
+	req.SetPathValue("id", runID)
+	rr := httptest.NewRecorder()
+	s.handleRunInput(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	entries := q.Runtime().Snapshot()
+	require.Len(t, entries, 1)
+	require.Equal(t, "probe-skill", entries[0].SkillName)
+	require.Equal(t, []string{"probe-skill", "probe-two"}, skillSelectionNames(entries[0].Skills))
+	require.Len(t, entries[0].Parts, 1)
+	require.Equal(t, "use probe-skill: 请 /probe-two 一起", entries[0].Parts[0].Text)
+}
+
+func TestSkillCommandPromptSetsSkillsOnInput(t *testing.T) {
+	s := newRunInputTestServer(t)
+	registerProbeSkillCommands(t, "probe-skill", "probe-two")
+	in := run.Input{Text: "/probe-skill 顺带 /probe-two"}
+	prompt := s.skillCommandPrompt(&in)
+	require.Equal(t, "use probe-skill: 顺带 /probe-two", prompt)
+	require.Equal(t, []string{"probe-skill", "probe-two"}, skillSelectionNames(in.Skills))
+
+	builtin := run.Input{Text: "/model", Skills: []run.SkillSelection{{Name: "keep", Path: "/keep"}}}
+	require.Empty(t, s.skillCommandPrompt(&builtin))
+	require.Equal(t, []run.SkillSelection{{Name: "keep", Path: "/keep"}}, builtin.Skills)
+}
+
+func TestSubagentInputSteersInlineAndLeadingMultiSkills(t *testing.T) {
+	s, ws := newSubagentViewTestServer(t)
+	seedSubagentRecord(t, ws, "sid", "agent-1")
+	release := holdSubagentRunning(t, s)
+	defer func() {
+		close(release)
+		require.Eventually(t, func() bool {
+			return !run.SubagentRunning(s.Runner, "sid", "agent-1")
+		}, 5*time.Second, 20*time.Millisecond)
+	}()
+	registerProbeSkillCommands(t, "probe-skill", "probe-two")
+
+	send := func(message string) run.Input {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"message": message})
+		require.NoError(t, err)
+		req := subagentViewRequest(http.MethodPost, "sid", "agent-1", string(body))
+		w := httptest.NewRecorder()
+		s.handleSubagentInput(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		steer, ok := run.RecallSubagentInput(s.Runner, "sid", "agent-1")
+		require.True(t, ok, "the queued steer must be there to recall")
+		return steer
+	}
+
+	inline := send("请用 /probe-skill 再 /probe-two")
+	require.Equal(t, []string{"probe-skill", "probe-two"}, skillSelectionNames(inline.Skills))
+	require.Len(t, inline.Parts, 1)
+	require.Equal(t, "请用 /probe-skill 再 /probe-two", inline.Parts[0].Text)
+
+	leading := send("/probe-skill 请 /probe-two")
+	require.Equal(t, "probe-skill", leading.SkillName)
+	require.Equal(t, []string{"probe-skill", "probe-two"}, skillSelectionNames(leading.Skills))
+	require.Len(t, leading.Parts, 1)
+	require.Equal(t, "use probe-skill: 请 /probe-two", leading.Parts[0].Text)
+}
+
+func TestIdleWebSocketStartRunCarriesInlineSkillReferences(t *testing.T) {
+	g := newAutoContinueGateway(t)
+	registerProbeSkillCommands(t, "probe-skill", "probe-two")
+	conn, _ := g.bind(t)
+
+	msg := wsClientMsg{Op: "start_run", RequestID: "req-inline-skills", SessionID: "session-ws"}
+	msg.Message.Content = "请用 /probe-skill 和 /probe-two 处理"
+	require.NoError(t, conn.WriteJSON(msg))
+	require.Eventually(t, func() bool { return g.executor.count() >= 1 }, 5*time.Second, 20*time.Millisecond)
+	last := g.executor.last()
+	var names []string
+	for _, sel := range last.Skills {
+		names = append(names, sel.Name)
+	}
+	require.Equal(t, []string{"probe-skill", "probe-two"}, names)
+	require.Equal(t, "请用 /probe-skill 和 /probe-two 处理", last.UserText)
 }
 
 // A delivered steer reaches the page as the line the person typed, its line

@@ -104,3 +104,44 @@ export function parseMention(text: string, cursor: number): MentionToken | null 
   if (!tokenAllAllowed(token)) return null
   return { query: token, start: at }
 }
+
+export type SkillChipSpan = { start: number; end: number; name: string; raw: string }
+
+/**
+ * Every "/name" token that resolves to a known skill, wherever it stands in
+ * the draft (start or after whitespace), in text order. Offsets are UTF-16
+ * code units (textarea selection indices). Display-only: the submitted text is
+ * never rewritten. resolve receives the lowercased name and returns the
+ * canonical display name, or undefined when it is not a skill.
+ */
+export function skillChipSpans(
+  text: string,
+  resolve: (name: string) => string | undefined,
+): SkillChipSpan[] {
+  const spans: SkillChipSpan[] = []
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== '/' || (i > 0 && !isSpace(text[i - 1]))) {
+      i += 1
+      continue
+    }
+    let j = i + 1
+    while (j < text.length) {
+      const cp = text.codePointAt(j)
+      if (cp === undefined) break
+      const ch = String.fromCodePoint(cp)
+      if (!tokenRuneAllowed(ch)) break
+      j += ch.length
+    }
+    if (j === i + 1) {
+      i += 1
+      continue
+    }
+    const display = resolve(text.slice(i + 1, j).toLowerCase())
+    if (display) {
+      spans.push({ start: i, end: j, name: display, raw: text.slice(i, j) })
+    }
+    i = j
+  }
+  return spans
+}

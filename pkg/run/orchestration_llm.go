@@ -192,10 +192,9 @@ func (w *toolOrchestrationLLM) steerMessages(ctx context.Context, entries []Turn
 	loadCtx := tool.WithStepHook(ctx, func(_ context.Context, evt tool.StepEvent) { held = append(held, evt) })
 	out := make([]llm.Message, 0, len(entries))
 	for i, entry := range entries {
-		name, path := strings.TrimSpace(entry.SkillName), strings.TrimSpace(entry.SkillPath)
-		if name != "" && path != "" {
-			stepID := fmt.Sprintf("skill-steer-%d-%d", i, time.Now().UnixNano())
-			selection := explicitSkillSelection{SkillName: name, SkillPath: path}
+		for j, sel := range entrySkillSelections(entry) {
+			stepID := fmt.Sprintf("skill-steer-%d-%d-%d", i, j, time.Now().UnixNano())
+			selection := explicitSkillSelection{SkillName: sel.Name, SkillPath: sel.Path}
 			if activation, err := loadExplicitSkill(loadCtx, w.state, selection, stepID); err == nil {
 				msg := explicitSkillActivationMessage(activation)
 				msg.Ephemeral = false

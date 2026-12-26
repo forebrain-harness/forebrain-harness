@@ -338,6 +338,12 @@ defineExpose({
 .wv-composer :deep([data-testid="composer-argument-hint"]) {
   font-size: 13px;
 }
+/* Skill chips are drawn by the shared composer's mirror layer: keep its text
+   metrics in step with the 13px textarea so the hidden raw token and the chip
+   sit on the same baseline. */
+.wv-composer :deep([data-testid="composer-skill-mirror"]) {
+  font-size: 13px;
+}
 /* The composer's chips draw at the web app's 30px/12px, which a wide view can
    carry and this bar cannot: they outgrow the text they sit under. One step
    down for every chip keeps the row one weight (owner 2026-11-29). The "+"

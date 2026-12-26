@@ -2,12 +2,12 @@
 import type { HTMLAttributes } from 'vue'
 import { usePromptInput } from '@repo/elements/prompt-input'
 import { cn } from '@repo/shadcn-vue/lib/utils'
-import { Bot, ChevronLeft, ChevronRight, ChevronUp, FileText, Folder } from 'lucide-vue-next'
+import { Bot, ChevronLeft, ChevronRight, ChevronUp, FileText, Folder, Sparkles } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AttachmentPreviewDialog from '@/components/chat/AttachmentPreviewDialog.vue'
 import ComposerAttachmentChip from '@/components/chat/ComposerAttachmentChip.vue'
 import { forebrainApi, type MentionCandidate, type SlashCommandRecord, type WorkspaceScope } from '@/lib/api'
-import { acceptSlash, parseMention, parseSlash } from '@/lib/composerTokens'
+import { acceptSlash, parseMention, parseSlash, skillChipSpans } from '@/lib/composerTokens'
 import { mergeSubmissions, type ComposerSubmission, type PickedFile, type SubmittedAttachment } from '@/lib/composerSubmission'
 import { useI18n } from '@/locales'
 
@@ -473,8 +473,84 @@ watch(attListRef, (el, previous) => {
   void nextTick(measureAttachments)
 })
 
+const skillCatalog = ref<Map<string, string>>(new Map())
+let skillCatalogLoaded = false
+const cursorPos = ref(0)
+const mirrorRef = ref<HTMLDivElement | null>(null)
+
+function rememberSkillRecords(records: SlashCommandRecord[]) {
+  if (!records.length) return
+  const next = new Map(skillCatalog.value)
+  for (const r of records) {
+    if (r.category !== 'skill') continue
+    const display = (r.canonicalName || r.name || '').trim()
+    if (!display) continue
+    next.set(display.toLowerCase(), display)
+    if (r.name) next.set(r.name.toLowerCase(), display)
+  }
+  skillCatalog.value = next
+}
+
+function resolveSkillName(name: string): string | undefined {
+  return skillCatalog.value.get(name.toLowerCase())
+}
+
+async function loadSkillCatalog() {
+  if (skillCatalogLoaded) return
+  try {
+    const res = await forebrainApi.slashCommands('webchat', '', {
+      duringRun: props.duringRun === true,
+      sideConversation: props.sideConversation === true,
+      subagentView: props.subagentView === true,
+    })
+    rememberSkillRecords(Array.isArray(res.records) ? res.records : [])
+    skillCatalogLoaded = true
+  } catch {
+    // Composer still works without chips; retry is allowed on next mount.
+  }
+}
+
+const skillChipSpansForText = computed(() => skillChipSpans(textInput.value, resolveSkillName))
+const editingSlashStart = computed(() => {
+  if (!slashOpen.value) return -1
+  const p = parseSlash(textInput.value, cursorPos.value)
+  return p ? p.start : -1
+})
+const skillSegments = computed(() => {
+  const text = textInput.value
+  const segments: Array<
+    { kind: 'text'; text: string; start?: number } |
+    { kind: 'skill'; start: number; end: number; raw: string; name: string; editing: boolean }
+  > = []
+  let last = 0
+  for (const span of skillChipSpansForText.value) {
+    if (span.start > last) segments.push({ kind: 'text', text: text.slice(last, span.start) })
+    segments.push({
+      kind: 'skill',
+      start: span.start,
+      end: span.end,
+      raw: span.raw,
+      name: span.name,
+      editing: span.start === editingSlashStart.value,
+    })
+    last = span.end
+  }
+  if (last < text.length) segments.push({ kind: 'text', text: text.slice(last) })
+  return segments
+})
+const showSkillMirror = computed(
+  () => !isComposing.value && !props.disabled && textInput.value.length > 0 && skillChipSpansForText.value.length > 0,
+)
+
+function syncMirrorScroll() {
+  if (mirrorRef.value && textareaRef.value) {
+    mirrorRef.value.scrollTop = textareaRef.value.scrollTop
+  }
+}
+
 onMounted(() => {
   void nextTick(measureAttachments)
+  void loadSkillCatalog()
 })
 
 /** Put the caret in the composer, for a caller that has just moved the reader's
@@ -558,6 +634,7 @@ watch(() => textInput.value, async (text) => {
     })
     if (req !== hintRequestSeq) return
     const records = Array.isArray(res.records) ? res.records : []
+    rememberSkillRecords(records)
     hintCommand.value = records.find((record) => namesCommand(record, name)) ?? null
   } catch {
     if (req === hintRequestSeq) hintCommand.value = null
@@ -599,6 +676,7 @@ watch([slashOpen, slashQuery, () => props.duringRun, () => props.sideConversatio
     })
     if (req !== slashRequestSeq) return
     const records = Array.isArray(res.records) ? res.records : []
+    rememberSkillRecords(records)
     // Pressing "/" opens the skill picker: only skills are offered, wherever
     // the "/" stands in the draft (owner, 2026-11-26). The web exposes no
     // built-in command.
@@ -732,18 +810,21 @@ function syncMentionState() {
   const el = textareaRef.value
   if (!el) return
   const cursor = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length
+  cursorPos.value = cursor
   const slashParsed = parseSlash(el.value, cursor)
   if (slashParsed) {
     slashOpen.value = true
     slashQuery.value = slashParsed.query
     slashStart.value = slashParsed.start
     mentionOpen.value = false
+    syncMirrorScroll()
     return
   }
   slashOpen.value = false
   const parsed = parseMention(el.value, cursor)
   if (!parsed) {
     mentionOpen.value = false
+    syncMirrorScroll()
     return
   }
   const wasOpen = mentionOpen.value
@@ -757,6 +838,7 @@ function syncMentionState() {
     highlightIndex.value = 0
   }
   if (mentionMenuLevel.value === 'bots') clampBotsHighlight()
+  syncMirrorScroll()
 }
 
 function applyMention(bot: BotOption) {
@@ -797,6 +879,7 @@ function applySlashCommand(cmd: SlashCommandRecord) {
   // it was typed into, and stays.
   const accepted = acceptSlash(el.value, parsed.start, cursor, cmd.canonicalName || cmd.name)
   // The chosen record already carries its hint; no lookup is needed for it.
+  rememberSkillRecords([cmd])
   hintCommand.value = cmd
   setTextInput(accepted.text)
   slashOpen.value = false
@@ -1092,6 +1175,13 @@ function onRootRowClick(e: MouseEvent) {
       </div>
     </div>
     <div class="relative">
+    <div
+      v-if="showSkillMirror"
+      ref="mirrorRef"
+      aria-hidden="true"
+      data-testid="composer-skill-mirror"
+      class="composer-skill-mirror pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-3 py-3 text-base md:text-sm"
+    ><template v-for="(seg, i) in skillSegments" :key="`${i}-${seg.start ?? 0}`"><span v-if="seg.kind === 'text'" class="composer-skill-text">{{ seg.text }}</span><span v-else-if="seg.editing" class="composer-skill-text">{{ seg.raw }}</span><span v-else class="composer-skill-token" :data-skill="seg.name" data-testid="composer-skill-chip"><span class="composer-skill-raw">{{ seg.raw }}</span><span class="composer-skill-chip"><Sparkles aria-hidden="true" /><span class="composer-skill-chip-name">{{ seg.name }}</span></span></span></template></div>
     <!-- No `leading-normal` beside `text-base … md:text-sm`: in Tailwind v4 a
          leading-* utility sets `--tw-leading`, which every text-* utility reads,
          so it would beat `md:text-sm`'s 20px line-height (v3's late-emitted
@@ -1100,9 +1190,10 @@ function onRootRowClick(e: MouseEvent) {
       :placeholder="effectivePlaceholder" :disabled="disabled" :class="cn(
         'max-h-48 min-h-11 w-full min-w-0 flex-1 resize-none overflow-y-auto rounded-none border-0 bg-transparent px-3 py-3 align-top text-base shadow-none outline-hidden! focus:outline-hidden! focus-visible:outline-hidden! focus:ring-0! focus-visible:ring-0! dark:bg-transparent md:text-sm placeholder:text-muted-foreground [field-sizing:fixed]',
         props.class,
+        showSkillMirror && 'composer-mirroring',
       )
         " @keydown="handleKeyDown" @input="onInput" @keyup="syncMentionState" @click="syncMentionState"
-      @select="syncMentionState" @paste="handlePaste" @compositionstart="setComposing(true)"
+      @scroll="syncMirrorScroll" @select="syncMentionState" @paste="handlePaste" @compositionstart="setComposing(true)"
       @compositionend="onCompositionEnd" />
     <div v-if="argumentHint" ref="hintOverlayRef" aria-hidden="true" data-testid="composer-argument-hint"
       class="pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap break-words px-3 py-3 text-base md:text-sm">
@@ -1265,5 +1356,59 @@ function onRootRowClick(e: MouseEvent) {
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-att-fold { transition: none; }
+}
+.composer-skill-mirror { color: var(--forebrain-text, inherit); }
+.composer-skill-text { white-space: pre-wrap; }
+.composer-skill-token {
+  position: relative;
+  display: inline-block;
+  white-space: pre;
+  vertical-align: baseline;
+}
+.composer-skill-raw { visibility: hidden; }
+.composer-skill-chip {
+  position: absolute;
+  top: 50%;
+  left: -0.12em;
+  right: -0.12em;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.14em;
+  height: 1.42em;
+  box-sizing: border-box;
+  padding: 0 0.16em 0 0.14em;
+  border-radius: 0.36em;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  color: var(--forebrain-brand-1);
+  background: var(--forebrain-brand-soft);
+  box-shadow:
+    inset 0 0 0 1px var(--forebrain-brand-border),
+    inset 0 1px 0 color-mix(in srgb, white 45%, transparent);
+}
+.composer-skill-chip svg {
+  width: 0.56em;
+  height: 0.56em;
+  flex: none;
+  stroke-width: 2.2;
+  opacity: 0.92;
+}
+.composer-skill-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.86em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
+}
+.composer-mirroring {
+  color: transparent !important;
+  caret-color: var(--forebrain-text, CanvasText);
+}
+.composer-mirroring::selection {
+  background: color-mix(in srgb, var(--forebrain-brand-1) 18%, transparent);
 }
 </style>

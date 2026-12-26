@@ -2789,6 +2789,7 @@ func (s *ChatSession) SendToSubagent(sessionID, agentKey string, submission Comp
 		Payload:   submission,
 		SkillName: strings.TrimSpace(submission.SkillName),
 		SkillPath: strings.TrimSpace(submission.SkillPath),
+		Skills:    runSkillSelectionsFromTurn(turnSkillSelectionsForSubmission(submission)),
 	}
 	if in.Text == "" {
 		in.Text = strings.Join(strings.Fields(llm.TextContent(submission.Parts...)), " ")
@@ -3627,7 +3628,11 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 	// From here the turn is cancellable again: agBase carries this dispatch's
 	// context so a withdrawal decided before the run is registered still stops it.
 	agBase := process.AgentContextForProject(ctx, s.stateRoot(), sessionID, runnerProjectKey(s.conversationRunner(sessionID)), s.planProjectRoot(sessionID))
-	agBase = run.WithExplicitSkillSelection(agBase, skillName, skillPath)
+	if list := runSkillSelectionsFromTurn(skills); len(list) > 0 {
+		agBase = run.WithExplicitSkillSelections(agBase, list)
+	} else {
+		agBase = run.WithExplicitSkillSelection(agBase, skillName, skillPath)
+	}
 	agWrapped, streamFlag, cleanup := s.prepareTUIAgentBase(sessionID, agBase)
 	defer cleanup()
 	var runIDOut string

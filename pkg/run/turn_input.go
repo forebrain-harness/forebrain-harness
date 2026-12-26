@@ -35,6 +35,10 @@ type TurnInputEntry struct {
 	// steer activates that skill. Empty for every other entry.
 	SkillName string
 	SkillPath string
+	// Skills carries every explicit skill this steer activates, in order,
+	// matching Input.Skills. SkillName/SkillPath stay as the single-skill
+	// compatibility fallback when Skills is empty.
+	Skills []SkillSelection
 	// Origin names who wrote this entry on the person's behalf when it was not
 	// the person (state.MessageOrigin*): the message the model reads is marked
 	// meta and carries it. Empty for everything a person typed here.
@@ -96,7 +100,7 @@ func (r *TurnInputRuntime) enqueueEntry(entry TurnInputEntry) {
 	}
 	cloned := append([]llm.ContentPart(nil), entry.Parts...)
 	r.mu.Lock()
-	r.pending = append(r.pending, TurnInputEntry{Mode: entry.Mode, Parts: cloned, Seq: entry.Seq, Display: entry.Display, SkillName: entry.SkillName, SkillPath: entry.SkillPath, Origin: entry.Origin})
+	r.pending = append(r.pending, TurnInputEntry{Mode: entry.Mode, Parts: cloned, Seq: entry.Seq, Display: entry.Display, SkillName: entry.SkillName, SkillPath: entry.SkillPath, Skills: append([]SkillSelection(nil), entry.Skills...), Origin: entry.Origin})
 	if entry.Mode == TurnInputModeSteer {
 		if r.steerArrived == nil {
 			r.steerArrived = make(chan struct{}, 1)
@@ -151,6 +155,7 @@ func (r *TurnInputRuntime) takeSteersLocked(ctx context.Context) []TurnInputEntr
 				Display:   entry.Display,
 				SkillName: entry.SkillName,
 				SkillPath: entry.SkillPath,
+				Skills:    append([]SkillSelection(nil), entry.Skills...),
 				Origin:    entry.Origin,
 			})
 			continue
@@ -612,6 +617,7 @@ func (r *TurnInputRuntime) DrainAll() []TurnInputEntry {
 			Display:   entry.Display,
 			SkillName: entry.SkillName,
 			SkillPath: entry.SkillPath,
+			Skills:    append([]SkillSelection(nil), entry.Skills...),
 			Origin:    entry.Origin,
 		})
 	}
@@ -667,6 +673,7 @@ func (r *TurnInputRuntime) Snapshot() []TurnInputEntry {
 			Display:   entry.Display,
 			SkillName: entry.SkillName,
 			SkillPath: entry.SkillPath,
+			Skills:    append([]SkillSelection(nil), entry.Skills...),
 			Origin:    entry.Origin,
 		})
 	}
@@ -966,6 +973,7 @@ func (q *InputQueue) SteerIfAttached(in Input) bool {
 	q.rt.enqueueEntry(TurnInputEntry{
 		Mode: TurnInputModeSteer, Parts: parts, Seq: in.Seq, Display: strings.TrimSpace(in.Display),
 		SkillName: strings.TrimSpace(in.SkillName), SkillPath: strings.TrimSpace(in.SkillPath),
+		Skills: append([]SkillSelection(nil), in.Skills...),
 		Origin: strings.TrimSpace(in.Origin),
 	})
 	hook := q.hook
@@ -1026,6 +1034,7 @@ func (q *InputQueue) steer(in Input, respectClosed bool) bool {
 	q.rt.enqueueEntry(TurnInputEntry{
 		Mode: TurnInputModeSteer, Parts: parts, Seq: in.Seq, Display: strings.TrimSpace(in.Display),
 		SkillName: strings.TrimSpace(in.SkillName), SkillPath: strings.TrimSpace(in.SkillPath),
+		Skills: append([]SkillSelection(nil), in.Skills...),
 		Origin: strings.TrimSpace(in.Origin),
 	})
 	hook := q.hook
@@ -1391,5 +1400,6 @@ func cloneInput(in Input) Input {
 	in.Parts = append([]llm.ContentPart(nil), in.Parts...)
 	in.Attachments = append([]string(nil), in.Attachments...)
 	in.MentionImages = append([]string(nil), in.MentionImages...)
+	in.Skills = append([]SkillSelection(nil), in.Skills...)
 	return in
 }

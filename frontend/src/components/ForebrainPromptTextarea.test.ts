@@ -461,6 +461,121 @@ describe('ForebrainPromptTextarea', () => {
     }
   })
 
+  function chipSkillRecord(name: string): SlashCommandRecord {
+    return {
+      canonicalName: name, name, description: `${name} skill`, category: 'skill',
+      argumentHint: '', actionKind: 'local', allowedModes: [], supportsInlineArgs: true,
+      availableDuringRun: true, availableInSideConversation: true, visibility: 'public',
+    } as SlashCommandRecord
+  }
+
+  it('renders a chip for every selected skill without rewriting the submitted text', async () => {
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: [chipSkillRecord('improve'), chipSkillRecord('audit')],
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+    try {
+      const { wrapper, composer, context } = mountComposer()
+      const original = '先 /improve 再看 /audit ，结尾'
+      context().setTextInput(original)
+      await vi.waitFor(() => expect(composer.findAll('[data-testid="composer-skill-chip"]')).toHaveLength(2))
+
+      const chips = composer.findAll('[data-testid="composer-skill-chip"]')
+      expect(chips[0].text()).toContain('improve')
+      expect(chips[1].text()).toContain('audit')
+      const textarea = composer.find('textarea')
+      expect((textarea.element as HTMLTextAreaElement).value).toBe(original)
+      expect(context().textInput.value).toBe(original)
+      expect(textarea.classes()).toContain('composer-mirroring')
+      const mirror = composer.get('[data-testid="composer-skill-mirror"]')
+      expect(mirror.attributes('aria-hidden')).toBe('true')
+      expect(mirror.classes()).toContain('composer-skill-mirror')
+      wrapper.unmount()
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  it('keeps the token being edited raw and still chips the accepted skills', async () => {
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: [chipSkillRecord('improve'), chipSkillRecord('audit')],
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+    try {
+      const { wrapper, composer } = mountComposer()
+      const textarea = composer.find('textarea')
+      const area = textarea.element as HTMLTextAreaElement
+      const text = '先 /improve 再看 /audit'
+      area.value = text
+      area.setSelectionRange(text.length, text.length)
+      await textarea.trigger('input')
+      await vi.waitFor(() => {
+        expect(composer.findAll('[role="menuitem"]').length).toBeGreaterThan(0)
+        expect(composer.findAll('[data-testid="composer-skill-chip"]')).toHaveLength(1)
+      })
+
+      const chips = composer.findAll('[data-testid="composer-skill-chip"]')
+      expect(chips[0].attributes('data-skill')).toBe('improve')
+      const skillNames = chips.map((chip) => chip.attributes('data-skill'))
+      expect(skillNames).not.toContain('audit')
+      const mirror = composer.get('[data-testid="composer-skill-mirror"]')
+      expect(mirror.text()).toContain('/audit')
+      expect(area.value).toBe(text)
+      wrapper.unmount()
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  it('hides the mirror while composing, disabled, or with unknown skills', async () => {
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: [chipSkillRecord('improve'), chipSkillRecord('audit')],
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+    try {
+      const disabledMount = mountComposer({ disabled: true })
+      disabledMount.context().setTextInput('看 /improve 结束')
+      await flushPromises()
+      await nextTick()
+      expect(disabledMount.composer.find('[data-testid="composer-skill-mirror"]').exists()).toBe(false)
+      disabledMount.wrapper.unmount()
+
+      const { wrapper, composer, context } = mountComposer()
+      context().setTextInput('看 /improve 结束')
+      await vi.waitFor(() => expect(composer.findAll('[data-testid="composer-skill-chip"]')).toHaveLength(1))
+      const textarea = composer.find('textarea')
+      await textarea.trigger('compositionstart')
+      expect(composer.find('[data-testid="composer-skill-mirror"]').exists()).toBe(false)
+      await textarea.trigger('compositionend')
+      await vi.waitFor(() => expect(composer.find('[data-testid="composer-skill-mirror"]').exists()).toBe(true))
+
+      context().setTextInput('/unknown')
+      await flushPromises()
+      await nextTick()
+      expect(composer.find('[data-testid="composer-skill-mirror"]').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  it('chips a skill followed by punctuation and rejects mid-word slashes', async () => {
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: [chipSkillRecord('improve'), chipSkillRecord('audit')],
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+    try {
+      const { wrapper, composer, context } = mountComposer()
+      context().setTextInput('用 /improve，再试 a/b 和 /audit')
+      await nextTick()
+      const area = composer.find('textarea').element as HTMLTextAreaElement
+      area.setSelectionRange(0, 0)
+      await composer.find('textarea').trigger('input')
+      await vi.waitFor(() => expect(composer.findAll('[data-testid="composer-skill-chip"]')).toHaveLength(2))
+      const skills = composer.findAll('[data-testid="composer-skill-chip"]').map((chip) => chip.attributes('data-skill'))
+      expect(skills).toEqual(['improve', 'audit'])
+      wrapper.unmount()
+    } finally {
+      list.mockRestore()
+    }
+  })
+
   // A mid-word "@" (foo@bar) is not a mention: neither picker opens.
   it('ignores a mid-word @', async () => {
     const search = vi.spyOn(forebrainApi, 'mentionSearch').mockResolvedValue({ query: '', records: [] })

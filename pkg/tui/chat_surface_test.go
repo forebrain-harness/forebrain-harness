@@ -893,6 +893,40 @@ func TestDispatchSurfaceTurnResumeOpensDialogWithoutTranscriptAppend(t *testing.
 	require.Len(t, turns, 0)
 }
 
+func TestDispatchSurfaceTurnTrustsSubmissionSkillsWithoutReparsing(t *testing.T) {
+	s, cleanup := newSurfaceTestSession(t)
+	defer cleanup()
+	runs := &batchRunRecorder{}
+	s.Core = turn.New(
+		turn.WithSessionStore(s.sessStore()),
+		turn.WithSessionSource(memory.SessionSourceTUI),
+		turn.WithRunExecutor(runs),
+	)
+	const sid = "trust-skills-1"
+	require.NoError(t, s.sessStore().Ensure(context.Background(), sid, "trust skills"))
+
+	err := s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+		SessionID:   sid,
+		UserText:    "expanded prompt without slash",
+		DisplayText: "/improve 请 /audit 检查",
+		RawInput:    "/improve 请 /audit 检查",
+		SkillName:   "improve",
+		SkillPath:   "/skills/improve/SKILL.md",
+		Skills: []turn.SkillSelection{
+			{Name: "improve", Path: "/skills/improve/SKILL.md"},
+			{Name: "audit", Path: "/skills/audit/SKILL.md"},
+		},
+	})
+	require.NoError(t, err)
+	reqs := runs.requests()
+	require.Len(t, reqs, 1)
+	require.Equal(t, "expanded prompt without slash", reqs[0].UserText)
+	require.Equal(t, []turn.SkillSelection{
+		{Name: "improve", Path: "/skills/improve/SKILL.md"},
+		{Name: "audit", Path: "/skills/audit/SKILL.md"},
+	}, reqs[0].Skills)
+}
+
 func TestDispatchSurfaceTurnSkillsOpensMenuWithoutTranscriptAppend(t *testing.T) {
 	s, cleanup := newSurfaceTestSession(t)
 	defer cleanup()

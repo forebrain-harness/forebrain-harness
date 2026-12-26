@@ -4472,12 +4472,189 @@ func TestShowArgumentHint_IgnoresALeadingNewline(t *testing.T) {
 	}
 }
 
-func TestComposerStateHandleDraftUpdate_MidLineSlashDoesNotActivate(t *testing.T) {
+func registerTUISkills(t *testing.T, names ...string) {
+	t.Helper()
+	turn.ResetDynamic()
+	t.Cleanup(turn.ResetDynamic)
+	commands := make([]turn.DynamicCommand, 0, len(names))
+	for _, name := range names {
+		commands = append(commands, turn.DynamicCommand{
+			Command: turn.Command{
+				Name: name, Description: name, Category: turn.SkillCategory,
+				AllowedSurfaces: []turn.Surface{turn.SurfaceTUI, turn.SurfaceWebChat},
+				Visibility:      turn.VisibilityPublic,
+			},
+			SkillPath: "/skills/" + name + "/SKILL.md",
+			Handler: func(turn.Context, string, []string) turn.Result {
+				return turn.Result{}
+			},
+		})
+	}
+	if err := turn.ReplaceDynamicSource("tui-test", commands); err != nil {
+		t.Fatalf("ReplaceDynamicSource: %v", err)
+	}
+}
+
+func TestComposerStateHandleDraftUpdate_MidLineSlashOpensInlinePicker(t *testing.T) {
 	t.Parallel()
-	c := &ComposerState{}
+	c := &ComposerState{Cursor: len([]rune("hello /co"))}
 	c.HandleDraftUpdate("hello /co", nil)
-	if c.SlashOverlay != nil {
-		t.Fatal("mid-line slash must not spawn overlay")
+	if c.SlashOverlay == nil || !c.SlashOverlay.Inline || c.SlashOverlay.TokenStart != len([]rune("hello ")) {
+		t.Fatalf("mid-line slash must open inline picker at token start, got %#v", c.SlashOverlay)
+	}
+}
+
+func TestUpdateFromDraft_PrefersInlineTokenAfterALeadingCommand(t *testing.T) {
+	registerTUISkills(t, "improve", "audit")
+	draft := "/improve 看下 /aud"
+	cursor := len([]rune(draft))
+	o := newSlashOverlay()
+	if !o.UpdateFromDraft(draft, cursor, nil) {
+		t.Fatal("UpdateFromDraft returned false for trailing /aud token")
+	}
+	wantStart := len([]rune(draft[:strings.Index(draft, "/aud")]))
+	if !o.Inline || o.TokenStart != wantStart || o.FilterText != "aud" {
+		t.Fatalf("overlay = Inline:%v TokenStart:%d FilterText:%q, want Inline true TokenStart %d FilterText aud", o.Inline, o.TokenStart, o.FilterText, wantStart)
+	}
+	if len(o.Visible) == 0 || o.Visible[0].Name != "audit" {
+		t.Fatalf("Visible = %#v, want audit first", o.Visible)
+	}
+
+	o2 := newSlashOverlay()
+	if !o2.UpdateFromDraft(draft, len([]rune("/im")), nil) {
+		t.Fatal("UpdateFromDraft returned false on leading /improve token")
+	}
+	if o2.Inline {
+		t.Fatalf("cursor on the leading token must keep the leading picker (Inline=false), got %#v", o2)
+	}
+}
+
+func TestAcceptInlineSlashEnter_KeepsDraftAndDoesNotSubmit(t *testing.T) {
+	registerTUISkills(t, "improve", "audit")
+	state := &streamState{}
+	draft := "看下 /imp"
+	state.composer.Cursor = len([]rune(draft))
+	state.composer.HandleDraftUpdate(draft, nil)
+
+	if !state.acceptInlineSlashEnter(nil, draft) {
+		t.Fatal("acceptInlineSlashEnter returned false with an active inline match")
+	}
+	wantDraft := "看下 /improve "
+	if state.composer.DraftText != wantDraft || state.composer.Cursor != len([]rune(wantDraft)) {
+		t.Fatalf("after accept DraftText=%q Cursor=%d, want %q Cursor=%d", state.composer.DraftText, state.composer.Cursor, wantDraft, len([]rune(wantDraft)))
+	}
+	if state.composer.Text != "" {
+		t.Fatalf("accept must not commit composer.Text, got %q", state.composer.Text)
+	}
+	if state.acceptInlineSlashEnter(nil, "a stale line that does not match") {
+		t.Fatal("stale line must not trigger inline acceptance")
+	}
+}
+
+func TestActiveRunAcceptsInlineSkillAndSteersEverySelectedSkill(t *testing.T) {
+	registerTUISkills(t, "improve", "audit")
+	session := newRTSession()
+	state := &streamState{sessionID: "s1", session: session}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	dispatch := func(ev inputEvent) {
+		handleActiveRunInput(context.Background(), session, renderer, nil, state, nil, ev, nil)
+	}
+
+	first := "看下 /imp"
+	dispatch(inputEvent{kind: inputEventDraft, draft: first, cursor: len([]rune(first))})
+	dispatch(inputEvent{kind: inputEventLine, line: first})
+	if len(session.rt.Snapshot()) != 0 {
+		t.Fatal("accepting an inline skill on Enter must not steer a half-typed message")
+	}
+	if state.composer.DraftText != "看下 /improve " {
+		t.Fatalf("DraftText = %q, want %q", state.composer.DraftText, "看下 /improve ")
+	}
+
+	// Complete the second skill the same way, then press Enter on the finished
+	// draft (picker closed) to steer it.
+	secondPrefix := "再看 /aud"
+	second := state.composer.DraftText + secondPrefix
+	dispatch(inputEvent{kind: inputEventDraft, draft: second, cursor: len([]rune(second))})
+	dispatch(inputEvent{kind: inputEventLine, line: second})
+	if state.composer.DraftText != "看下 /improve 再看 /audit " {
+		t.Fatalf("after second accept DraftText = %q", state.composer.DraftText)
+	}
+	submitted := state.composer.DraftText
+	dispatch(inputEvent{kind: inputEventDraft, draft: submitted, cursor: len([]rune(submitted))})
+	dispatch(inputEvent{kind: inputEventLine, line: submitted})
+
+	snapshot := session.rt.Snapshot()
+	require.Len(t, snapshot, 1, "finished draft should steer once")
+	names := make([]string, 0, len(snapshot[0].Skills))
+	for _, sel := range snapshot[0].Skills {
+		names = append(names, sel.Name)
+	}
+	require.Equal(t, []string{"improve", "audit"}, names)
+}
+
+func TestActiveRunEscClosesInlinePickerWithoutCancelling(t *testing.T) {
+	registerTUISkills(t, "improve", "audit")
+	session := newRTSession()
+	state := &streamState{sessionID: "s1", session: session}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	draft := "看下 /imp"
+	handleActiveRunInput(context.Background(), session, renderer, nil, state, nil,
+		inputEvent{kind: inputEventDraft, draft: draft, cursor: len([]rune(draft))}, nil)
+	if state.composer.SlashOverlay == nil {
+		t.Fatal("setup: inline picker should be open")
+	}
+	handleActiveRunInput(context.Background(), session, renderer, nil, state, nil,
+		inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}, nil)
+	if state.composer.SlashOverlay != nil {
+		t.Fatal("Esc must close the inline picker")
+	}
+	if len(session.rt.Snapshot()) != 0 || len(state.sessionQueue().Preview().Steers) != 0 {
+		t.Fatal("closing the picker must not queue or steer input")
+	}
+	if state.userInterrupted {
+		t.Fatal("closing the picker must not mark the run interrupted")
+	}
+}
+
+func TestActiveRunLeadingPickerEnterSubstitutesSelectedCommand(t *testing.T) {
+	registerRequestSkill(t, "frontend-design")
+	var ran string
+	session := &fakeSession{streamSlashFn: func(_ context.Context, _ string, line string) (SlashOutcome, bool) {
+		ran = line
+		return SlashOutcome{
+			Handled: true, ShouldContinueRun: true, ContinueInput: "commit 1527",
+			SkillName: "frontend-design", SkillPath: "/skills/frontend-design/SKILL.md",
+		}, true
+	}}
+	state := &streamState{sessionID: "s1", session: session}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
+
+	draft := "/fron commit 1527"
+	cursor := len([]rune("/fron"))
+	handleActiveRunInput(context.Background(), session, renderer, nil, state, nil,
+		inputEvent{kind: inputEventDraft, draft: draft, cursor: cursor}, cmds)
+	if state.composer.SlashOverlay == nil || state.composer.SlashOverlay.Inline {
+		t.Fatalf("setup: leading picker should be open, got %#v", state.composer.SlashOverlay)
+	}
+	visible := state.composer.SlashOverlay.Visible
+	picked := -1
+	for i, cmd := range visible {
+		if cmd.Name == "frontend-design" {
+			picked = i
+			break
+		}
+	}
+	require.GreaterOrEqual(t, picked, 0, "frontend-design should be listed for /fron")
+	state.composer.SlashOverlay.SelectedIdx = picked
+
+	handleActiveRunInput(context.Background(), session, renderer, nil, state, nil,
+		inputEvent{kind: inputEventLine, line: draft}, cmds)
+	if ran != "/frontend-design commit 1527" {
+		t.Fatalf("command ran on %q, want %q", ran, "/frontend-design commit 1527")
 	}
 }
 

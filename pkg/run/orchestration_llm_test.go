@@ -6548,12 +6548,16 @@ func TestInterruptToSendHandsTheSteerOverBeforeTheModelAnswers(t *testing.T) {
 // writeProbeSkill writes a real SKILL.md whose body a test can look for in the
 // request the model receives.
 func writeProbeSkill(t *testing.T) string {
+	return writeNamedProbeSkill(t, "probe-skill", probeSkillBody)
+}
+
+func writeNamedProbeSkill(t *testing.T, name, skillBody string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "probe-skill", "SKILL.md")
+	path := filepath.Join(t.TempDir(), name, "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("mkdir skill dir: %v", err)
 	}
-	body := "---\nname: probe-skill\ndescription: probe\n---\n" + probeSkillBody + "\n"
+	body := "---\nname: " + name + "\ndescription: probe\n---\n" + skillBody + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatalf("write SKILL.md: %v", err)
 	}
@@ -6644,6 +6648,73 @@ func TestSteerTypedAsASkillCommandActivatesTheSkill(t *testing.T) {
 	}
 	if delivered := q.TakeDelivered(); len(delivered) != 1 || delivered[0].Text != "tighten it" {
 		t.Fatalf("delivered = %#v, want the steer that was answered", delivered)
+	}
+}
+
+func TestMultiSkillSteerActivatesEverySelectedSkill(t *testing.T) {
+	const bodyOne = "PROBE-ONE-BODY-9b1c"
+	const bodyTwo = "PROBE-TWO-BODY-4d8e"
+	p1 := writeNamedProbeSkill(t, "probe-skill", bodyOne)
+	p2 := writeNamedProbeSkill(t, "probe-two", bodyTwo)
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "read_file", ReadOnly: true, ConcurrencySafe: true})
+	q := NewInputQueue()
+	rt := NewTurnInputRuntime()
+	q.Attach(rt)
+	q.Steer(Input{Text: " tighten ", Parts: []llm.ContentPart{llm.Text("tighten it")},
+		Skills: []SkillSelection{{Name: "probe-skill", Path: p1}, {Name: "probe-two", Path: p2}}})
+
+	var steps []toolpkg.StepEvent
+	ctx := toolpkg.WithStepHook(WithTurnInputRuntime(context.Background(), rt),
+		func(_ context.Context, evt toolpkg.StepEvent) { steps = append(steps, evt) })
+
+	inner := &toolThenAnswerLLM{}
+	res, err := wrapToolOrchestrationLLM(inner, st).Execute(ctx,
+		[]llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{readFileTestTool(t)})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "done" {
+		t.Fatalf("unexpected result: %#v", res)
+	}
+	if len(inner.calls) != 2 {
+		t.Fatalf("model calls=%d want 2 (tool call, then the answer with the steer)", len(inner.calls))
+	}
+	second := inner.calls[1]
+	if len(second) < 3 {
+		t.Fatalf("second request = %v, want two activations and the steer", roles(second))
+	}
+	firstAct := second[len(second)-3]
+	secondAct := second[len(second)-2]
+	steer := second[len(second)-1]
+	if firstAct.Role != llm.RoleUser || !firstAct.IsMeta ||
+		!strings.Contains(firstAct.TextContent(), "probe-skill") || !strings.Contains(firstAct.TextContent(), bodyOne) {
+		t.Fatalf("first activation = %q, want probe-skill body", firstAct.TextContent())
+	}
+	if secondAct.Role != llm.RoleUser || !secondAct.IsMeta ||
+		!strings.Contains(secondAct.TextContent(), "probe-two") || !strings.Contains(secondAct.TextContent(), bodyTwo) {
+		t.Fatalf("second activation = %q, want probe-two body", secondAct.TextContent())
+	}
+	if steer.Role != llm.RoleUser || steer.IsMeta || steer.TextContent() != "tighten it" {
+		t.Fatalf("last message = %q (meta=%v), want the steer's own words last", steer.TextContent(), steer.IsMeta)
+	}
+	var completed []toolpkg.StepEvent
+	for _, evt := range steps {
+		if evt.ToolName == "skill" && evt.Kind == event.RunEventToolCompleted {
+			completed = append(completed, evt)
+		}
+	}
+	if len(completed) != 2 {
+		t.Fatalf("completed skill cards = %d, want 2 (%#v)", len(completed), completed)
+	}
+	if completed[0].SkillName != "probe-skill" || completed[1].SkillName != "probe-two" {
+		t.Fatalf("skill card order = %q, %q, want probe-skill then probe-two", completed[0].SkillName, completed[1].SkillName)
+	}
+	if completed[0].StepID == "" || completed[1].StepID == "" || completed[0].StepID == completed[1].StepID {
+		t.Fatalf("skill card step IDs must be distinct and non-empty: %q vs %q", completed[0].StepID, completed[1].StepID)
+	}
+	if completed[0].Error != "" || completed[1].Error != "" {
+		t.Fatalf("skill card errors = %q, %q, want none", completed[0].Error, completed[1].Error)
 	}
 }
 

@@ -205,6 +205,7 @@ func (s *Server) handleSubagentInput(w http.ResponseWriter, r *http.Request) {
 		}
 		modelText = expanded
 	}
+	applyInlineSkillReferences(&in)
 	if in.Text == "" && len(in.Attachments) == 0 && len(in.MentionImages) == 0 {
 		http.Error(w, "empty message", http.StatusBadRequest)
 		return
@@ -246,6 +247,51 @@ func (s *Server) handleSubagentInput(w http.ResponseWriter, r *http.Request) {
 // line that is no skill is the message itself: both come back empty, meaning
 // "nothing to expand — the message is its own model text". Never runs a
 // built-in here: parseSlashCommandWithOptions executes what it parses.
+func gatewayRunSkillSelections(skills []turn.SkillSelection) []run.SkillSelection {
+	var out []run.SkillSelection
+	seen := make(map[string]struct{}, len(skills))
+	for _, sel := range skills {
+		name := strings.TrimSpace(sel.Name)
+		path := strings.TrimSpace(sel.Path)
+		if name == "" || path == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, run.SkillSelection{Name: name, Path: path})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func leadingBuiltinSlash(text string) bool {
+	line := strings.TrimSpace(text)
+	if !strings.HasPrefix(line, "/") {
+		return false
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	return name != "" && turn.IsBuiltinName(name)
+}
+
+// For a message whose leading token is not a built-in, every "/name" at a
+// token boundary names a skill. Leading slash commands have already been
+// resolved into in.Skills by skillCommandPrompt.
+func applyInlineSkillReferences(in *run.Input) {
+	if in == nil || len(in.Skills) > 0 || leadingBuiltinSlash(in.Text) {
+		return
+	}
+	in.Skills = gatewayRunSkillSelections(turn.SkillReferences(in.Text))
+}
+
 func (s *Server) skillCommandPrompt(in *run.Input) string {
 	line := strings.TrimSpace(in.Text)
 	if !strings.HasPrefix(line, "/") {
@@ -265,6 +311,11 @@ func (s *Server) skillCommandPrompt(in *run.Input) string {
 	}
 	in.SkillName = strings.TrimSpace(outcome.SkillName)
 	in.SkillPath = strings.TrimSpace(outcome.SkillPath)
+	skills := gatewayRunSkillSelections(outcome.Skills)
+	if len(skills) == 0 {
+		skills = gatewayRunSkillSelections([]turn.SkillSelection{{Name: in.SkillName, Path: in.SkillPath}})
+	}
+	in.Skills = skills
 	return strings.TrimSpace(outcome.ContinueInput)
 }
 

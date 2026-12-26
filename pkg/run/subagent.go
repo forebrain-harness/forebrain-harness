@@ -1384,6 +1384,7 @@ func steerEntries(steers []Input) []TurnInputEntry {
 		out = append(out, TurnInputEntry{
 			Mode: TurnInputModeSteer, Parts: parts, Seq: in.Seq, Display: strings.TrimSpace(in.Display),
 			SkillName: strings.TrimSpace(in.SkillName), SkillPath: strings.TrimSpace(in.SkillPath),
+			Skills: append([]SkillSelection(nil), inputSkillSelections(in)...),
 			Origin: strings.TrimSpace(in.Origin),
 		})
 	}
@@ -1399,6 +1400,7 @@ func mergeSteers(steers []Input) (Input, []SkillSelection) {
 	var carried []llm.ContentPart
 	var selections []SkillSelection
 	merged := Input{}
+	skillSeen := make(map[string]struct{})
 	for i, in := range steers {
 		text, rest := steerTextAndCarried(in)
 		if text != "" {
@@ -1407,19 +1409,19 @@ func mergeSteers(steers []Input) (Input, []SkillSelection) {
 		carried = append(carried, rest...)
 		if i == 0 {
 			merged = in
-			continue
+		} else {
+			// Attachments and images of every steer travel with the one message
+			// they are now part of.
+			merged.Attachments = append(merged.Attachments, in.Attachments...)
+			merged.MentionImages = append(merged.MentionImages, in.MentionImages...)
 		}
-		// Attachments and images of every steer travel with the one message
-		// they are now part of.
-		merged.Attachments = append(merged.Attachments, in.Attachments...)
-		merged.MentionImages = append(merged.MentionImages, in.MentionImages...)
-	}
-	if name, path := strings.TrimSpace(merged.SkillName), strings.TrimSpace(merged.SkillPath); name != "" && path != "" {
-		selections = append(selections, SkillSelection{Name: name, Path: path})
-	}
-	for _, in := range steers[1:] {
-		if name, path := strings.TrimSpace(in.SkillName), strings.TrimSpace(in.SkillPath); name != "" && path != "" {
-			selections = append(selections, SkillSelection{Name: name, Path: path})
+		for _, sel := range inputSkillSelections(in) {
+			key := strings.ToLower(sel.Name)
+			if _, dup := skillSeen[key]; dup {
+				continue
+			}
+			skillSeen[key] = struct{}{}
+			selections = append(selections, sel)
 		}
 	}
 	merged.Text = strings.Join(texts, "\n\n")
@@ -1427,6 +1429,7 @@ func mergeSteers(steers []Input) (Input, []SkillSelection) {
 	merged.Payload = nil
 	merged.SkillName = ""
 	merged.SkillPath = ""
+	merged.Skills = nil
 	return merged, selections
 }
 
@@ -3384,10 +3387,7 @@ func startSubagentContinuation(ctx context.Context, fac Factory, ch *subagentCha
 	// execution activates that skill the same way a dispatched turn does. It is
 	// threaded before the model call, so the skill's activation is injected
 	// ahead of the first request.
-	var skills []SkillSelection
-	if name := strings.TrimSpace(in.SkillName); name != "" && strings.TrimSpace(in.SkillPath) != "" {
-		skills = append(skills, SkillSelection{Name: name, Path: strings.TrimSpace(in.SkillPath)})
-	}
+	skills := inputSkillSelections(in)
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
 		text = strings.Join(strings.Fields(llm.TextContent(in.Parts...)), " ")

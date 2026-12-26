@@ -167,6 +167,7 @@ func (s *Server) handleRunInput(w http.ResponseWriter, r *http.Request) {
 	}
 	in := req.input()
 	modelText := s.skillCommandPrompt(&in)
+	applyInlineSkillReferences(&in)
 	in, err := s.withWebInputParts(r.Context(), s.runnerFor(r.Context(), sessionID), sessionID, in, modelText)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

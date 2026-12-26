@@ -5185,7 +5185,7 @@ func TestShutdownTerminalInputCancelsDisablesFlushesThenRestores(t *testing.T) {
 // the live functions underneath.
 
 func runTurn(ctx context.Context, sigCh <-chan os.Signal, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, line string, displayText string, rawInput string, attachments []InputAttachment, goalObjective string, clipboard ClipboardImageReader, cmds *commandController, turnWorkedStatus *string) (runTurnDisposition, error) {
-	return runTurnWithSkill(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, line, displayText, rawInput, attachments, goalObjective, "", "", clipboard, cmds, turnWorkedStatus, true)
+	return runTurnWithSkill(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, line, displayText, rawInput, attachments, goalObjective, "", "", nil, clipboard, cmds, turnWorkedStatus, true)
 }
 
 func (s *streamState) beginResumableInputPause(resume func()) {
@@ -8835,6 +8835,83 @@ func TestPermissionsLineAnswersAsAnUnknownCommandWithoutASandbox(t *testing.T) {
 	contents := rendererFrameContents(renderer)
 	if len(contents) == 0 || !strings.Contains(contents[len(contents)-1], "There is no /permissions") {
 		t.Fatalf("/permissions answered %q, want the unknown-command sentence", contents)
+	}
+}
+
+func TestComposerSubmissionCarriesInlineSkillReferences(t *testing.T) {
+	registerTUISkills(t, "improve", "audit")
+	draft := "看下 /improve 和 /audit"
+	state := &streamState{sessionID: "s1"}
+	state.composer.DraftText = draft
+	state.composer.Cursor = len([]rune(draft))
+	sub, ok := state.submissionFromCurrentDraft()
+	if !ok {
+		t.Fatal("submissionFromCurrentDraft returned false")
+	}
+	if sub.Text != draft {
+		t.Fatalf("submission Text = %q, want original %q", sub.Text, draft)
+	}
+	var names []string
+	for _, sel := range sub.Skills {
+		names = append(names, sel.Name)
+	}
+	if !reflect.DeepEqual(names, []string{"improve", "audit"}) {
+		t.Fatalf("Skills names = %v, want [improve audit]", names)
+	}
+}
+
+func TestApplySlashOutcomeCarriesEveryOutcomeSkill(t *testing.T) {
+	state := &streamState{sessionID: "s1"}
+	outcome := SlashOutcome{
+		Handled: true, ShouldContinueRun: true, ContinueInput: "combined prompt",
+		SkillName: "a", SkillPath: "/a",
+		Skills: []turn.SkillSelection{{Name: "a", Path: "/a"}, {Name: "b", Path: "/b"}},
+	}
+	handled, continueRun, sub, _ := applySlashOutcome(context.Background(), nil, nil, nil, state, "a", "/a combined prompt", ComposerSubmission{}, outcome)
+	if !handled || !continueRun {
+		t.Fatalf("handled=%v continueRun=%v, want true/true", handled, continueRun)
+	}
+	if sub.SkillName != "a" || sub.SkillPath != "/a" {
+		t.Fatalf("single pair = %q/%q, want a /a", sub.SkillName, sub.SkillPath)
+	}
+	if !reflect.DeepEqual(sub.Skills, []turn.SkillSelection{{Name: "a", Path: "/a"}, {Name: "b", Path: "/b"}}) {
+		t.Fatalf("Skills = %#v, want both a and b in order", sub.Skills)
+	}
+}
+
+func TestQueueInputCarriesEverySkill(t *testing.T) {
+	sub := ComposerSubmission{
+		Text: "prompt", DisplayText: "/a prompt", Parts: []llm.ContentPart{llm.Text("prompt")},
+		SkillName: "a", SkillPath: "/a",
+		Skills: []turn.SkillSelection{{Name: "a", Path: "/a"}, {Name: "A", Path: "/dup"}, {Name: "b", Path: "/b"}, {Name: " ", Path: "/skip"}},
+	}
+	in := queueInput(sub)
+	if !reflect.DeepEqual(in.Skills, []runpkg.SkillSelection{{Name: "a", Path: "/a"}, {Name: "b", Path: "/b"}}) {
+		t.Fatalf("queueInput Skills = %#v, want deduplicated [a b]", in.Skills)
+	}
+	if in.SkillName != "a" || in.SkillPath != "/a" {
+		t.Fatalf("legacy pair = %q/%q, want a /a", in.SkillName, in.SkillPath)
+	}
+}
+
+func TestMergeComposerSubmissionsUnionsSkillsInOrder(t *testing.T) {
+	items := []ComposerSubmission{
+		{
+			Text: "one", DisplayText: "one", GoalObjective: "goal-one", SkillName: "first", SkillPath: "/first",
+			Skills: []turn.SkillSelection{{Name: "a", Path: "/a"}, {Name: "b", Path: "/b"}},
+		},
+		{
+			Text: "two", DisplayText: "two", GoalObjective: "goal-two", SkillName: "second", SkillPath: "/second",
+			Skills: []turn.SkillSelection{{Name: "B", Path: "/other-b"}, {Name: "c", Path: "/c"}},
+		},
+	}
+	merged := mergeComposerSubmissions(items)
+	want := []turn.SkillSelection{{Name: "a", Path: "/a"}, {Name: "b", Path: "/b"}, {Name: "c", Path: "/c"}}
+	if !reflect.DeepEqual(merged.Skills, want) {
+		t.Fatalf("merged Skills = %#v, want %#v", merged.Skills, want)
+	}
+	if merged.GoalObjective != "goal-one" || merged.SkillName != "first" || merged.SkillPath != "/first" {
+		t.Fatalf("merged legacy fields = goal:%q skill:%q/%q", merged.GoalObjective, merged.SkillName, merged.SkillPath)
 	}
 }
 

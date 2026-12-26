@@ -3795,6 +3795,18 @@ func (o *SlashOverlay) UpdateFromDraft(draft string, cursor int, session Session
 	if o == nil {
 		return false
 	}
+	start, query, atStart, ok := turn.SlashTokenAtCursor(draft, cursor)
+	if ok && !atStart {
+		// A non-leading token under the caret wins over a leading command the
+		// caret has already left (e.g. "/improve 看 /aud" on the second token).
+		o.Inline = true
+		o.TokenStart = start
+		o.Active = true
+		o.HintCommand = nil
+		o.FilterText = strings.ToLower(query)
+		o.rebuildFiltered(session)
+		return true
+	}
 	if name, editing, _, ok := leadingSlashName(draft, cursor); ok {
 		o.Inline = false
 		o.TokenStart = 0
@@ -3826,7 +3838,6 @@ func (o *SlashOverlay) UpdateFromDraft(draft string, cursor int, session Session
 		o.rebuildFiltered(session)
 		return true
 	}
-	start, query, _, ok := turn.SlashTokenAtCursor(draft, cursor)
 	if !ok {
 		return false
 	}

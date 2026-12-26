@@ -661,6 +661,43 @@ func WithExplicitSkillSelection(ctx context.Context, skillName, skillPath string
 	return WithExplicitSkillSelections(ctx, []SkillSelection{{Name: skillName, Path: skillPath}})
 }
 
+// inputSkillSelections returns every skill an Input explicitly activates in
+// order: Skills when non-empty, else the single SkillName/SkillPath fallback.
+func inputSkillSelections(in Input) []SkillSelection {
+	return normalizeSkillSelections(in.Skills, in.SkillName, in.SkillPath)
+}
+
+// entrySkillSelections is inputSkillSelections for a queued runtime entry.
+func entrySkillSelections(entry TurnInputEntry) []SkillSelection {
+	return normalizeSkillSelections(entry.Skills, entry.SkillName, entry.SkillPath)
+}
+
+func normalizeSkillSelections(skills []SkillSelection, skillName, skillPath string) []SkillSelection {
+	candidates := skills
+	if len(candidates) == 0 {
+		candidates = []SkillSelection{{Name: skillName, Path: skillPath}}
+	}
+	var out []SkillSelection
+	seen := make(map[string]struct{}, len(candidates))
+	for _, sel := range candidates {
+		name := strings.TrimSpace(sel.Name)
+		path := strings.TrimSpace(sel.Path)
+		if name == "" || path == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, SkillSelection{Name: name, Path: path})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // explicitSkillSelectionsFromContext returns every explicit selection, in
 // order.
 func explicitSkillSelectionsFromContext(ctx context.Context) ([]explicitSkillSelection, bool) {
