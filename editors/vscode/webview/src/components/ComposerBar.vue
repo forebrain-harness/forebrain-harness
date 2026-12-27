@@ -99,7 +99,7 @@
                 <span v-if="todoUnread" class="wv-todo-chip-badge" data-testid="todos-badge">{{ todoUnread }}</span>
               </button>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <ContextRing v-if="contextUsedPercent != null" :percent="contextUsedPercent ?? 0" @open="emit('open-context')" />
               <ModelChip
                 :session-id="sessionId ?? ''"
@@ -118,6 +118,15 @@
                 :default-effort="sessionDefaultEffort"
                 :disabled="composerLocked || !sessionModelData"
                 @select="(next: string) => emit('select-effort', next)"
+              />
+              <!-- The conversation's memory recall, read-only: drawn only when
+                   memory was recalled, its footer leaves for the settings
+                   tab's Memories page (plan 588). -->
+              <MemoryRecallChip
+                :session-id="sessionId"
+                :running="isStreaming"
+                surface="vscode"
+                @manage-memory="emit('manage-memory')"
               />
               <PeerTreeChip />
               <PromptInputSubmit
@@ -167,6 +176,7 @@ import type { PeerHeldRow } from '@/lib/api'
 import type { AutoContinueState } from '@/lib/autoContinue'
 import ContextRing from '@/components/chat/ContextRing.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
+import MemoryRecallChip from '@/components/chat/MemoryRecallChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
 import RunStatusLine from '@/components/chat/RunStatusLine.vue'
@@ -249,6 +259,8 @@ const emit = defineEmits<{
   (e: 'browse-folder'): void
   (e: 'toggle-todos'): void
   (e: 'open-context'): void
+  /** The recall popover's Manage memory link: the settings tab's Memories page. */
+  (e: 'manage-memory'): void
   (e: 'peer-release', held: PeerHeldRow): void
   (e: 'peer-deny', held: PeerHeldRow): void
   (e: 'peer-settled', held: PeerHeldRow): void

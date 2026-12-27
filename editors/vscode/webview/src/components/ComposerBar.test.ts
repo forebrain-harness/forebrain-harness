@@ -5,9 +5,10 @@ import ComposerBar from './ComposerBar.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
 import { PeerDirectoryKey } from '@/composables/providePeerDirectory'
-import { setForebrainHttpAdapter } from '@/lib/api'
+import { forebrainApi, setForebrainHttpAdapter } from '@/lib/api'
+import { setLocale } from '@/locales'
 import { emptyPendingInputPreview, type PeerDirectoryView, type RuntimeStatus } from '@/composables/useChatStream'
-import type { PeerAgentRow, ProjectRecord, SessionModelResponse } from '@/lib/api'
+import type { MemoryRecall, PeerAgentRow, ProjectRecord, SessionModelResponse } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
 
 const project = {
@@ -327,5 +328,92 @@ describe('the webview composer', () => {
     expect(picked, 'the panel uploads it through its save-to dialog').toBeTruthy()
     expect(picked![0][0]).toMatchObject([{ file: shot, filename: 'shot.png', mediaType: 'image/png', fromClipboard: true }])
     expect(wrapper.find('button[aria-label="移除 shot.png"]').exists(), 'it is not left waiting in the composer').toBe(false)
+  })
+})
+
+/**
+ * The composer's read-only memory recall chip (plan 586): the panel is the
+ * web's component, so the words, the groups and the honest fallback are the
+ * shared ones; what is the panel's own is the footer's Manage memory link,
+ * which leaves for the settings tab's Memories page (plan 588).
+ */
+describe('the webview composer memory recall chip (plan 586)', () => {
+  afterEach(() => {
+    setLocale('zh')
+    vi.restoreAllMocks()
+  })
+
+  const recall = (): MemoryRecall => ({
+    recalled: [
+      {
+        id: 'r1',
+        scope: 'project',
+        path: 'notes/2026-11-04T08-12-09-replay-safe-webhooks.md',
+        kind: 'note',
+        source: 'read',
+        firstSeen: { at: '2026-12-27T09:49:00Z', sessionId: 's-1', agent: 'main' },
+        tokens: 184,
+        excerpt: '把 dedupe 行和账本行写在同一个事务里。',
+      },
+    ],
+    cited: [],
+    counts: { recalled: 1, cited: 0, citedPercent: 0 },
+    sessions: [{ id: 's-1', role: 'main' }],
+  })
+
+  it('draws the chip between the effort chip and the send key, only when memory was recalled', async () => {
+    const read = vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue(recall())
+    const wrapper = bar({ sessionId: 's-1' })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(true))
+    expect(read).toHaveBeenCalledWith('s-1')
+
+    const chip = wrapper.get('[data-testid="memory-recall-chip"]')
+    expect(chip.attributes('aria-haspopup')).toBe('dialog')
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('0/1')
+
+    const buttons = Array.from((wrapper.element as HTMLElement).querySelectorAll('button'))
+    const at = (id: string) => buttons.findIndex(
+      (b) => b.getAttribute('data-testid') === id || b.getAttribute('aria-label') === id,
+    )
+    expect(at('effort-chip')).toBeGreaterThan(-1)
+    expect(at('memory-recall-chip')).toBeGreaterThan(at('effort-chip'))
+    expect(at('memory-recall-chip')).toBeLessThan(at('发送'))
+    wrapper.unmount()
+
+    // A conversation with no recall draws no chip at all.
+    vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue({ ...recall(), counts: { recalled: 0, cited: 0, citedPercent: 0 } })
+    const quiet = bar({ sessionId: 's-2' })
+    await vi.waitFor(() => expect(quiet.find('[data-testid="memory-recall-chip"]').exists()).toBe(false))
+    quiet.unmount()
+  })
+
+  it('opens the recall view in place and hands Manage memory to the panel', async () => {
+    setLocale('en')
+    vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue(recall())
+    const wrapper = bar({ sessionId: 's-1' })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(true))
+
+    await wrapper.get('[data-testid="memory-recall-chip"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="memory-recall-popover"]').exists()).toBe(true))
+
+    // The sidebar has one management destination, not the web's two pages.
+    expect(wrapper.get('[data-testid="memory-recall-head"]').text().trim()).toBe('Memory recall')
+    expect(wrapper.find('[data-testid="memory-recall-project"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="memory-recall-global"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('This session')
+    expect(wrapper.text()).not.toContain('Read only')
+    expect(wrapper.text()).not.toMatch(/partial/i)
+
+    await wrapper.get('[data-testid="memory-recall-entry"]').trigger('click')
+    expect(wrapper.get('[data-testid="memory-recall-not-cited"]').text()).toBe(
+      'Not cited in this session. It may be unused — or simply not reported.',
+    )
+    await wrapper.get('[data-testid="memory-recall-back"]').trigger('click')
+
+    const manage = wrapper.get('[data-testid="memory-recall-manage"]')
+    expect(manage.text()).toBe('Manage memory')
+    await manage.trigger('click')
+    expect(wrapper.emitted('manage-memory')).toHaveLength(1)
+    wrapper.unmount()
   })
 })

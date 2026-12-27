@@ -232,6 +232,81 @@ export interface MemoryCitation {
   rolloutIds: string[]
 }
 
+/**
+ * One conversation's memory-recall view (pkg/memory/recall.go, plan 584): what
+ * entered its model context, what the model cited from that set, the counts
+ * between them, and the sessions the view was aggregated over. These are the
+ * collector's own fields — the wire names are its `json:` tags, camel-cased by
+ * the response pass every read here takes. Nothing on a surface recounts them.
+ *
+ * Deliberately not MemoryCitation above: that is one message's own citation
+ * part, a different thing from a citation record matched against the recall.
+ */
+export interface MemoryRecall {
+  recalled: RecalledEntry[]
+  cited: CitationRecord[]
+  counts: RecallCounts
+  sessions: SessionRef[]
+}
+
+export interface RecallCounts {
+  recalled: number
+  cited: number
+  /** Whole percent, round(100·cited/recalled); 0 when nothing was recalled. */
+  citedPercent: number
+}
+
+export interface RecalledEntry {
+  id: string
+  scope: 'project' | 'global'
+  path: string
+  kind: 'summary' | 'note' | 'file'
+  source: 'injected' | 'read' | 'search'
+  firstSeen: { at: string; sessionId: string; agent: 'main' | 'subagent' }
+  tokens: number
+  excerpt?: string
+  snapshot?: RecallSnapshot
+}
+
+export interface RecallSnapshotLine {
+  number: number
+  text: string
+}
+
+export interface RecallSnapshot {
+  startLine: number
+  lines: RecallSnapshotLine[]
+}
+
+export interface CitationWindow {
+  startLine: number
+  endLine: number
+  lines: RecallSnapshotLine[]
+}
+
+export interface CitationRecord {
+  recalledId: string
+  path: string
+  lineStart: number
+  lineEnd: number
+  note: string
+  at: string
+  sessionId: string
+  agent: 'main' | 'subagent'
+  /** The lines the cited range covers, intersected with the recalled
+   *  snapshot; absent — with `available` false — when the position cannot be
+   *  vouched for from what the session was shown. */
+  window?: CitationWindow
+  available: boolean
+  unavailableReason?: string
+}
+
+export interface SessionRef {
+  id: string
+  role: 'main' | 'subagent'
+  name?: string
+}
+
 export interface PendingInputPreview {
   pendingSteers: string[]
   rejectedSteers: string[]
@@ -3470,6 +3545,13 @@ export const forebrainApi = {
     return api.get<{ plans: { name: string; path: string; updatedAt: number; markdown: string }[] }>(
       `/chat/sessions/${sessionId}/plans`,
     ).then((res) => res.data.plans ?? [])
+  },
+
+  /** The conversation's memory-recall view (plan 584/586): what memory
+   *  entered its context, what the model cited from that set, and the counts
+   *  between. Read-only: nothing here writes a memory or a citation. */
+  chatSessionMemories(sessionId: string) {
+    return api.get<MemoryRecall>(`/chat/sessions/${encodeURIComponent(sessionId)}/memories`).then((res) => res.data)
   },
 
   sessionContext(sessionId: string, opts?: { scope?: 'summary' | 'full'; runId?: string }) {

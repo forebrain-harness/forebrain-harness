@@ -1322,3 +1322,51 @@ describe('the workbench changes tab follows the savepoint gate', () => {
     expect(bench.props('hideChanges')).toBe(true)
   })
 })
+
+/**
+ * The composer's read-only memory recall chip (plan 586/588): the chip is the
+ * web's component, and its footer's Manage memory link is the panel's own —
+ * it opens the Forebrain Settings tab on its Memories page through the host.
+ */
+describe('the composer memory recall chip (plan 586)', () => {
+  it('opens the settings tab on its Memories page from the popover footer', async () => {
+    routes.push({
+      prefix: '/api/chat/sessions/s-9/memories',
+      body: {
+        recalled: [{
+          id: 'r1',
+          scope: 'project',
+          path: 'memory_summary.md',
+          kind: 'summary',
+          source: 'injected',
+          first_seen: { at: '2026-12-27T09:41:00Z', session_id: 's-9', agent: 'main' },
+          tokens: 742,
+          excerpt: '- rule one',
+        }],
+        cited: [],
+        counts: { recalled: 1, cited: 0, cited_percent: 0 },
+        sessions: [{ id: 's-9', role: 'main' }],
+      },
+    })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    const chip = wrapper.get('[data-testid="memory-recall-chip"]')
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('0/1')
+    await chip.trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="memory-recall-popover"]').exists()).toBe(true)
+    // The panel manages memory on its settings page alone: no web pages here.
+    expect(wrapper.find('[data-testid="memory-recall-project"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="memory-recall-global"]').exists()).toBe(false)
+
+    const manage = wrapper.get('[data-testid="memory-recall-manage"]')
+    expect(manage.text()).toBe('管理记忆')
+    await manage.trigger('click')
+    await settle()
+    const frame = lastFrame<AnyFrame>((f) => f.method === 'openSettingsTab')
+    expect(frame?.params).toMatchObject({ page: 'memory' })
+  })
+})

@@ -404,7 +404,7 @@
                       @select-mode="selectMode"
                     />
                   </div>
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
                     <ContextRing
                       v-if="contextUsedPercent != null"
                       :percent="contextUsedPercent"
@@ -427,6 +427,17 @@
                       :default-effort="sessionDefaultEffort"
                       :disabled="composerLocked || !sessionModelData"
                       @select="selectEffort"
+                    />
+                    <!-- The conversation's memory recall, read-only: the chip
+                         draws only when memory was actually recalled, and its
+                         footer leaves for the pages that manage memory. -->
+                    <MemoryRecallChip
+                      :session-id="sessionId"
+                      :running="isStreaming"
+                      surface="web"
+                      :project-id="projectServersScopeId"
+                      @project-memory="openProjectMemory"
+                      @global-memory="openGlobalMemory"
                     />
                     <PromptInputSubmit
                       :status="submitStatus"
@@ -682,6 +693,7 @@ import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
 import UserAttachments from '@/components/chat/UserAttachments.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
+import MemoryRecallChip from '@/components/chat/MemoryRecallChip.vue'
 import ContextRing from '@/components/chat/ContextRing.vue'
 import {
   Conversation,
@@ -2849,6 +2861,18 @@ const projectServersScopeId = computed(() => {
   if (sid) return String(sessionProject.value?.id ?? '').trim()
   return String(target.value?.projectId ?? '').trim()
 })
+
+/** The recall popover's management links (plan 586): memory is managed on the
+ *  pages that own it, never inside the read-only popover. */
+function openProjectMemory(): void {
+  const projectId = projectServersScopeId.value
+  if (!projectId) return
+  void router.push(`/projects/${encodeURIComponent(projectId)}/memory`)
+}
+
+function openGlobalMemory(): void {
+  void router.push('/memories')
+}
 
 /** The entries the project declares and nobody has confirmed yet, in the two
  * groups the dialog asks about. */

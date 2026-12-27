@@ -229,6 +229,7 @@
       @browse-folder="browseFolder"
       @toggle-todos="todosOpen = !todosOpen"
       @open-context="workbench.openOn('context')"
+      @manage-memory="openMemorySettings"
       @peer-release="releaseHeldPeer"
       @peer-deny="denyHeldPeer"
       @peer-settled="settleHeldPeer"
@@ -473,6 +474,13 @@ const settingsCount = ref(0)
  */
 function openSettingsTab(): void {
   void transport.openSettingsTab('models')
+}
+
+/** The recall popover's Manage memory link (plan 586/588): the settings tab's
+ *  own Memories page, opened through the host exactly as the settings button
+ *  opens its model list. Memory is managed there, never inside the popover. */
+function openMemorySettings(): void {
+  void transport.openSettingsTab('memory')
 }
 
 const stream = useChatStream({ sideQuestions: true })

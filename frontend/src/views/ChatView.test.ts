@@ -3020,3 +3020,76 @@ describe('ChatView in a batch execution', () => {
     wrapper.unmount()
   })
 })
+
+/**
+ * The composer footer's read-only memories chip (plan 586): the chip is drawn
+ * from this conversation's own recall view, and its footer links leave for the
+ * pages that manage memory — the project's memory page and /memories.
+ */
+describe('ChatView memory recall chip', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const recall = () => ({
+    recalled: [
+      {
+        id: 'r1',
+        scope: 'project' as const,
+        path: 'memory_summary.md',
+        kind: 'summary' as const,
+        source: 'injected' as const,
+        firstSeen: { at: '2026-12-27T09:41:00Z', sessionId: 's1', agent: 'main' as const },
+        tokens: 742,
+        excerpt: '- Every inbound webhook handler checks the dedupe table.',
+      },
+      {
+        id: 'r2',
+        scope: 'global' as const,
+        path: 'global/memory_summary.md',
+        kind: 'note' as const,
+        source: 'read' as const,
+        firstSeen: { at: '2026-12-27T09:49:00Z', sessionId: 's1', agent: 'main' as const },
+        tokens: 64,
+        excerpt: '- Keep status notes concise.',
+      },
+    ],
+    cited: [],
+    counts: { recalled: 2, cited: 0, citedPercent: 0 },
+    sessions: [{ id: 's1', role: 'main' as const }],
+  })
+
+  it('draws the memories chip in the composer footer and routes its links to the memory pages', async () => {
+    vi.spyOn(forebrainApi, 'chatSession').mockResolvedValue({
+      id: 's1',
+      title: 't',
+      project: { id: 'p1', name: 'p', root: '/work/proj' },
+    } as never)
+    const read = vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue(recall())
+    vi.spyOn(forebrainApi, 'projectsList').mockResolvedValue([])
+    vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      surface: 'webchat', query: '', options: { duringRun: false, sideConversation: false }, records: [],
+    })
+
+    const router = makeRouter()
+    const wrapper = await mountView({}, router)
+    await flushPromises()
+
+    expect(read).toHaveBeenCalledWith('s1')
+    const chip = wrapper.get('[data-testid="memory-recall-chip"]')
+    expect(chip.text()).toContain('memories')
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('0/2')
+
+    await chip.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memory-recall-popover"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="memory-recall-project"]').text()).toBe('Project memory')
+
+    await wrapper.get('[data-testid="memory-recall-project"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/projects/p1/memory')
+
+    await wrapper.get('[data-testid="memory-recall-global"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/memories')
+    wrapper.unmount()
+  })
+})
