@@ -176,9 +176,10 @@ type InstructionManifest struct {
 }
 
 // ManifestEntry is one injected artifact: a project/global summary or a
-// pending note that survived the budgets. Gaps record a middle budget cut as
-// the hidden absolute line range — internal accounting for citation
-// validation, never an exposed truncation marker.
+// pending note that survived the budgets. Gaps record a budget cut (a middle
+// cut for a summary, a head cut for a pending note) as the hidden absolute
+// line range — internal accounting for citation validation, never an exposed
+// truncation marker.
 type ManifestEntry struct {
 	Scope    string          `json:"scope"`
 	Path     string          `json:"path"`

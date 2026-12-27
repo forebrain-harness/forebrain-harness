@@ -2,9 +2,11 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -398,8 +400,14 @@ func TestPendingNotesSurfaceWhenNoConsolidationHasRun(t *testing.T) {
 
 // Notes are surfaced newest first and capped: a store whose consolidation is
 // failing keeps accumulating notes, and that must not grow the turn without
-// bound or push out the rules captured most recently.
+// bound or push out the rules captured most recently. The bodies are distinct
+// on purpose — identical bodies dedupe to one rule and would leave the count
+// cap itself untested.
 func TestPendingNotesAreCappedNewestFirst(t *testing.T) {
+	const wantCap = 12 // plan 591 pins the pending-note cap at 12
+	if maxPendingNotes != wantCap {
+		t.Fatalf("maxPendingNotes = %d, want %d", maxPendingNotes, wantCap)
+	}
 	roots, projectKey := newInstructionRoots(t)
 	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
 	writeSummary(t, root, "- prefers concise updates")
@@ -407,14 +415,14 @@ func TestPendingNotesAreCappedNewestFirst(t *testing.T) {
 	var newest, oldest string
 	for i := range maxPendingNotes + 5 {
 		name := "2026-08-20T09-00-" + string(rune('0'+i/10)) + string(rune('0'+i%10)) + "-lesson-" + string(rune('a'+i)) + ".md"
-		path := writeNote(t, root, name, "# Lesson\n\nbody", base.Add(time.Duration(i)*time.Minute))
+		path := writeNote(t, root, name, fmt.Sprintf("# Lesson %d\n\nbody %d", i, i), base.Add(time.Duration(i)*time.Minute))
 		if i == 0 {
 			oldest = path
 		}
 		newest = path
 	}
 
-	instruction, err := RenderTurnInstruction(roots, projectKey, InstructionOptions{Recall: true})
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,6 +431,9 @@ func TestPendingNotesAreCappedNewestFirst(t *testing.T) {
 	}
 	if strings.Contains(instruction, oldest) {
 		t.Fatalf("cap not applied, oldest note still injected:\n%s", instruction)
+	}
+	if entries := manifestEntriesOfKind(t, manifest, RecallKindNote); len(entries) != wantCap {
+		t.Fatalf("note manifest entries = %d, want the cap %d: %+v", len(entries), wantCap, manifest.Entries)
 	}
 }
 
@@ -1482,103 +1493,666 @@ func TestInstructionManifestPendingNotesCarryOwnLineNumbers(t *testing.T) {
 	}
 }
 
-// TestInstructionManifestNoteCutLeavesGapInThatNote pins the mid-note cut: a
-// note the budget cuts keeps its earlier and later lines around a gap that
-// belongs to it, notes fully hidden are absent, and the kept notes are the
-// same set today's whole-concatenation cut would keep (head notes, cut note,
-// tail notes).
+// TestInstructionManifestNoteCutLeavesGapInThatNote pins the per-note budget
+// (plan 591): the budget is split newest first on the unprefixed body content,
+// a note over its share renders the lines from its top that fit at a line
+// boundary, followed by the unnumbered marker, and the manifest records the
+// hidden tail as that note's gap. A later small note keeps its own share
+// instead of being pushed out of the middle by a larger one.
 func TestInstructionManifestNoteCutLeavesGapInThatNote(t *testing.T) {
 	roots, projectKey := newInstructionRoots(t)
 	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
-	// Newest first. Head ~2.0k bytes, cut-note ~2.4k bytes straddling the
-	// budget's midpoint, tail ~0.4k bytes; 1200-token budget = 4800 bytes.
-	writeNote(t, root, "2026-08-20T09-00-00-head.md", strings.TrimSuffix(strings.Repeat(strings.Repeat("a", 49)+"\n", 40), "\n"), time.Now())
-	writeNote(t, root, "2026-08-20T09-00-01-cut.md", strings.TrimSuffix(strings.Repeat(strings.Repeat("b", 59)+"\n", 40), "\n"), time.Now())
-	writeNote(t, root, "2026-08-20T09-00-02-tail.md", strings.TrimSuffix(strings.Repeat(strings.Repeat("c", 19)+"\n", 20), "\n"), time.Now())
+	// Newest first, three notes sharing the 800-token budget: 800/3 = 266
+	// tokens for the newest, then what is left over two notes for the next,
+	// then the tail note with the rest. The newest two are far over their
+	// shares; the tail note is tiny and fits whole.
+	base := time.Now().Add(-time.Hour)
+	newest := writeNote(t, root, "2026-08-20T09-00-02-newest.md", repeatedNoteBody("b", 59, 40), base.Add(2*time.Minute))
+	second := writeNote(t, root, "2026-08-20T09-00-01-second.md", repeatedNoteBody("a", 49, 40), base.Add(time.Minute))
+	tail := writeNote(t, root, "2026-08-20T09-00-00-tail.md", "tail rule line\nsecond tail line", base)
 
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("the budget cut must keep the marker:\n%s", instruction)
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 3 {
+		t.Fatalf("kept notes = %d, want newest, second and tail: %+v", len(entries), manifest.Entries)
+	}
+	if entries[0].Path != newest || entries[1].Path != second || entries[2].Path != tail {
+		t.Fatalf("notes must render newest first: %+v", manifest.Entries)
+	}
+	newestEntry := pendingNoteEntry(t, manifest, newest)
+	if want := PendingNotesTokenBudget / 3; newestEntry.Tokens > want {
+		t.Fatalf("oversized newest note rendered %d tokens, its share is %d", newestEntry.Tokens, want)
+	}
+	if len(newestEntry.Gaps) != 1 {
+		t.Fatalf("the cut newest note must carry one gap: %+v", newestEntry.Gaps)
+	}
+	gap := newestEntry.Gaps[0]
+	if gap.FromLine <= 1 || gap.ToLine != 40 || gap.ToLine <= gap.FromLine {
+		t.Fatalf("cut newest note gap wrong: %+v", gap)
+	}
+	// The visible lines are the note's head, numbered absolutely, with no line
+	// inside the gap.
+	for i, line := range newestEntry.Snapshot.Lines {
+		if line.Number != i+1 || line.Text != strings.Repeat("b", 59) {
+			t.Fatalf("newest note snapshot line %d = (%d, %q)", i, line.Number, line.Text)
+		}
+	}
+	if last := newestEntry.Snapshot.Lines[len(newestEntry.Snapshot.Lines)-1].Number; last+1 != gap.FromLine {
+		t.Fatalf("gap must start right after the last visible line: last=%d gap=%+v", last, gap)
+	}
+	if !strings.Contains(instruction, "1| "+strings.Repeat("b", 59)) {
+		t.Fatalf("the cut note's first line must stay numbered:\n%s", instruction)
+	}
+	if strings.Contains(instruction, fmt.Sprintf("%d| %s", gap.FromLine, strings.Repeat("b", 59))) {
+		t.Fatalf("a hidden line was rendered as a visible line:\n%s", instruction)
+	}
+	if len(bodies[newest]) != len(newestEntry.Snapshot.Lines) {
+		t.Fatalf("rendered lines (%d) must match the snapshot (%d)", len(bodies[newest]), len(newestEntry.Snapshot.Lines))
+	}
+
+	secondEntry := pendingNoteEntry(t, manifest, second)
+	if want := (PendingNotesTokenBudget - newestEntry.Tokens) / 2; secondEntry.Tokens > want {
+		t.Fatalf("second note rendered %d tokens, its share is %d", secondEntry.Tokens, want)
+	}
+	if len(secondEntry.Gaps) != 1 || secondEntry.Gaps[0].ToLine != 40 {
+		t.Fatalf("second note gap wrong: %+v", secondEntry.Gaps)
+	}
+
+	tailEntry := pendingNoteEntry(t, manifest, tail)
+	if len(tailEntry.Gaps) != 0 {
+		t.Fatalf("the small tail note must render whole: %+v", tailEntry.Gaps)
+	}
+	if got := strings.Join(bodies[tail], "\n"); got != "tail rule line\nsecond tail line" {
+		t.Fatalf("tail note body = %q", got)
+	}
+	if tokens := noteBodyTokens(bodies); tokens > PendingNotesTokenBudget {
+		t.Fatalf("unprefixed pending content = %d tokens, budget %d", tokens, PendingNotesTokenBudget)
+	}
+}
+
+// TestPendingNotesDedupeCanonicalBodiesInjectOnce pins the render-boundary
+// dedupe: byte-equal canonical bodies (BOM, CRLF and surrounding whitespace
+// normalized away) within one scope inject once, the newest copy wins, and the
+// duplicate files stay untouched on disk.
+func TestPendingNotesDedupeCanonicalBodiesInjectOnce(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-time.Hour)
+	newest := writeNote(t, root, "2026-08-20T09-00-02-newest.md", "# Rule\n\nPrefer root causes.", base.Add(2*time.Minute))
+	bomCRLF := writeNote(t, root, "2026-08-20T09-00-01-bom-crlf.md", "\ufeff# Rule\r\n\r\nPrefer root causes.\r\n", base.Add(time.Minute))
+	padded := writeNote(t, root, "2026-08-20T09-00-00-padded.md", "  # Rule\n\nPrefer root causes.  \n", base)
+
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if len(bodies) != 1 {
+		t.Fatalf("duplicate bodies must inject once: %+v\n%s", bodies, instruction)
+	}
+	if got := strings.Join(bodies[newest], "\n"); got != "# Rule\n\nPrefer root causes." {
+		t.Fatalf("kept note body = %q, want the newest copy", got)
+	}
+	if strings.Contains(instruction, bomCRLF) || strings.Contains(instruction, padded) {
+		t.Fatalf("dropped duplicate paths must not be injected:\n%s", instruction)
+	}
+	if strings.Contains(instruction, "\ufeff") {
+		t.Fatalf("the BOM copy should have been the dropped one:\n%s", instruction)
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 1 || entries[0].Path != newest {
+		t.Fatalf("manifest entries = %+v, want only the newest copy %q", entries, newest)
+	}
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dropped := range []string{bomCRLF, padded} {
+		if strings.Contains(string(manifestJSON), dropped) {
+			t.Fatalf("a dropped duplicate reached the manifest: %s", manifestJSON)
+		}
+	}
+	// The files on disk are append-only facts: dedupe never edits or removes.
+	notesDir := filepath.Join(root.MemoryRoot, filepath.FromSlash(AdHocNotesDir))
+	onDisk, err := os.ReadDir(notesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onDisk) != 3 {
+		t.Fatalf("note files on disk = %d, want all 3 untouched", len(onDisk))
+	}
+}
+
+// TestPendingNotesDedupeKeepsOneByteDifference pins how conservative the
+// dedupe is: a note differing by a single byte is a distinct rule and both are
+// injected.
+func TestPendingNotesDedupeKeepsOneByteDifference(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-time.Hour)
+	first := writeNote(t, root, "2026-08-20T09-00-01-a.md", "# Rule\n\nPrefer root causes.", base.Add(time.Minute))
+	second := writeNote(t, root, "2026-08-20T09-00-00-b.md", "# Rule\n\nPrefer root causez.", base)
+
+	_, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if len(bodies) != 2 {
+		t.Fatalf("distinct rules must both inject: %+v", bodies)
+	}
+	for _, path := range []string{first, second} {
+		if len(bodies[path]) == 0 {
+			t.Fatalf("note %q missing: %+v", path, bodies)
+		}
+	}
+	if entries := manifestEntriesOfKind(t, manifest, RecallKindNote); len(entries) != 2 {
+		t.Fatalf("manifest entries = %+v, want both notes", entries)
+	}
+}
+
+// TestPendingNotesDedupeSeparatesScopes pins that dedupe never crosses scopes:
+// the same rule captured in the project scope and in global scope are two
+// notes with different scope semantics, and both are injected.
+func TestPendingNotesDedupeSeparatesScopes(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	projectRoot := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	globalRoot := roots.Scope(GlobalScope())
+	if err := os.MkdirAll(globalRoot.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "# Rule\n\nPrefer root causes."
+	projectNote := writeNote(t, projectRoot, "2026-08-20T09-00-01-project.md", body, time.Now())
+	globalNote := "global/" + writeNote(t, globalRoot, "2026-08-20T09-00-00-global.md", body, time.Now().Add(-time.Hour))
+
+	_, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if len(bodies) != 2 {
+		t.Fatalf("the same body in two scopes must inject twice: %+v", bodies)
+	}
+	for _, path := range []string{projectNote, globalNote} {
+		if len(bodies[path]) == 0 {
+			t.Fatalf("note %q missing: %+v", path, bodies)
+		}
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 2 {
+		t.Fatalf("manifest entries = %+v, want one per scope", entries)
+	}
+	if got := pendingNoteEntry(t, manifest, globalNote); got.Scope != string(ScopeGlobal) {
+		t.Fatalf("global note scope = %q", got.Scope)
+	}
+	if got := pendingNoteEntry(t, manifest, projectNote); got.Scope != string(ScopeProject) {
+		t.Fatalf("project note scope = %q", got.Scope)
+	}
+}
+
+// TestPendingNotesDedupeRespectsConsolidationMarker pins that dedupe runs on
+// what is still pending: a consolidated duplicate is already filtered, and
+// once the marker passes the pending copies the section empties.
+func TestPendingNotesDedupeRespectsConsolidationMarker(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-time.Hour)
+	consolidated := writeNote(t, root, "2026-08-19T09-00-00-done.md", "# Done\n\nfolded into the summary", base.Add(-time.Hour))
+	older := writeNote(t, root, "2026-08-20T09-00-00-old.md", "# Rule\n\nsame body", base)
+	newest := writeNote(t, root, "2026-08-20T09-00-01-new.md", "# Rule\n\nsame body", base.Add(time.Minute))
+	if err := markConsolidationStart(root, base.Add(-30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if len(bodies) != 1 || len(bodies[newest]) == 0 {
+		t.Fatalf("the pending duplicate pair must inject once as the newest: %+v\n%s", bodies, instruction)
+	}
+	if strings.Contains(instruction, older) || strings.Contains(instruction, consolidated) {
+		t.Fatalf("a dropped duplicate or a consolidated note was injected:\n%s", instruction)
+	}
+	if entries := manifestEntriesOfKind(t, manifest, RecallKindNote); len(entries) != 1 || entries[0].Path != newest {
+		t.Fatalf("manifest entries = %+v, want only %q", entries, newest)
+	}
+
+	if err := markConsolidationStart(root, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	after, _, afterBodies := renderPendingNotes(t, roots, projectKey)
+	if len(afterBodies) != 0 || strings.Contains(after, newest) || strings.Contains(after, older) {
+		t.Fatalf("notes still injected after consolidation:\n%s", after)
+	}
+}
+
+// TestPendingNotesDedupeNormalizationIsConservative pins the canonical form
+// and that dedupe reports the dropped paths for assertions only.
+func TestPendingNotesDedupeNormalizationIsConservative(t *testing.T) {
+	if got := canonicalNoteBody("\ufeffA  B\r\nC\r\n\n"); got != "A  B\nC" {
+		t.Fatalf("canonical body = %q", got)
+	}
+	if canonicalNoteBody("A  B") == canonicalNoteBody("A B") {
+		t.Fatal("inner whitespace must not be collapsed")
+	}
+	if canonicalNoteBody("Rule") == canonicalNoteBody("rule") {
+		t.Fatal("case must not be folded")
+	}
+	if canonicalNoteBody("Rule") != canonicalNoteBody("  Rule\r\n") {
+		t.Fatal("surrounding whitespace and CRLF are the only normalization")
+	}
+
+	kept, dropped := dedupePendingNotes([]pendingNote{
+		{Path: "extensions/ad_hoc/notes/newest.md", Body: "# Rule\n\nsame"},
+		{Path: "extensions/ad_hoc/notes/dup.md", Body: "\ufeff# Rule\r\n\r\nsame\r\n"},
+		{Path: "extensions/ad_hoc/notes/distinct.md", Body: "# Rule\n\nsame x"},
+	})
+	if len(kept) != 2 || kept[0].Path != "extensions/ad_hoc/notes/newest.md" || kept[1].Path != "extensions/ad_hoc/notes/distinct.md" {
+		t.Fatalf("kept = %+v, want the newest copy and the distinct note", kept)
+	}
+	if len(dropped) != 1 || dropped[0] != "extensions/ad_hoc/notes/dup.md" {
+		t.Fatalf("dropped = %+v, want the older duplicate", dropped)
+	}
+}
+
+// TestPendingNotesBudgetHugeNoteKeepsSmallNotes pins the per-note split: a
+// huge newest note spends only its own share of the budget (cut at a line
+// boundary with the unnumbered marker), and the small notes captured before it
+// still render whole instead of being pushed out of the middle.
+func TestPendingNotesBudgetHugeNoteKeepsSmallNotes(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-time.Hour)
+	huge := writeNote(t, root, "2026-08-20T09-00-03-huge.md", repeatedNoteBody("h", 90, 60), base.Add(3*time.Minute))
+	smallOne := writeNote(t, root, "2026-08-20T09-00-02-small-one.md", "# Small one\n\nkeep this rule", base.Add(2*time.Minute))
+	smallTwo := writeNote(t, root, "2026-08-20T09-00-01-small-two.md", "# Small two\n\nkeep this too", base.Add(time.Minute))
+	smallThree := writeNote(t, root, "2026-08-20T09-00-00-small-three.md", "# Small three\n\nand this one", base)
+
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if len(bodies) != 4 {
+		t.Fatalf("rendered notes = %d, want all 4: %+v", len(bodies), bodies)
+	}
+	for path, want := range map[string]string{
+		smallOne:   "# Small one\n\nkeep this rule",
+		smallTwo:   "# Small two\n\nkeep this too",
+		smallThree: "# Small three\n\nand this one",
+	} {
+		if got := strings.Join(bodies[path], "\n"); got != want {
+			t.Fatalf("small note %q rendered %q, want %q", path, got, want)
+		}
+		if entry := pendingNoteEntry(t, manifest, path); len(entry.Gaps) != 0 {
+			t.Fatalf("small note %q must render whole: %+v", path, entry.Gaps)
+		}
+	}
+
+	// 800 tokens over 4 notes: the huge newest note gets 200 tokens = 800
+	// bytes, which is 8 whole 90-byte lines (8*90+7 = 727); line 9 would be
+	// 818 bytes and is hidden with the rest.
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("the huge note must be cut with the marker:\n%s", instruction)
+	}
+	hugeEntry := pendingNoteEntry(t, manifest, huge)
+	if want := PendingNotesTokenBudget / 4; hugeEntry.Tokens > want {
+		t.Fatalf("huge newest note rendered %d tokens, its share is %d", hugeEntry.Tokens, want)
+	}
+	if len(hugeEntry.Snapshot.Lines) != 8 {
+		t.Fatalf("huge note visible lines = %d, want the 8 whole lines that fit 800 bytes", len(hugeEntry.Snapshot.Lines))
+	}
+	for i, line := range hugeEntry.Snapshot.Lines {
+		if line.Number != i+1 || line.Text != strings.Repeat("h", 90) {
+			t.Fatalf("huge note snapshot line %d = (%d, %q)", i, line.Number, line.Text)
+		}
+	}
+	if len(hugeEntry.Gaps) != 1 || hugeEntry.Gaps[0].FromLine != 9 || hugeEntry.Gaps[0].ToLine != 60 {
+		t.Fatalf("huge note gap = %+v, want lines 9..60 hidden", hugeEntry.Gaps)
+	}
+	if !strings.Contains(instruction, "1| "+strings.Repeat("h", 90)) || !strings.Contains(instruction, "8| "+strings.Repeat("h", 90)) {
+		t.Fatalf("huge note must render its numbered head lines:\n%s", instruction)
+	}
+	if strings.Contains(instruction, "9| ") {
+		t.Fatalf("a hidden line was rendered as a visible line:\n%s", instruction)
+	}
+	for _, line := range strings.Split(instruction, "\n") {
+		if strings.Contains(line, tokenMarkerContents()) && !strings.HasPrefix(line, "…") {
+			t.Fatalf("the truncation marker must stay unnumbered: %q", line)
+		}
+	}
+	if tokens := noteBodyTokens(bodies); tokens > PendingNotesTokenBudget {
+		t.Fatalf("unprefixed pending content = %d tokens, budget %d", tokens, PendingNotesTokenBudget)
+	}
+}
+
+// TestPendingNotesBudgetOversizedNewestGetsItsShare pins the arithmetic of the
+// split: with r notes left and B tokens of budget, the next note gets B/r, and
+// every older note still receives its own share after the cut.
+func TestPendingNotesBudgetOversizedNewestGetsItsShare(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-time.Hour)
+	newest := writeNote(t, root, "2026-08-20T09-00-02-newest.md", repeatedNoteBody("n", 60, 50), base.Add(2*time.Minute))
+	second := writeNote(t, root, "2026-08-20T09-00-01-second.md", repeatedNoteBody("s", 49, 40), base.Add(time.Minute))
+	tail := writeNote(t, root, "2026-08-20T09-00-00-tail.md", "# Tail\n\nkeep me", base)
+
+	_, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 3 {
+		t.Fatalf("note entries = %d, want 3: %+v", len(entries), entries)
+	}
+	if entries[0].Path != newest || entries[1].Path != second || entries[2].Path != tail {
+		t.Fatalf("notes must render newest first: %+v", entries)
+	}
+	newestEntry := entries[0]
+	if want := PendingNotesTokenBudget / 3; newestEntry.Tokens > want {
+		t.Fatalf("newest rendered %d tokens, its share is %d", newestEntry.Tokens, want)
+	}
+	if len(newestEntry.Gaps) != 1 || newestEntry.Gaps[0].ToLine != 50 {
+		t.Fatalf("newest gap = %+v, want its hidden tail", newestEntry.Gaps)
+	}
+	if len(newestEntry.Snapshot.Lines) == 0 || newestEntry.Snapshot.Lines[0].Number != 1 {
+		t.Fatalf("newest snapshot = %+v", newestEntry.Snapshot)
+	}
+
+	secondEntry := entries[1]
+	if want := (PendingNotesTokenBudget - newestEntry.Tokens) / 2; secondEntry.Tokens > want {
+		t.Fatalf("second rendered %d tokens, its share is %d", secondEntry.Tokens, want)
+	}
+	if len(secondEntry.Gaps) != 1 || secondEntry.Gaps[0].ToLine != 40 {
+		t.Fatalf("second gap = %+v, want its hidden tail", secondEntry.Gaps)
+	}
+
+	tailEntry := entries[2]
+	if len(tailEntry.Gaps) != 0 {
+		t.Fatalf("the small oldest note must render whole: %+v", tailEntry.Gaps)
+	}
+	if got := strings.Join(bodies[tail], "\n"); got != "# Tail\n\nkeep me" {
+		t.Fatalf("tail body = %q", got)
+	}
+	if tokens := noteBodyTokens(bodies); tokens > PendingNotesTokenBudget {
+		t.Fatalf("unprefixed pending content = %d tokens, budget %d", tokens, PendingNotesTokenBudget)
+	}
+}
+
+// TestPendingNotesBudgetSingleNoteCutAtTheFullBudget pins the r = 1 case: a
+// lone note larger than the budget renders its top lines up to the full 800
+// tokens (at a line boundary) plus the marker. The budget governs the
+// unprefixed body content, so the numbered block itself may exceed it by the
+// prefixes and the marker.
+func TestPendingNotesBudgetSingleNoteCutAtTheFullBudget(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	long := writeNote(t, root, "2026-08-20T09-00-00-long.md", repeatedNoteBody("l", 90, 100), time.Now())
+
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	entry := pendingNoteEntry(t, manifest, long)
+	if entry.Tokens > PendingNotesTokenBudget {
+		t.Fatalf("a lone note rendered %d tokens, budget %d", entry.Tokens, PendingNotesTokenBudget)
+	}
+	if entry.Tokens < PendingNotesTokenBudget-8 {
+		t.Fatalf("a lone oversized note rendered only %d of its %d-token budget", entry.Tokens, PendingNotesTokenBudget)
+	}
+	if len(entry.Gaps) != 1 || entry.Gaps[0].ToLine != 100 {
+		t.Fatalf("gap = %+v, want the hidden tail of a 100-line note", entry.Gaps)
+	}
+	if last := entry.Snapshot.Lines[len(entry.Snapshot.Lines)-1].Number; last+1 != entry.Gaps[0].FromLine {
+		t.Fatalf("gap must start right after the last visible line: last=%d gap=%+v", last, entry.Gaps)
+	}
+	if tokens := noteBodyTokens(bodies); tokens > PendingNotesTokenBudget {
+		t.Fatalf("unprefixed pending content = %d tokens, budget %d", tokens, PendingNotesTokenBudget)
+	}
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("the cut must keep the marker:\n%s", instruction)
+	}
+	if prefixed := approxTokens(len(renderedNoteBlock(instruction, long))); prefixed <= PendingNotesTokenBudget {
+		t.Fatalf("the prefixed block (%d tokens) should exceed the unprefixed budget (%d)", prefixed, PendingNotesTokenBudget)
+	}
+}
+
+// TestPendingNotesBudgetAbsentNoteHasNoManifestEntry pins the absent case: a
+// note with no line that fits its share at a line boundary is absent — no
+// header, no marker, no manifest entry — and never spends the budget the
+// older notes still need.
+func TestPendingNotesBudgetAbsentNoteHasNoManifestEntry(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-time.Hour)
+	huge := writeNote(t, root, "2026-08-20T09-00-01-single-line.md", strings.Repeat("x", 5000), base.Add(time.Minute))
+	small := writeNote(t, root, "2026-08-20T09-00-00-small.md", "# Small\n\nstill here", base)
+
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	if strings.Contains(instruction, "### "+huge) || strings.Contains(instruction, strings.Repeat("x", 100)) {
+		t.Fatalf("a note with no line under its allowance must be absent:\n%s", instruction)
+	}
+	if strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("an absent note leaves no marker:\n%s", instruction)
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 1 || entries[0].Path != small {
+		t.Fatalf("manifest entries = %+v, want only %q", entries, small)
+	}
+	if len(bodies) != 1 || strings.Join(bodies[small], "\n") != "# Small\n\nstill here" {
+		t.Fatalf("the small note must still render whole: %+v", bodies)
+	}
+}
+
+// TestPendingNotesBudgetDeterministic pins that identical inputs render a
+// byte-identical block and manifest, with the equal-mtime tie broken by path.
+func TestPendingNotesBudgetDeterministic(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	same := time.Now().Add(-time.Hour)
+	writeNote(t, root, "2026-08-20T09-00-00-alpha.md", repeatedNoteBody("p", 40, 30), same)
+	writeNote(t, root, "2026-08-20T09-00-00-bravo.md", repeatedNoteBody("q", 40, 30), same)
+	writeNote(t, root, "2026-08-20T09-00-01-newest.md", repeatedNoteBody("r", 40, 30), same.Add(time.Minute))
+
+	first, firstManifest, _ := renderPendingNotes(t, roots, projectKey)
+	second, secondManifest, _ := renderPendingNotes(t, roots, projectKey)
+	if first != second {
+		t.Fatalf("identical inputs rendered different instructions:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+	}
+	firstJSON, err := json.Marshal(firstManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondJSON, err := json.Marshal(secondManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(firstJSON) != string(secondJSON) {
+		t.Fatalf("identical inputs rendered different manifests:\n%s\n%s", firstJSON, secondJSON)
+	}
+	entries := manifestEntriesOfKind(t, firstManifest, RecallKindNote)
+	want := []string{
+		"extensions/ad_hoc/notes/2026-08-20T09-00-01-newest.md",
+		"extensions/ad_hoc/notes/2026-08-20T09-00-00-bravo.md",
+		"extensions/ad_hoc/notes/2026-08-20T09-00-00-alpha.md",
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("note entries = %d, want %d: %+v", len(entries), len(want), entries)
+	}
+	for i, path := range want {
+		if entries[i].Path != path {
+			t.Fatalf("entry %d = %q, want %q (newest first, then path descending)", i, entries[i].Path, path)
+		}
+	}
+}
+
+// TestPendingNotesBudgetTwelveNoteCapAcrossScopes pins the count cap on the
+// injected set: a turn never renders more than maxPendingNotes pending notes
+// across both scopes, and each scope injects at most that many.
+func TestPendingNotesBudgetTwelveNoteCapAcrossScopes(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	projectRoot := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	globalRoot := roots.Scope(GlobalScope())
+	if err := os.MkdirAll(globalRoot.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-2 * time.Hour)
+	for i := range maxPendingNotes - 3 {
+		writeNote(t, projectRoot, fmt.Sprintf("2026-08-20T09-00-%02d-project-%d.md", i, i),
+			fmt.Sprintf("# Rule %d\n\nrule body %d", i, i), base.Add(time.Duration(i*2)*time.Minute))
+		writeNote(t, globalRoot, fmt.Sprintf("2026-08-20T09-00-%02d-global-%d.md", i, i),
+			fmt.Sprintf("# Global %d\n\nglobal body %d", i, i), base.Add(time.Duration(i*2+1)*time.Minute))
+	}
+
+	_, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != maxPendingNotes || len(bodies) != maxPendingNotes {
+		t.Fatalf("note entries = %d (rendered %d), want the cap %d", len(entries), len(bodies), maxPendingNotes)
+	}
+	perScope := map[string]int{}
+	for _, entry := range entries {
+		perScope[entry.Scope]++
+		if len(entry.Gaps) != 0 {
+			t.Fatalf("small note cut under the split budget: %+v", entry)
+		}
+	}
+	for scope, count := range perScope {
+		if count > maxPendingNotes {
+			t.Fatalf("%s injected %d notes, cap %d", scope, count, maxPendingNotes)
+		}
+	}
+	if tokens := noteBodyTokens(bodies); tokens > PendingNotesTokenBudget {
+		t.Fatalf("unprefixed pending content = %d tokens, budget %d", tokens, PendingNotesTokenBudget)
+	}
+}
+
+// TestPendingNotesConsolidatedNotesNeverConsumeCapSlots pins the filter order:
+// consolidated notes are dropped before the count cap, so a backlog of already
+// folded notes can never take a slot from the pending ones.
+func TestPendingNotesConsolidatedNotesNeverConsumeCapSlots(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	base := time.Now().Add(-3 * time.Hour)
+	for i := range maxPendingNotes + 5 {
+		writeNote(t, root, fmt.Sprintf("2026-08-19T09-00-%02d-old-%d.md", i, i),
+			fmt.Sprintf("# Old %d\n\nold body %d", i, i), base.Add(time.Duration(i)*time.Minute))
+	}
+	if err := markConsolidationStart(root, base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	pendingBase := base.Add(2 * time.Hour)
+	wantPaths := make([]string, 0, maxPendingNotes)
+	for i := range maxPendingNotes {
+		wantPaths = append(wantPaths, writeNote(t, root, fmt.Sprintf("2026-08-20T09-00-%02d-pending-%d.md", i, i),
+			fmt.Sprintf("# Pending %d\n\npending body %d", i, i), pendingBase.Add(time.Duration(i)*time.Minute)))
+	}
+
+	instruction, manifest, bodies := renderPendingNotes(t, roots, projectKey)
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != len(wantPaths) {
+		t.Fatalf("note entries = %d, want all %d pending notes: %+v", len(entries), len(wantPaths), entries)
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		seen[entry.Path] = true
+	}
+	for _, path := range wantPaths {
+		if !seen[path] {
+			t.Fatalf("pending note %q missing from the manifest: %+v", path, entries)
+		}
+	}
+	if strings.Contains(instruction, "old body") || len(bodies) != len(wantPaths) {
+		t.Fatalf("consolidated notes must not be injected or take a slot:\n%s", instruction)
+	}
+}
+
+// TestPendingNotesHeadLineBudgetHelper pins the per-note cut's arithmetic: the
+// allowance is measured on the joined line content with the same
+// four-bytes-per-token estimate the middle cut uses, and the cut never splits
+// a line.
+func TestPendingNotesHeadLineBudgetHelper(t *testing.T) {
+	lines := []string{"aaaa", "bbbb"}
+	if got := headLinesWithinTokens(lines, 0); got != 0 {
+		t.Fatalf("zero budget keeps %d lines", got)
+	}
+	if got := headLinesWithinTokens(nil, 10); got != 0 {
+		t.Fatalf("no lines keeps %d", got)
+	}
+	// 2 tokens = 8 bytes: "aaaa" (4) fits, "aaaa\nbbbb" (9) does not.
+	if got := headLinesWithinTokens(lines, 2); got != 1 {
+		t.Fatalf("2-token budget keeps %d lines, want 1", got)
+	}
+	if got := headLinesWithinTokens(lines, 3); got != 2 {
+		t.Fatalf("3-token budget keeps %d lines, want 2", got)
+	}
+	// A single line over the allowance keeps nothing: the cut is line-based.
+	if got := headLinesWithinTokens([]string{"123456789"}, 2); got != 0 {
+		t.Fatalf("an over-long single line kept %d lines, want 0", got)
+	}
+	if got := headLinesWithinTokens([]string{"abcd"}, 1); got != 1 {
+		t.Fatalf("an exact-fit line kept %d lines, want 1", got)
+	}
+}
+
+// renderPendingNotes renders the recall half of the turn instruction and reads
+// the rendered pending-note blocks back into their unprefixed body lines.
+func renderPendingNotes(t *testing.T, roots Roots, projectKey string) (string, *InstructionManifest, map[string][]string) {
+	t.Helper()
 	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(instruction, tokenMarkerContents()) {
-		t.Fatalf("the budget cut must keep the marker:\n%s", instruction)
-	}
-	if !strings.Contains(instruction, "head note marker") && !strings.Contains(instruction, "aaaaaaaa") {
-		t.Fatalf("head note must survive:\n%s", instruction)
-	}
-	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
-	if len(entries) != 3 {
-		t.Fatalf("kept notes = %d, want head, cut and tail notes: %+v", len(entries), manifest.Entries)
-	}
-	var cutEntry *ManifestEntry
-	for i := range entries {
-		if entries[i].Path == "extensions/ad_hoc/notes/2026-08-20T09-00-01-cut.md" {
-			cutEntry = &entries[i]
-		} else if len(entries[i].Gaps) != 0 {
-			t.Fatalf("only the cut note may carry a gap: %+v", entries[i])
-		}
-	}
-	if cutEntry == nil {
-		t.Fatalf("the cut note must be present: %+v", manifest.Entries)
-	}
-	if len(cutEntry.Gaps) != 1 || cutEntry.Gaps[0].FromLine >= cutEntry.Gaps[0].ToLine {
-		t.Fatalf("cut note gap wrong: %+v", cutEntry.Gaps)
-	}
-	numbers := map[int]bool{}
-	for _, line := range cutEntry.Snapshot.Lines {
-		numbers[line.Number] = true
-	}
-	for n := cutEntry.Gaps[0].FromLine; n <= cutEntry.Gaps[0].ToLine; n++ {
-		if numbers[n] {
-			t.Fatalf("gap line %d visible in the cut note's snapshot", n)
-		}
-	}
-	if !numbers[1] || !numbers[40] {
-		t.Fatalf("a mid-note cut keeps that note's head and tail lines: %+v", cutEntry.Snapshot)
-	}
+	return instruction, manifest, pendingNoteBodies(t, instruction)
 }
 
-// TestInstructionManifestNoteBlockHelpers pins the block accounting the note
-// renderer leans on: a block whose body the cut hid entirely is reported as
-// not kept (the note is dropped, header and all), and a partially kept block
-// reports its hidden range.
-func TestInstructionManifestNoteBlockHelpers(t *testing.T) {
-	// A synthetic block: header, blank, three body lines, blank separator.
-	block := []injectedLine{
-		{number: 0, text: "### extensions/ad_hoc/notes/n.md"},
-		{number: 0, text: ""},
-		{number: 1, text: "one"},
-		{number: 2, text: "two"},
-		{number: 3, text: "three"},
-		{number: 0, text: ""},
+// pendingNoteBodies reads the rendered pending-note blocks back: one entry per
+// rendered note, holding the unprefixed body lines in render order. Headers,
+// markers and blank separators are display, not body content; every body line
+// must carry its absolute number prefix.
+func pendingNoteBodies(t *testing.T, instruction string) map[string][]string {
+	t.Helper()
+	bodies := map[string][]string{}
+	current := ""
+	for _, line := range strings.Split(instruction, "\n") {
+		if strings.HasPrefix(line, "### ") {
+			current = ""
+			path := strings.TrimPrefix(line, "### ")
+			if strings.HasPrefix(path, AdHocNotesDir+"/") || strings.HasPrefix(path, "global/"+AdHocNotesDir+"/") {
+				current = path
+				bodies[path] = nil
+			}
+			continue
+		}
+		if current == "" || strings.TrimSpace(line) == "" || strings.Contains(line, tokenMarkerContents()) {
+			continue
+		}
+		pipe := strings.Index(line, "| ")
+		if pipe <= 0 {
+			t.Fatalf("pending note line %q carries no absolute line number prefix", line)
+		}
+		if _, err := strconv.Atoi(line[:pipe]); err != nil {
+			t.Fatalf("pending note line %q has a non-numeric number prefix", line)
+		}
+		bodies[current] = append(bodies[current], line[pipe+2:])
 	}
-	nothingVisible := []bool{false, false, false, false, false, false}
-	if blockKeptFor(0, nothingVisible, len(block)) {
-		t.Fatalf("a fully hidden body must not be kept")
-	}
-	if firstFileNumber(block, 0, nothingVisible) != 0 {
-		t.Fatalf("no kept body line means no snapshot anchor")
-	}
+	return bodies
+}
 
-	headOnly := []bool{true, true, true, false, false, false}
-	if !blockKeptFor(0, headOnly, len(block)) {
-		t.Fatalf("a head-kept body is kept")
+// noteBodyTokens sums the code's own token estimate over the unprefixed body
+// content the instruction shows, block by block.
+func noteBodyTokens(bodies map[string][]string) int {
+	total := 0
+	for _, lines := range bodies {
+		total += approxTokens(len(strings.Join(lines, "\n")))
 	}
-	if firstFileNumber(block, 0, headOnly) != 1 {
-		t.Fatalf("first kept number wrong")
-	}
-	gap := noteGap(block, 0, headOnly)
-	if gap == nil || gap.FromLine != 2 || gap.ToLine != 3 {
-		t.Fatalf("hidden range wrong: %+v", gap)
-	}
+	return total
+}
 
-	allVisible := []bool{true, true, true, true, true, true}
-	if gap := noteGap(block, 0, allVisible); gap != nil {
-		t.Fatalf("an uncut note records no gap: %+v", gap)
+// pendingNoteEntry returns the manifest entry of one rendered pending note.
+func pendingNoteEntry(t *testing.T, manifest *InstructionManifest, path string) ManifestEntry {
+	t.Helper()
+	for _, entry := range manifestEntriesOfKind(t, manifest, RecallKindNote) {
+		if entry.Path == path {
+			return entry
+		}
 	}
-	if firstFileNumber(block, 0, allVisible) != 1 {
-		t.Fatalf("first kept number wrong")
+	t.Fatalf("no manifest entry for pending note %q: %+v", path, manifest.Entries)
+	return ManifestEntry{}
+}
+
+// repeatedNoteBody builds a note body of count lines, each char*width long.
+func repeatedNoteBody(char string, width, count int) string {
+	return strings.TrimSuffix(strings.Repeat(strings.Repeat(char, width)+"\n", count), "\n")
+}
+
+// renderedNoteBlock returns the instruction text from a note's header to the
+// end of the instruction, for size assertions that look at the prefixed block.
+func renderedNoteBlock(instruction, path string) string {
+	header := "### " + path
+	start := strings.Index(instruction, header)
+	if start < 0 {
+		return ""
 	}
+	return strings.TrimRight(instruction[start:], "\n")
 }
 
 func manifestEntriesOfKind(t *testing.T, manifest *InstructionManifest, kind string) []ManifestEntry {

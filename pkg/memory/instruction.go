@@ -25,9 +25,14 @@ const (
 	// turn, drawn from both scopes together. They are the only copy of a
 	// freshly captured rule until Phase 2 folds it into the summary, so they
 	// are worth a slice of the turn budget — but a store whose consolidation is
-	// failing must not be able to grow that slice without bound.
-	PendingNotesTokenBudget = 1200
-	maxPendingNotes         = 20
+	// failing must not be able to grow that slice without bound. The budget is
+	// split per note (newest first, on the unprefixed body content) rather than
+	// cut once out of the joined text, so one oversized note can never erase
+	// the smaller rules captured before it.
+	PendingNotesTokenBudget = 800
+	// maxPendingNotes bounds the notes one scope injects (and the bodies one
+	// turn reads): at most this many pending notes per scope, newest first.
+	maxPendingNotes = 12
 )
 
 func SummaryPath(root Root) string {
@@ -229,14 +234,6 @@ func numberedLines(raw string) (lines []string, lineOffset int) {
 	return strings.Split(content, "\n"), lineOffset
 }
 
-// injectedLine is one line of injection content: its absolute file number
-// (0 for a line that is not a file line — a header, the cut marker) and its
-// text without the number prefix.
-type injectedLine struct {
-	number int
-	text   string
-}
-
 // middleLines selects the visible lines under a token budget. The byte budgets
 // and the middle-cut shape are MiddleTokens', unchanged; what is new is that
 // the cut snaps to line boundaries — the last line that starts within the
@@ -421,12 +418,16 @@ func renderCaptureSection(roots Roots, projectKey string, dedicatedTools bool) s
 // summary — the only memory injected into a turn — for hours, and the next
 // session would ask the user to repeat what it had already written down.
 //
-// The budget is applied across the sequence of note blocks with the same
-// line-snapped middle cut the summaries use, so the set of notes that survive
-// is the set today's single-concatenation cut would have kept (newest first,
-// as today). A cut inside a note hides a contiguous run of that note's lines,
-// recorded as the note's gap; a note left with no visible body lines at all
-// is simply absent, header and all.
+// The budget is spent per note, newest first, on the unprefixed body content:
+// with B tokens of budget left and r notes still to place, the current note
+// gets floor(B/r). A note whose body fits that allowance renders whole; one
+// that does not renders the lines from its top that fit at a line boundary,
+// then the `…N tokens truncated…` marker, and the manifest records the hidden
+// tail as the note's gap. So one oversized note can only spend its own share,
+// and every smaller note written before it keeps its own — the failure mode of
+// the single-concatenation cut this replaces, where a large note pushed other
+// notes out of the middle. A note left with no visible body lines at all is
+// absent, header and all, and has no manifest entry.
 func renderPendingNotesSectionWithManifest(roots Roots, projectKey string, projectOnly bool) (string, []ManifestEntry) {
 	projectRoot, globalRoot := scopeMemoryRoots(roots, projectKey)
 	var notes []pendingNote
@@ -451,73 +452,48 @@ func renderPendingNotesSectionWithManifest(roots Roots, projectKey string, proje
 	if len(notes) > maxPendingNotes {
 		notes = notes[:maxPendingNotes]
 	}
-	// One block per note: a numbered body between an unnumbered header and
-	// the blank separator that joined the old concatenation. Header and
-	// separator carry number 0 — they are display, not file lines.
-	blocks := make([][]injectedLine, 0, len(notes))
-	texts := make([]string, 0, len(notes)*4)
-	for _, note := range notes {
-		bodyLines, bodyOffset := numberedLines(note.Body)
-		block := make([]injectedLine, 0, len(bodyLines)+3)
-		block = append(block, injectedLine{number: 0, text: "### " + note.Path}, injectedLine{number: 0, text: ""})
-		for i, line := range bodyLines {
-			block = append(block, injectedLine{number: bodyOffset + i + 1, text: line})
-		}
-		block = append(block, injectedLine{number: 0, text: ""})
-		blocks = append(blocks, block)
-		for _, line := range block {
-			texts = append(texts, line.text)
-		}
-	}
-	headCount, tailStart, marker := middleLines(texts, PendingNotesTokenBudget)
-	visible := make([]bool, len(texts))
-	for i := 0; i < headCount; i++ {
-		visible[i] = true
-	}
-	for i := tailStart; i < len(texts); i++ {
-		visible[i] = true
-	}
-	var entries []ManifestEntry
+	budget := PendingNotesTokenBudget
 	var out []string
-	markerPlaced := marker == ""
-	offset := 0
-	for bi, block := range blocks {
-		base := offset
-		offset += len(block)
-		if !blockKeptFor(base, visible, len(block)) {
-			continue // the cut hid the whole body: the note is absent
-		}
-		var bodyTexts []string
-		for li, line := range block {
-			if !visible[base+li] {
-				continue
-			}
-			if !markerPlaced && base+li >= tailStart {
-				out = append(out, marker)
-				markerPlaced = true
-			}
-			if line.number > 0 {
-				out = append(out, strconv.Itoa(line.number)+"| "+line.text)
-				bodyTexts = append(bodyTexts, line.text)
-			} else {
-				out = append(out, line.text)
-			}
-		}
-		if len(bodyTexts) == 0 {
+	var entries []ManifestEntry
+	for i, note := range notes {
+		remaining := len(notes) - i
+		allowance := budget / remaining
+		if allowance <= 0 {
+			// The budget is spent, or too small to give this note a single
+			// token: it is absent — not rendered, not in the manifest.
 			continue
 		}
+		bodyLines, bodyOffset := numberedLines(note.Body)
+		visible := headLinesWithinTokens(bodyLines, allowance)
+		if visible == 0 {
+			// Not even the first line fits the allowance at a line boundary,
+			// so the note is left with no visible body lines: absent.
+			continue
+		}
+		visibleText := strings.Join(bodyLines[:visible], "\n")
+		budget -= approxTokens(len(visibleText))
+		out = append(out, "### "+note.Path, "")
+		snapshot := make([]RecallSnapshotLine, 0, visible)
+		for line := 0; line < visible; line++ {
+			number := bodyOffset + line + 1
+			out = append(out, strconv.Itoa(number)+"| "+bodyLines[line])
+			snapshot = append(snapshot, RecallSnapshotLine{Number: number, Text: bodyLines[line]})
+		}
 		entry := ManifestEntry{
-			Scope:   noteScope(notes[bi].Path),
-			Path:    notes[bi].Path,
+			Scope:   noteScope(note.Path),
+			Path:    note.Path,
 			Kind:    RecallKindNote,
 			Source:  RecallSourceInjected,
-			Tokens:  approxTokens(len(strings.Join(bodyTexts, "\n"))),
-			Excerpt: excerptOf(bodyTexts),
+			Tokens:  approxTokens(len(visibleText)),
+			Excerpt: excerptOf(bodyLines[:visible]),
 		}
-		entry.Snapshot = noteSnapshot(block, base, visible)
-		if gap := noteGap(block, base, visible); gap != nil {
-			entry.Gaps = []ManifestGap{*gap}
+		entry.Snapshot = snapshotFromNumbered(snapshot)
+		if visible < len(bodyLines) {
+			hidden := strings.Join(bodyLines[visible:], "\n")
+			out = append(out, tokenMarker(approxTokens(len(hidden))))
+			entry.Gaps = []ManifestGap{{FromLine: bodyOffset + visible + 1, ToLine: bodyOffset + len(bodyLines)}}
 		}
+		out = append(out, "")
 		entries = append(entries, entry)
 	}
 	joined := strings.Trim(strings.Join(out, "\n"), "\n")
@@ -527,55 +503,58 @@ func renderPendingNotesSectionWithManifest(roots Roots, projectKey string, proje
 	return renderTemplate(pendingNotesInstruction, map[string]string{"pending_notes": joined}), entries
 }
 
-// blockKeptFor reports whether a block starting at base kept any body line.
-func blockKeptFor(base int, visible []bool, blockLen int) bool {
-	for li := 2; li < blockLen-1; li++ {
-		if visible[base+li] {
-			return true
-		}
+// headLinesWithinTokens reports how many leading lines of a note body fit a
+// per-note token allowance, measured on the unprefixed content the budget
+// governs — the same byte estimate and line join the middle cut uses. The cut
+// is always at a line boundary; 0 means not even the first line fits.
+func headLinesWithinTokens(lines []string, budget int) int {
+	maxBytes := max(0, budget) * approxBytesPerToken
+	if len(lines) == 0 || maxBytes == 0 {
+		return 0
 	}
-	return false
+	used := 0
+	for i, line := range lines {
+		next := used + len(line)
+		if i > 0 {
+			next++ // the newline the join puts between lines
+		}
+		if next > maxBytes {
+			return i
+		}
+		used = next
+	}
+	return len(lines)
 }
 
-// noteSnapshot is a kept note block's snapshot: the visible body lines with
-// their original absolute numbers, gaps included as number jumps.
-func noteSnapshot(block []injectedLine, base int, visible []bool) *RecallSnapshot {
-	var lines []RecallSnapshotLine
-	for li := 2; li < len(block)-1; li++ {
-		if visible[base+li] {
-			lines = append(lines, RecallSnapshotLine{Number: block[li].number, Text: block[li].text})
-		}
-	}
-	return snapshotFromNumbered(lines)
+// canonicalNoteBody is the only normalization pending-note dedupe performs:
+// strip a leading UTF-8 BOM, fold CRLF and CR to LF, and trim surrounding
+// whitespace. No case folding, no whitespace collapsing inside the body, no
+// fuzzy matching — two notes are duplicates iff their canonical bodies are
+// byte-equal.
+func canonicalNoteBody(body string) string {
+	body = strings.TrimPrefix(body, "\ufeff")
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	return strings.TrimSpace(body)
 }
 
-// firstFileNumber is the absolute number of a block's first visible body line.
-func firstFileNumber(block []injectedLine, base int, visible []bool) int {
-	for li := 2; li < len(block)-1; li++ {
-		if visible[base+li] {
-			return block[li].number
-		}
-	}
-	return 0
-}
-
-// noteGap is the hidden absolute range of a kept block's body, when the cut
-// hid some of its lines.
-func noteGap(block []injectedLine, base int, visible []bool) *ManifestGap {
-	from, to := 0, 0
-	for li := 2; li < len(block)-1; li++ {
-		if visible[base+li] {
+// dedupePendingNotes keeps one note per canonical body within a single scope.
+// The input is already newest-first (mtime desc, path desc), so the first note
+// carrying a canonical body wins and the older copies are dropped. The dropped
+// paths come back for assertions only: they never reach the instruction, the
+// manifest or any surface, and the note files on disk are untouched.
+func dedupePendingNotes(notes []pendingNote) (kept []pendingNote, dropped []string) {
+	seen := make(map[string]struct{}, len(notes))
+	for _, note := range notes {
+		key := canonicalNoteBody(note.Body)
+		if _, duplicate := seen[key]; duplicate {
+			dropped = append(dropped, note.Path)
 			continue
 		}
-		if from == 0 {
-			from = block[li].number
-		}
-		to = block[li].number
+		seen[key] = struct{}{}
+		kept = append(kept, note)
 	}
-	if from == 0 {
-		return nil
-	}
-	return &ManifestGap{FromLine: from, ToLine: to}
+	return kept, dropped
 }
 
 // noteScope reads a pending note's scope off its prefixed path.
@@ -647,6 +626,11 @@ func pendingAdHocNotes(root Root, prefix string) []pendingNote {
 		}
 		kept = append(kept, note)
 	}
+	// Identical rules captured again are one rule: a duplicate dies here, in
+	// the scope that captured it, and the newest copy wins (kept is already in
+	// that order). Notes from two scopes are never folded together, and the
+	// files on disk are left exactly as they are.
+	kept, _ = dedupePendingNotes(kept)
 	return kept
 }
 

@@ -728,3 +728,97 @@ func TestInstructionManifestRefusedFreezeWritesNothing(t *testing.T) {
 		t.Fatalf("a refused freeze must write neither row: %+v", rows)
 	}
 }
+
+// TestInstructionManifestFreezesDedupedPendingBlock pins plan 591's render
+// boundary on the real freeze path: the pending notes frozen with the
+// instruction carry a duplicate rule once (the newest copy), the frozen
+// manifest records exactly that note, and a later request on the same session
+// re-reads the frozen instruction byte for byte.
+func TestInstructionManifestFreezesDedupedPendingBlock(t *testing.T) {
+	workspace := t.TempDir()
+	roots, err := memory.ResolveRootsForAgent(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := roots.Scope(memory.Scope{Kind: memory.ScopeProject, Key: memoryTestProjectKey})
+	notes := filepath.Join(root.MemoryRoot, "extensions", "ad_hoc", "notes")
+	if err := os.MkdirAll(notes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("v1\n\n- prefers concise updates"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	older := filepath.Join(notes, "2026-08-20T09-00-00-root-cause.md")
+	newest := filepath.Join(notes, "2026-08-20T09-00-01-root-cause-again.md")
+	// Same rule written twice: the second write differs only in CRLF and a
+	// trailing newline, so it is the same canonical pending note.
+	if err := os.WriteFile(older, []byte("# Root cause only\n\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newest, []byte("# Root cause only\r\n\r\nbody\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(older, base, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newest, base.Add(time.Minute), base.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	inner := &instructionCaptureLLM{}
+	sessions := newPromptStateStore(t)
+	if err := sessions.Ensure(context.Background(), "session-dedupe", "session-dedupe"); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := wrapMemoryInstructionLLM(inner, workspace, memoryTestProjectKey, memoryTestConfig(), sessions, false)
+	ctx := llm.WithAgentSessionID(WithQuerySource(context.Background(), "repl_main_thread"), "session-dedupe")
+	if _, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := inner.developerText()
+	if !strings.Contains(first, "### extensions/ad_hoc/notes/2026-08-20T09-00-01-root-cause-again.md") {
+		t.Fatalf("the newest pending note missing:\n%s", first)
+	}
+	if strings.Contains(first, "2026-08-20T09-00-00-root-cause.md") {
+		t.Fatalf("the duplicate pending note reached the instruction:\n%s", first)
+	}
+	if count := strings.Count(first, "# Root cause only"); count != 1 {
+		t.Fatalf("pending note body injected %d times, want once:\n%s", count, first)
+	}
+
+	variant := memoryInstructionVariantKey(memoryTestProjectKey, memory.InstructionOptionsFromConfig(memoryTestConfig()))
+	key := sessionPromptStateMemoryInstruction + "|" + variant
+	raw, ok, err := sessions.SessionPromptState(ctx, "session-dedupe", key+memory.MemoryInstructionManifestSuffix)
+	if err != nil || !ok {
+		t.Fatalf("manifest not frozen: ok=%v err=%v", ok, err)
+	}
+	var manifest memory.InstructionManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	noteEntries := 0
+	for _, entry := range manifest.Entries {
+		if entry.Kind != memory.RecallKindNote {
+			continue
+		}
+		noteEntries++
+		if entry.Path != "extensions/ad_hoc/notes/2026-08-20T09-00-01-root-cause-again.md" {
+			t.Fatalf("manifest note entry = %q, want the newest copy", entry.Path)
+		}
+	}
+	if noteEntries != 1 {
+		t.Fatalf("manifest note entries = %d, want 1: %+v", noteEntries, manifest.Entries)
+	}
+	if strings.Contains(raw, "2026-08-20T09-00-00-root-cause.md") {
+		t.Fatalf("the dropped duplicate reached the manifest: %s", raw)
+	}
+
+	inner.messages = nil
+	if _, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi again"))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if second := inner.developerText(); second != first {
+		t.Fatalf("frozen instruction changed mid-session:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+	}
+}
