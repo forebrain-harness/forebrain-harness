@@ -1016,10 +1016,11 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	llmClient = wrapSkillCatalogLLM(llmClient, skillRoots, r.workspaceRoot(), r.SessionStore)
 	// Memory is a collaboration with the person: a batch task runs unattended
 	// for a business system, so neither the memory instructions nor the
-	// citation wrapper reach its requests (owner 2026-10-26).
+	// citation tool reach its requests (owner 2026-10-26). The citation tool's
+	// own registration carries the same gate, so a batch conversation has
+	// nothing to report with either.
 	if r.ProjectType() != state.ProjectTypeBatch {
 		llmClient = wrapMemoryInstructionLLM(llmClient, r.workspaceRoot(), r.ProjectKey, r.Config(), r.SessionStore, r.ProjectMemoryOnly())
-		llmClient = wrapMemoryCitationLLM(llmClient, r.Config(), r.MemoryStore)
 	}
 	llmClient = wrapTypedSubagentToolFilterLLM(llmClient)
 	// Everything wrapped so far shapes the start of a request — system prompt,
@@ -1524,6 +1525,12 @@ func (r *Runner) wrapExecutionLLM(inner llm.LLM, bootstrap bool) llm.LLM {
 		return model
 	})
 	if o, ok := orchestrated.(*toolOrchestrationLLM); ok {
+		// The citation tool's merge needs the store its usage accounting
+		// writes to. Same gate the citation tool registers under: memory on,
+		// and never a batch task (owner 2026-10-26).
+		if r.ProjectType() != state.ProjectTypeBatch && r.MemoryStore != nil && memory.Enabled(r.Config()) {
+			o.memoryStore = r.MemoryStore
+		}
 		o.withdrawGate = func(err error) {
 			r.withdrawPendingAction(err, "another call of the same batch stopped the turn at its own approval")
 		}

@@ -9278,3 +9278,127 @@ func TestViewportRunningToolHeaderRuleDoesNotChangeWithOutputLength(t *testing.T
 		}
 	}
 }
+
+// memoryCitationCardFrame builds a settled citation card from the same step
+// event shape the runtime completes the call with: the fixed sentence as the
+// body content, the structured output the card facts read.
+func memoryCitationCardFrame(entries ...tool.CardFactsCitationEntry) Frame {
+	output := map[string]any{"recorded": len(entries)}
+	if len(entries) > 0 {
+		citations := make([]map[string]any, 0, len(entries))
+		for _, entry := range entries {
+			citations = append(citations, map[string]any{
+				"path": entry.Path, "line_start": entry.LineStart, "line_end": entry.LineEnd, "note": entry.Note,
+			})
+		}
+		output["citations"] = citations
+	}
+	evt := tool.StepEvent{
+		Kind:     tool.StepKindToolCompleted,
+		StepID:   "step-citation",
+		ToolName: tool.MemoryCitationToolName,
+		Output:   output,
+	}
+	facts, ok := tool.ParseCardFacts(tool.CardFactsJSON(evt))
+	if !ok {
+		panic("citation card facts do not parse")
+	}
+	summary := strings.TrimSpace(tool.SummarizeToolStep(evt))
+	return Frame{
+		Kind: FrameTool, Title: tool.MemoryCitationToolName, Summary: summary,
+		ToolMeta: tool.BuildToolMeta(evt), Facts: &facts, Final: true,
+		Content: fmt.Sprintf("Recorded %d memory citation(s).", len(entries)),
+	}
+}
+
+// renderCitationCard renders one card the way the viewport does.
+func renderCitationCard(f Frame) string {
+	return stripANSI(strings.Join(renderFrameLines(f, 100, DiffThemeDark, 0), "\n"))
+}
+
+// TestMemoryCitationCardRendersHeadAndRows pins the citation card: the fixed
+// action word and the first entry's path in the head, one calm row per entry
+// with its line range and note, and none of the internal vocabulary — tool
+// name, schema keys — anywhere in what a reader sees.
+func TestMemoryCitationCardRendersHeadAndRows(t *testing.T) {
+	frame := memoryCitationCardFrame(
+		tool.CardFactsCitationEntry{Path: "MEMORY.md", LineStart: 10, LineEnd: 12, Note: "root cause"},
+		tool.CardFactsCitationEntry{Path: "memory_summary.md", LineStart: 14, LineEnd: 14, Note: ""},
+	)
+	text := renderCitationCard(frame)
+	if !strings.Contains(text, tool.MemoryCitationCardAction) {
+		t.Fatalf("head missing the fixed action: %q", text)
+	}
+	if !strings.Contains(text, "MEMORY.md +1") {
+		t.Fatalf("head missing the first path and remaining count: %q", text)
+	}
+	if !strings.Contains(text, "MEMORY.md lines 10-12 — root cause") {
+		t.Fatalf("rows missing the first entry with its range and note: %q", text)
+	}
+	if !strings.Contains(text, "memory_summary.md lines 14") {
+		t.Fatalf("rows missing the second entry: %q", text)
+	}
+	for _, banned := range []string{
+		tool.MemoryCitationToolName, "entries", "line_start", "line_end", "rollout_ids", "recorded",
+	} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("rendered card leaks %q:\n%s", banned, text)
+		}
+	}
+	// The model-facing sentence is never the card's body: the rows are.
+	if strings.Contains(text, "Recorded 2 memory citation(s).") {
+		t.Fatalf("the model-facing sentence leaked into the card: %q", text)
+	}
+}
+
+// TestMemoryCitationCardReplayDrawsSameCard pins replay: a card rebuilt from
+// the persisted facts document draws byte for byte what the live card drew,
+// and the visible step keeps its own block between thinking and the answer —
+// the tool is never coalesced into a hidden step.
+func TestMemoryCitationCardReplayDrawsSameCard(t *testing.T) {
+	live := memoryCitationCardFrame(
+		tool.CardFactsCitationEntry{Path: "MEMORY.md", LineStart: 10, LineEnd: 12, Note: "root cause"},
+	)
+	replayed := live
+	// A replayed row carries the same facts document the live card carried —
+	// CardFactsJSON round-trips through ParseCardFacts — so the same document
+	// must draw the same words.
+	parsed, ok := tool.ParseCardFacts(tool.CardFactsJSON(tool.StepEvent{
+		Kind:     tool.StepKindToolCompleted,
+		StepID:   "step-citation",
+		ToolName: tool.MemoryCitationToolName,
+		Output: map[string]any{"recorded": 1, "citations": []map[string]any{{
+			"path": "MEMORY.md", "line_start": 10, "line_end": 12, "note": "root cause",
+		}}},
+	}))
+	if !ok {
+		t.Fatal("replay facts do not parse")
+	}
+	replayed.Facts = &parsed
+	if got, want := renderCitationCard(replayed), renderCitationCard(live); got != want {
+		t.Fatalf("replay card differs from the live card:\nlive:    %q\nreplay:  %q", want, got)
+	}
+
+	// The visible step separates thinking blocks: a thinking frame and the
+	// citation card stay their own blocks — no hidden-step coalescing for
+	// this tool.
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderer.RenderFrame(Frame{Kind: FrameThinking, StepID: "t1", Content: "thinking out loud", Final: true})
+	renderer.RenderFrame(live)
+	blocks := 0
+	sawThinking, sawCitation := false, false
+	for _, block := range renderer.vm.blocks {
+		if block.frame.Kind == FrameThinking {
+			sawThinking = true
+			blocks++
+		}
+		if block.frame.Kind == FrameTool && tool.IsMemoryCitationTool(block.frame.Title) {
+			sawCitation = true
+			blocks++
+		}
+	}
+	if blocks != 2 || !sawThinking || !sawCitation {
+		t.Fatalf("thinking and the citation card must stay two blocks: %d blocks (thinking=%v citation=%v)", blocks, sawThinking, sawCitation)
+	}
+}

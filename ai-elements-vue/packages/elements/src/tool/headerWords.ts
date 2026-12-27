@@ -145,6 +145,10 @@ export const HEADER_ACTION_ZH: Record<string, string> = {
   'Searched memories': '已搜索记忆',
   'Searching memories': '正在搜索记忆',
   'Failed to search memories': '搜索记忆失败',
+  // The structured memory citation tool (pkg/tool header_parts.go): one fixed
+  // action, no count — the head names the first file it used and how many
+  // more, the rows list each one.
+  'Used memory': '已使用记忆',
   'Memory search denied': '搜索记忆被拒绝',
   'Memory search canceled': '搜索记忆已取消',
   // The built-in notes tool's three operations (pkg/tool/header_parts.go): the

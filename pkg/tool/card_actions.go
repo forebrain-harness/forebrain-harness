@@ -38,6 +38,13 @@ const (
 // consulted. Paths are shown the way every surface shows them today, relative
 // to the process's working directory.
 func cardFactsHeader(evt StepEvent, meta ToolMeta) (action, target, suffix string) {
+	// The citation card's head names what was used, from the valid entries
+	// the tool recorded — never the raw arguments, and always the same fixed
+	// action word on every surface.
+	if IsMemoryCitationTool(meta.ToolName) {
+		target, suffix := memoryCitationCardHeader(evt)
+		return MemoryCitationCardAction, target, suffix
+	}
 	summary := SummarizeToolStep(evt)
 	return cardHeaderParts(cardFactsFrame(meta, summary, cardFactsStatusIsFinal(meta.Status), evt.Duration, turnDiffSection(evt.Output)))
 }

@@ -88,18 +88,26 @@ func (s *blankStaticLLM) Execute(context.Context, []Message, []*Tool) (*Result, 
 	return s.res, s.err
 }
 
-// A response whose only content was hidden memory-citation markup reaches
-// BlankResultError after memoryCitationLLM stripped the markup out of its text
-// parts. Its parsed provenance on MemoryCitation is real output the turn uses,
-// so it must not be re-sent as a blank model response.
-func TestBlankResultErrorLeavesMemoryCitationOnlyAlone(t *testing.T) {
+// A settled response with memory-citation provenance but no text is now blank
+// at this layer: the citation tool's structured channel means this middleware
+// sees the raw provider response, where a message that carries provenance also
+// carries the tool calls of the call that reported it — and a message with tool
+// calls already returned early. What must still be blank is a text-less,
+// tool-call-less response, however it gained its provenance.
+func TestBlankResultErrorRatesProvenanceWithoutToolCallsAsBlank(t *testing.T) {
 	msg := AssistantMessage([]ContentPart{Text("")})
 	msg.MemoryCitation = &MemoryCitation{
 		Entries: []MemoryCitationEntry{{Path: "MEMORY.md", LineStart: 1180, LineEnd: 1181, Note: "citation contract"}},
 	}
 	res := &Result{Message: &msg, Usage: &Usage{OutputTokens: 243}, StopReason: "stop"}
+	if err := BlankResultError(res); err == nil {
+		t.Fatalf("BlankResultError = nil, want ErrBlankModelOutput for a text-less response without tool calls")
+	}
+	// The tool-call early return still wins: a response that carries the
+	// citation call is never blank.
+	msg.ToolCalls = []ToolCall{{ID: "call-1", Function: FunctionCall{Name: "report_memory_citations"}}}
 	if err := BlankResultError(res); err != nil {
-		t.Fatalf("BlankResultError = %v, want nil for a citation-carrying response", err)
+		t.Fatalf("BlankResultError = %v, want nil when tool calls are present", err)
 	}
 }
 

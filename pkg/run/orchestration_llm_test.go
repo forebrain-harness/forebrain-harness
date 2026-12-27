@@ -24,6 +24,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	toolpkg "github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -15091,78 +15092,187 @@ func TestToolOrchestrationResumeDoesNotLeakResumeMarkerIntoTools(t *testing.T) {
 	}
 }
 
-// TestCitationOnlyAssistantAfterToolResultEndsTurnCleanly reuses citationOnlyAttempt,
-// citationTestConfig and citationOnlyMarkup defined in llm_middleware_test.go.
-// The full incident turn shape: a completed tool execution (`shell true`) is in
-// session, and the model answers with only <oai-mem-citation> markup. The turn
-// must end cleanly on the first model call, keep provenance, and not persist an
-// empty assistant bubble into session or transcript.
-func TestCitationOnlyAssistantAfterToolResultEndsTurnCleanly(t *testing.T) {
-	const sid = "citation-only-after-tool"
-	store, runID := newProgressStore(t, sid)
-	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
-		citationOnlyAttempt("Oops — I should output the citation block cleanly now"),
-	}}
-	chain := wrapBlankOutputRetryLLM(
-		wrapMemoryCitationLLM(provider, citationTestConfig(), newCitationTestStore(t)),
-		nil,
-	)
-	w := wrapToolOrchestrationLLMWithProgress(chain, toolpkg.NewState(t.TempDir()), "", store, func(context.Context) string { return "kmodel" })
+// The citation tool's unit fixtures: a raw tool with the real name and the
+// real validator's behavior, so the orchestration tests exercise the merge and
+// the turn end on the same call shape production executes. The canonical UUID
+// is citationTestRolloutID, declared beside the merge tests in
+// memory_llm_test.go.
 
-	call := llm.ToolCall{ID: "call-true", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"true"}`}}
-	seed := []llm.Message{
-		llm.UserMessage(llm.Text("修复 user_interaction")),
-		llm.AssistantMessage([]llm.ContentPart{llm.Text("已定位根因并完成修复。")}, call),
-		llm.ToolResultMessage("call-true", llm.Text(`{"stdout":""}`)),
+func newCitationTestTool(t *testing.T) *llm.Tool {
+	t.Helper()
+	st, err := llm.NewRawTool(memory.MemoryCitationToolName, "test citation tool", map[string]any{"type": "object"}, func(ctx context.Context, arguments string) (any, error) {
+		valid, _, _ := memory.ValidateCitationToolArgs(json.RawMessage(arguments))
+		return memory.MemoryCitationToolResultText(len(valid)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func citationAnswerAttempt(text string) func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+	return func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+		if sink != nil && sink.OnDelta != nil {
+			sink.OnDelta(text)
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(text)}, llm.ToolCall{
+			ID:   "call-cite",
+			Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{
+				Name: memory.MemoryCitationToolName,
+				Arguments: `{"entries":[{"path":"MEMORY.md","line_start":10,"line_end":12,"note":"root cause"}],` +
+					`"rollout_ids":["` + citationTestRolloutID + `"]}`,
+			},
+		})
+		return &llm.Result{Message: &msg, StopReason: "stop", Usage: &llm.Usage{OutputTokens: 12}}, nil
+	}
+}
+
+// TestCitationToolResultEndsTurnCleanly walks the new citation channel's turn
+// shape: the answer text and the citation call arrive together, the tool
+// executes, and the turn ends on that answer — no second provider call, the
+// returned copy without tool calls (so agent.go's lastMessage path reports the
+// answer and its provenance), and the session/transcript holding the original
+// message with its call exactly once, followed by the tool result.
+func TestCitationToolResultEndsTurnCleanly(t *testing.T) {
+	const sid = "citation-tool-ends-turn"
+	store, runID := newProgressStore(t, sid)
+	ms := newCitationTestStore(t)
+	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		citationAnswerAttempt("修复完成。"),
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(provider, toolpkg.NewState(t.TempDir()), "", store, func(context.Context) string { return "kmodel" })
+	if o, ok := w.(*toolOrchestrationLLM); ok {
+		o.memoryStore = ms
+	} else {
+		t.Fatalf("wrapToolOrchestrationLLMWithProgress returned %T", w)
 	}
 
-	var retryNotes []llm.TransportRetry
-	base := &llm.StreamSink{
-		OnDelta:          func(string) {},
-		OnReasoningDelta: func(string) {},
-		OnReasoningDone:  func() {},
-		OnTextBlockDone:  func() {},
-		OnToolCallReady:  func(llm.ToolCall) {},
-		OnMessageStop:    func() {},
-		OnTransportRetry: func(tr llm.TransportRetry) { retryNotes = append(retryNotes, tr) },
+	citation := newCitationTestTool(t)
+	toolpkg.NewState(t.TempDir()).RegisterToolMeta(event.ToolMeta{Name: memory.MemoryCitationToolName, ReadOnly: true})
+
+	var base = &llm.StreamSink{
+		OnDelta:         func(string) {},
+		OnMessageStop:   func() {},
+		OnToolCallReady: func(llm.ToolCall) {},
 	}
 	execCtx := llm.WithStreamSink(
 		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid),
 		base,
 	)
-	res, err := w.Execute(execCtx, seed, nil)
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("修复 user_interaction"))}, []*llm.Tool{citation})
 	if err != nil {
-		t.Fatalf("Execute error = %v, want the citation-only turn to end normally", err)
+		t.Fatalf("Execute error = %v, want the citation turn to end normally", err)
 	}
 	if provider.calls != 1 {
-		t.Fatalf("provider calls = %d, want 1 (no blank-output retry)", provider.calls)
+		t.Fatalf("provider calls = %d, want 1 (the citation call ends the turn)", provider.calls)
 	}
-	if res == nil || res.Message == nil || res.Message.MemoryCitation == nil {
-		t.Fatalf("result Message/MemoryCitation missing: %+v", res)
+	if res == nil || res.Message == nil {
+		t.Fatalf("result missing: %+v", res)
 	}
-	if len(res.Session) != len(seed) {
-		t.Fatalf("result session len = %d, want unchanged %d (no stripped-empty assistant entry)", len(res.Session), len(seed))
+	if len(res.Message.ToolCalls) != 0 {
+		t.Fatalf("returned message still carries %d tool calls; agent.go would re-execute them", len(res.Message.ToolCalls))
+	}
+	if got := res.Message.TextContent(); got != "修复完成。" {
+		t.Fatalf("answer text = %q", got)
+	}
+	mergedCitation := res.Message.MemoryCitation
+	if mergedCitation == nil || len(mergedCitation.Entries) != 1 || mergedCitation.Entries[0].Path != "MEMORY.md" ||
+		mergedCitation.Entries[0].LineStart != 10 || mergedCitation.Entries[0].LineEnd != 12 {
+		t.Fatalf("MemoryCitation = %#v, want the merged entry", mergedCitation)
+	}
+	if len(mergedCitation.RolloutIDs) != 1 || mergedCitation.RolloutIDs[0] != citationTestRolloutID {
+		t.Fatalf("RolloutIDs = %#v, want the canonical id", mergedCitation.RolloutIDs)
+	}
+
+	// The session holds the original message with its tool call exactly once,
+	// followed by the citation tool's result.
+	assistantCalls := 0
+	for i, msg := range res.Session {
+		if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) == 1 {
+			assistantCalls++
+			if i+1 >= len(res.Session) || res.Session[i+1].Role != llm.RoleTool {
+				t.Fatalf("the citation call's result is not the row behind it: session roles = %v", roles(res.Session))
+			}
+		}
+	}
+	if assistantCalls != 1 {
+		t.Fatalf("session holds %d assistant messages with the citation call, want 1", assistantCalls)
 	}
 
 	rows, listErr := store.ListAllMessages(context.Background(), sid, 0)
 	if listErr != nil {
 		t.Fatalf("list rows: %v", listErr)
 	}
-	assistantRows := 0
+	found := false
 	for _, row := range rows {
-		if row.Role == llm.RoleAssistant {
-			assistantRows++
-			if strings.TrimSpace(row.Content) == "" {
-				t.Fatalf("an empty assistant row reached the transcript: %+v", row)
-			}
+		if row.Role == llm.RoleAssistant && strings.Contains(row.Content, "修复完成。") {
+			found = true
 		}
 	}
-	// One assistant row from the seed answer; the citation-only reply adds none.
-	if assistantRows != 1 {
-		t.Fatalf("transcript assistant rows = %d, want 1 (the seed answer only)", assistantRows)
+	if !found {
+		t.Fatalf("the answer never reached the transcript: %d rows", len(rows))
 	}
-	if thoughts := reasoningRowContents(t, store, sid); len(thoughts) != 1 || !strings.Contains(thoughts[0], "citation block") {
-		t.Fatalf("reasoning rows = %v, want only the single settled attempt's thought", thoughts)
+}
+
+// TestCitationToolMixedBatchContinuesTheLoop pins the mixed batch: a citation
+// call beside another tool continues the loop normally, the model sees both
+// results, and the citation entries are already merged on the message that
+// carried the call.
+func TestCitationToolMixedBatchContinuesTheLoop(t *testing.T) {
+	const sid = "citation-tool-mixed-batch"
+	store, runID := newProgressStore(t, sid)
+	ms := newCitationTestStore(t)
+	answer := llm.AssistantMessage([]llm.ContentPart{llm.Text("both done")})
+	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			msg := llm.AssistantMessage(nil,
+				llm.ToolCall{ID: "call-cite", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{
+					Name: memory.MemoryCitationToolName,
+					Arguments: `{"entries":[{"path":"MEMORY.md","line_start":1,"line_end":2,"note":"x"}],` +
+						`"rollout_ids":["` + citationTestRolloutID + `"]}`},
+				},
+				llm.ToolCall{ID: "call-probe", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "probe", Arguments: `{}`}},
+			)
+			return &llm.Result{Message: &msg, StopReason: "stop", Usage: &llm.Usage{OutputTokens: 9}}, nil
+		},
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			return &llm.Result{Message: &answer, StopReason: "stop", Usage: &llm.Usage{OutputTokens: 4}}, nil
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(provider, toolpkg.NewState(t.TempDir()), "", store, func(context.Context) string { return "kmodel" })
+	if o, ok := w.(*toolOrchestrationLLM); ok {
+		o.memoryStore = ms
+	}
+	probe, err := llm.NewTool("probe", "probe tool", func(ctx context.Context, _ *struct{}) (string, error) {
+		return "probe-ok", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	citation := newCitationTestTool(t)
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid),
+		&llm.StreamSink{OnDelta: func(string) {}, OnMessageStop: func() {}},
+	)
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("task"))}, []*llm.Tool{citation, probe})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2 (a mixed batch continues the loop)", provider.calls)
+	}
+	if res.Message == nil || res.Message.TextContent() != "both done" {
+		t.Fatalf("result = %+v, want the second response's answer", res.Message)
+	}
+	merged := false
+	for _, msg := range res.Session {
+		if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) == 2 && msg.MemoryCitation != nil && len(msg.MemoryCitation.Entries) == 1 {
+			merged = true
+		}
+	}
+	if !merged {
+		t.Fatalf("the citation entries never merged onto the message that carried the call")
 	}
 }
 

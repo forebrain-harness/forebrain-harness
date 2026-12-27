@@ -333,6 +333,7 @@ const builtinQuestions: Record<string, BuiltinQuestion> = {
   'memories_list': () => t('chat.approvalMemoriesListQuestion'),
   'memories_read': () => t('chat.approvalMemoriesReadQuestion'),
   'memories_search': () => t('chat.approvalMemoriesSearchQuestion'),
+  'report_memory_citations': () => t('chat.approvalMemoriesCitationQuestion'),
   'lsp': () => t('chat.approvalLspQuestion'),
   'process': (payload) => {
     const key = processQuestions[argText(payload, 'action').toLowerCase()]

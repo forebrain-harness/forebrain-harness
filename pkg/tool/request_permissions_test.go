@@ -1721,6 +1721,9 @@ func TestDedicatedMemoryToolNamesMatchProviderPattern(t *testing.T) {
 		"memories_read":            false,
 		"memories_search":          false,
 		"memories_add_ad_hoc_note": false,
+		// The structured citation channel (plan 583): deliberately not
+		// memories_-named — it reports usage, it does not read the store.
+		memory.MemoryCitationToolName: false,
 	}
 	for _, tool := range tools {
 		if tool == nil {
@@ -1802,6 +1805,9 @@ func TestDedicatedMemoryToolSchemasOnlyRequireMandatoryFields(t *testing.T) {
 		"memories_read":            {"path"},
 		"memories_search":          {"queries"},
 		"memories_add_ad_hoc_note": {"filename", "note"},
+		// The citation channel (plan 583): entries is the one mandatory field;
+		// rollout_ids stays optional.
+		memory.MemoryCitationToolName: {"entries"},
 	}
 	for _, tool := range tools {
 		expected, ok := want[tool.Name()]

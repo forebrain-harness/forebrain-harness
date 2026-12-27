@@ -17,6 +17,25 @@ const toolBlock = (stepId: string): TimelineBlock => ({
     cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls' },
   },
 })
+// The memory citation step (plan 583): a visible tool card between the
+// thinking and the answer, its rows the entries the call recorded.
+const citationBlock = (stepId: string): TimelineBlock => ({
+  kind: 'tool', id: `to-${stepId}`, step: {
+    stepId, toolName: 'report_memory_citations', status: 'completed',
+    cardFacts: {
+      v: 1, tool: 'report_memory_citations', status: 'completed', action: 'Used memory', target: 'MEMORY.md +1',
+      result: {
+        memoryCitations: {
+          recorded: 2,
+          citations: [
+            { path: 'MEMORY.md', lineStart: 10, lineEnd: 12, note: 'root cause' },
+            { path: 'memory_summary.md', lineStart: 14, lineEnd: 14, note: '' },
+          ],
+        },
+      },
+    },
+  },
+})
 
 const artifact = (extra: Partial<ArtifactView> = {}): ArtifactView => ({
   sessionId: 's-1', id: 'art-1', runId: 'r1', origin: 'model', name: 'App.vue', title: 'App.vue',
@@ -63,6 +82,40 @@ const inFold = (wrapper: ReturnType<typeof mountTurn>, selector: string) =>
   wrapper.findAll(`${selector}`).some((node) => Boolean(node.element.closest('.activity-fold .activity-line')))
 
 describe('ConversationTurn (plan 563)', () => {
+  // The memory citation card in its turn (plan 583): the visible step between
+  // thinking and answer draws the same head and rows the terminal draws, and
+  // keeps its own block — never coalesced into a hidden step.
+  it('draws the memory citation card with its rows between thinking and answer', async () => {
+    setLocale('en')
+    const turn = turnsOf([
+      { id: 'u1', rowId: 1, role: 'user', content: 'fix it' },
+      {
+        id: 'a1', rowId: 2, role: 'assistant', runId: 'r1', content: 'fixed', completedNormally: true,
+        blocks: [thinking(), citationBlock('cite-1'), prose('fixed')],
+      },
+    ])[0]
+    const wrapper = mountTurn(turn)
+
+    const fold = wrapper.get('[data-testid="activity-fold"]')
+    await fold.get('[data-testid="activity-fold-handle"]').trigger('click')
+    // The card itself is collapsed inside the turn: open it to read the rows.
+    await wrapper.get('.tool-card').find('button').trigger('click')
+    await vi.waitFor(() => {
+      const text = fold.text()
+      expect(text).toContain('Used memory')
+      expect(text).toContain('MEMORY.md +1')
+      expect(text).toContain('lines 10-12 — root cause')
+      expect(text).toContain('memory_summary.md')
+      // The thinking block keeps its own row before the citation card — the
+      // visible step separates thinking, never coalesces it.
+      expect(text).toContain('Thought for')
+      expect(wrapper.text()).toContain('fixed')
+    }, { timeout: 2000 })
+    for (const banned of ['report_memory_citations', 'entries', 'line_start', 'line_end', 'rollout_ids', 'recorded']) {
+      expect(fold.text()).not.toContain(banned)
+    }
+  })
+
   it('draws one fold for one prompt with every activity card inside and only the answer and deliveries outside', async () => {
     setLocale('en')
     const messages: ChatMessage[] = [

@@ -2108,6 +2108,10 @@ func toolInvocationNamedLabel(evt StepEvent) (string, bool) {
 		return joinHeaderParts("read memory", firstString(evt.Input, "path")), true
 	case "memories_search":
 		return joinHeaderParts("search memories", MemorySearchQueryLabel(evt.Input), MemorySearchScopeLabel(evt.Input)), true
+	case MemoryCitationToolName:
+		// The valid entries the call recorded — never the raw arguments the
+		// generic fallback would echo.
+		return memoryCitationInvocationLabel(evt)
 	case "intermediate_tool":
 		action := firstString(evt.Input, "action")
 		if strings.TrimSpace(action) == "" {
@@ -3608,7 +3612,7 @@ func toolBodyHasOwnReading(name string) bool {
 		"skill_publish":
 		return true
 	}
-	return strings.HasPrefix(name, "memories_") || strings.HasPrefix(name, "mcp__")
+	return strings.HasPrefix(name, "memories_") || strings.HasPrefix(name, "mcp__") || IsMemoryCitationTool(name)
 }
 
 // toolAnswerCandidates is where a tool's answer can sit in a card's content:

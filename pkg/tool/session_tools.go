@@ -102,6 +102,10 @@ func registerSessionAndMemoryTools(a ToolAdder, st *State, rt *AgentToolRuntime)
 			"memories_read":            {"Use when reading a specific memory file", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
 			"memories_search":          {"Use when searching memories for a substring", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
 			"memories_add_ad_hoc_note": {"Use when the user asks Forebrain Harness to remember, forget, or update something, or states a standing rule about how to work that outlives the current task", event.ToolMeta{}},
+			// The citation tool writes no memory: it records provenance and
+			// bumps usage counters. Bookkeeping, not a mutation — it never
+			// prompts and never serializes behind other reads.
+			memory.MemoryCitationToolName: {"Report the memory files your answer actually used, once per answer", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
 		}
 		for _, t := range tools {
 			if meta, ok := memoryMeta[t.Name()]; ok {
@@ -1328,7 +1332,16 @@ func newDedicatedMemoryTools(_ *State, runtime *AgentToolRuntime) ([]*llm.Tool, 
 		return nil, err
 	}
 	search.Use(strictMemoryArguments[memoriesSearchInput]())
-	return []*llm.Tool{add, list, read, search}, nil
+	// The citation tool joins the memories_* family under the same gate:
+	// citations only exist where memories were surfaced to the model, and a
+	// batch task (no memory) has nothing to cite. Its schema is its own —
+	// strict by hand, because an invalid entry is dropped by the validator,
+	// not a parse error that would lose the valid entries around it.
+	citation, err := newMemoryCitationTool()
+	if err != nil {
+		return nil, err
+	}
+	return []*llm.Tool{add, list, read, search, citation}, nil
 }
 
 // retryMemoryPath re-runs a memory lookup against the paths a missed one could

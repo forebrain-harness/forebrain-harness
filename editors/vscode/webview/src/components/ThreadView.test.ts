@@ -264,6 +264,38 @@ describe('the webview thread', () => {
     expect(card.props('step').status).toBe('failed')
   })
 
+  // The memory citation card (plan 583) reaches the panel through the shared
+  // component: the same head and rows the terminal and the page draw, and none
+  // of the internal vocabulary anywhere in the panel.
+  it('draws the memory citation card with its rows, never the raw arguments', async () => {
+    const wrapper = threadOf(messageWith([
+      { kind: 'tool', id: 'to3', step: {
+        stepId: 's3', toolName: 'report_memory_citations', status: 'success',
+        cardFacts: {
+          v: 1, tool: 'report_memory_citations', status: 'success', action: 'Used memory', target: 'MEMORY.md',
+          result: {
+            memoryCitations: {
+              recorded: 1,
+              citations: [{ path: 'MEMORY.md', lineStart: 10, lineEnd: 12, note: 'root cause' }],
+            },
+          },
+        },
+      } },
+    ]))
+    const card = wrapper.findComponent(ToolCallCard)
+    expect(card.exists()).toBe(true)
+    await card.get('.tool-card').find('button').trigger('click')
+    await expectSoon(wrapper, 'lines 10-12 — root cause')
+    const text = wrapper.text()
+    // This suite runs zh: the fixed action words as 已使用记忆 (the English
+    // word is the toolHeader vocabulary test's).
+    expect(text).toContain('已使用记忆')
+    expect(text).toContain('MEMORY.md')
+    for (const banned of ['report_memory_citations', 'entries', 'line_start', 'line_end', 'rollout_ids', 'recorded']) {
+      expect(text).not.toContain(banned)
+    }
+  })
+
   it('shows a failed call\'s reason verbatim — no tool-name prefix, no error heading', () => {
     const card = mount(ToolCallCard, {
       props: {

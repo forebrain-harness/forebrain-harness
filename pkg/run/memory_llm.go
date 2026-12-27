@@ -559,110 +559,58 @@ func memoryInstructionVariantKey(projectKey string, opts memory.InstructionOptio
 	return string(flags) + "|" + strings.TrimSpace(projectKey)
 }
 
-// memoryCitationLLM strips hidden <oai-mem-citation> markup from assistant
-// output before it reaches the transcript/UI and records memory usage for the
-// cited sessions. It is gated on the read path being enabled: citations only
-// appear when memories were surfaced to the model.
-type memoryCitationLLM struct {
-	inner llm.LLM
-	cfg   *appcfg.Root
-	store *memory.Store
-}
-
-func wrapMemoryCitationLLM(inner llm.LLM, cfg *appcfg.Root, store *memory.Store) llm.LLM {
-	if inner == nil || store == nil || !memory.Enabled(cfg) {
-		return inner
-	}
-	return &memoryCitationLLM{inner: inner, cfg: cfg, store: store}
-}
-
-func (w *memoryCitationLLM) Execute(ctx context.Context, messages []llm.Message, tools []*llm.Tool) (*llm.Result, error) {
-	if w == nil || w.inner == nil {
-		return nil, nil
-	}
-	var streamFilter *memory.CitationStreamFilter
-	var downstreamDelta func(string)
-	if sink := llm.StreamSinkFrom(ctx); sink != nil && sink.OnDelta != nil {
-		wrapped := *sink
-		streamFilter = &memory.CitationStreamFilter{}
-		downstreamDelta = sink.OnDelta
-		wrapped.OnDelta = func(delta string) {
-			if visible := streamFilter.Push(delta); visible != "" {
-				downstreamDelta(visible)
-			}
-		}
-		ctx = llm.WithStreamSink(ctx, &wrapped)
-	}
-	res, err := w.inner.Execute(ctx, messages, tools)
-	if streamFilter != nil && downstreamDelta != nil {
-		if visible := streamFilter.Finish(); visible != "" {
-			downstreamDelta(visible)
-		}
-	}
-	if err != nil || res == nil {
-		return res, err
-	}
-	ids := map[string]struct{}{}
-	if res.Message != nil {
-		stripMessageCitations(res.Message, ids)
-	}
-	for i := range res.Session {
-		if res.Session[i].Role == llm.RoleAssistant {
-			stripMessageCitations(&res.Session[i], ids)
-		}
-	}
-	if len(ids) > 0 {
-		sessionIDs := make([]string, 0, len(ids))
-		for id := range ids {
-			sessionIDs = append(sessionIDs, id)
-		}
-		_ = w.store.UpdateUsage(ctx, sessionIDs, 0)
-	}
-	return res, err
-}
-
-// stripMessageCitations removes citation markup from every text part of msg and
-// collects the referenced session IDs into out.
-func stripMessageCitations(msg *llm.Message, out map[string]struct{}) {
-	if msg == nil {
+// mergeCitationToolCalls folds a provider response's report_memory_citations
+// calls onto the assistant message that carries them: the shared validator's
+// valid entries become the message's MemoryCitation (identical
+// path+range+note entries collapse, order kept), and the canonical rollout ids
+// buy their source conversations one usage tick each — the bookkeeping the
+// removed tag-era wrapper did on the same order, which memory selection reads
+// (pkg/memory/store.go). It runs once per response, on the tool-call branch
+// before the response is appended; a replayed batch re-executes persisted
+// calls and must not merge or account again.
+func mergeCitationToolCalls(ctx context.Context, msg *llm.Message, calls []llm.ToolCall, store *memory.Store) {
+	if msg == nil || len(calls) == 0 {
 		return
 	}
-	for i := range msg.Parts {
-		if msg.Parts[i].Type != llm.ContentTypeText {
+	var merged []llm.MemoryCitationEntry
+	seen := make(map[string]struct{})
+	var rolloutIDs []string
+	for _, call := range calls {
+		if !strings.EqualFold(strings.TrimSpace(call.Function.Name), memory.MemoryCitationToolName) {
 			continue
 		}
-		stripped, citation := memory.StripAndParseCitations(msg.Parts[i].Text)
-		msg.Parts[i].Text = stripped
-		if citation != nil {
-			mergeMessageCitation(msg, citation)
-			for _, id := range memory.ValidMemoryCitationThreadIDs(citation) {
-				out[id] = struct{}{}
+		valid, ids, _ := memory.ValidateCitationToolArgs(json.RawMessage(call.Function.Arguments))
+		for _, entry := range valid {
+			key := entry.Path + "|" + fmt.Sprint(entry.LineStart) + "-" + fmt.Sprint(entry.LineEnd) + "|" + entry.Note
+			if _, exists := seen[key]; exists {
+				continue
 			}
+			seen[key] = struct{}{}
+			merged = append(merged, entry)
 		}
+		rolloutIDs = append(rolloutIDs, ids...)
 	}
-}
-
-func mergeMessageCitation(msg *llm.Message, citation *memory.MemoryCitation) {
-	if msg == nil || citation == nil {
+	if len(merged) == 0 && len(rolloutIDs) == 0 {
 		return
 	}
 	if msg.MemoryCitation == nil {
 		msg.MemoryCitation = &llm.MemoryCitation{}
 	}
-	for _, entry := range citation.Entries {
-		msg.MemoryCitation.Entries = append(msg.MemoryCitation.Entries, llm.MemoryCitationEntry{
-			Path: entry.Path, LineStart: entry.LineStart, LineEnd: entry.LineEnd, Note: entry.Note,
-		})
-	}
-	seen := make(map[string]struct{}, len(msg.MemoryCitation.RolloutIDs))
+	msg.MemoryCitation.Entries = append(msg.MemoryCitation.Entries, merged...)
+	idSeen := make(map[string]struct{}, len(msg.MemoryCitation.RolloutIDs))
 	for _, id := range msg.MemoryCitation.RolloutIDs {
-		seen[id] = struct{}{}
+		idSeen[id] = struct{}{}
 	}
-	for _, id := range citation.RolloutIDs {
-		if _, exists := seen[id]; exists {
+	canonical := make([]string, 0, len(rolloutIDs))
+	for _, id := range rolloutIDs {
+		if _, exists := idSeen[id]; exists {
 			continue
 		}
-		seen[id] = struct{}{}
-		msg.MemoryCitation.RolloutIDs = append(msg.MemoryCitation.RolloutIDs, id)
+		idSeen[id] = struct{}{}
+		canonical = append(canonical, id)
+	}
+	msg.MemoryCitation.RolloutIDs = append(msg.MemoryCitation.RolloutIDs, canonical...)
+	if store != nil && len(canonical) > 0 {
+		_ = store.UpdateUsage(ctx, canonical, 0)
 	}
 }

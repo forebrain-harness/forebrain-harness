@@ -155,6 +155,13 @@
         v-else-if="usableModels && !step.error"
         :answer="readableAnswer!"
       />
+      <!-- A memory citation's rows, one per recorded entry: the same words
+           the terminal draws, and never the raw arguments. A call that
+           recorded nothing has no rows and no body at all. -->
+      <ToolAnswerBody
+        v-else-if="citationRows.length && !step.error"
+        :answer="{ rows: citationRows }"
+      />
       <!-- A call whose body is its answer itself — a tool with no card of its
            own, a row a migrated session recorded — lists the answer's fields
            and its text, read by the engine; never the JSON it arrived in. -->
@@ -235,6 +242,7 @@ import {
   cardFactsFrom,
   factsHeaderParts,
   fileDiffFromRaw,
+  memoryCitationRows,
   previewFieldsFromMeta,
   readableAnswerFrom,
   shellCardFromRaw,
@@ -798,6 +806,10 @@ const usableModels = computed(() => {
   const answer = readableAnswer.value
   return Boolean(answer && ((answer.models?.length ?? 0) > 0 || answer.note))
 })
+
+/** A memory citation's rows: one per recorded entry, the engine's words. A
+ * call that recorded nothing leaves the body empty — the head says it all. */
+const citationRows = computed(() => memoryCitationRows(facts.value))
 
 const exitCode = computed(() => shellCard.value?.exitCode ?? null)
 

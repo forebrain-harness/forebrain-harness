@@ -319,6 +319,8 @@ export interface CardFactsResult {
   lsp?: CardFactsLSP
   retrieve?: CardFactsRetrieve
   memory?: ReadableAnswer
+  /** A report_memory_citations call's facts: the entries it recorded. */
+  memoryCitations?: CardFactsMemoryCitations
   todo?: CardFactsTodo
   plan?: CardFactsPlan
   ask?: CardFactsAsk
@@ -398,9 +400,22 @@ export interface CardFactsMemory {
   matches?: CardFactsMemoryMatch[]
 }
 
-/** A read/write/edit call's file facts: previewed content, or the turn diff. */
-export interface CardFactsFile {
+/** A report_memory_citations call's recorded entries, as the card rows read them. */
+export interface CardFactsMemoryCitations {
+  recorded?: number
+  citations?: CardFactsCitationEntry[]
+}
+
+/** One recorded memory citation: the model-visible path, the inclusive 1-indexed original line range, and the short note. */
+export interface CardFactsCitationEntry {
   path?: string
+  lineStart?: number
+  lineEnd?: number
+  note?: string
+}
+
+/** A read/write/edit call's file facts: previewed content, or the turn diff. */
+export interface CardFactsFile {  path?: string
   content?: string
   diff?: FileDiffFacts
   pdfPageCount?: number
@@ -1125,6 +1140,28 @@ export interface ReadableRow {
   bullet?: boolean
   label?: string
   value?: string
+}
+
+/**
+ * memoryCitationRows is a report_memory_citations card's body: one row per
+ * recorded entry — the path as the row's field, its line range and the note
+ * (only when it reads naturally) as the value. Never the raw arguments, never
+ * the tool's own name: the same words pkg/tool's MemoryCitationRowText words.
+ * No facts, no rows — the card stays the head alone.
+ */
+export function memoryCitationRows(facts: CardFacts | undefined): ReadableRow[] {
+  const citations = facts?.result?.memoryCitations?.citations ?? []
+  return citations.flatMap((c) => {
+    if (!c || typeof c !== 'object') return []
+    const path = String(c.path ?? '').trim()
+    const start = Number(c.lineStart ?? 0) || 0
+    const end = Number(c.lineEnd ?? 0) || 0
+    const range = start > 0 ? (start === end ? `lines ${start}` : `lines ${start}-${end}`) : ''
+    const note = String(c.note ?? '').trim()
+    const value = [range, note].filter(Boolean).join(' — ')
+    if (!path && !value) return []
+    return [{ depth: 0, ...(path ? { label: path } : {}), ...(value ? { value } : {}) }]
+  })
 }
 
 /**

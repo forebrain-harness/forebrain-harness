@@ -148,6 +148,7 @@ const builtinHeadlines: Record<string, Headline> = {
   memories_read: (_payload, l10n) => l10n.t('Forebrain wants to look through your memories'),
   memories_list: (_payload, l10n) => l10n.t('Forebrain wants to look through your memories'),
   memories_search: (_payload, l10n) => l10n.t('Forebrain wants to look through your memories'),
+  report_memory_citations: (_payload, l10n) => l10n.t('Forebrain wants to record the memories this answer used'),
   skill_publish: (payload, l10n) => l10n.t('Forebrain wants to publish {0} as its next version', argText(payload, 'name')),
   skill: (payload, l10n) => l10n.t('Forebrain wants to load the skill {0}', argText(payload, 'name')),
   retrieve_output: (_payload, l10n) => l10n.t('Forebrain wants to read saved output'),

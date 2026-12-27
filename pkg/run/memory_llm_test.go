@@ -19,6 +19,82 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 )
 
+// citationTestRolloutID is the canonical UUID the accounting test seeds a
+// stage1 row for.
+const citationTestRolloutID = "550e8400-e29b-41d4-a716-446655440000"
+
+// TestCitationToolResultsMergeOntoAssistantMessage pins the merge: the shared
+// validator's valid entries land on the message in order, identical
+// path+range+note entries collapse across calls, dropped entries never appear,
+// and the rollout ids come out canonical.
+func TestCitationToolResultsMergeOntoAssistantMessage(t *testing.T) {
+	msg := &llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{llm.Text("done")}}
+	calls := []llm.ToolCall{
+		{ID: "call-1", Function: llm.FunctionCall{Name: memory.MemoryCitationToolName, Arguments: `{"entries":[
+			{"path":"MEMORY.md","line_start":1,"line_end":2,"note":"kept"},
+			{"path":"","line_start":1,"line_end":1,"note":"refused"}
+		],"rollout_ids":["550E8400-E29B-41D4-A716-446655440000","not-a-uuid"]}`}},
+		{ID: "call-2", Function: llm.FunctionCall{Name: memory.MemoryCitationToolName, Arguments: `{"entries":[
+			{"path":"MEMORY.md","line_start":1,"line_end":2,"note":"kept"},
+			{"path":"memory_summary.md","line_start":14,"line_end":14,"note":"summary rule"}
+		]}`}},
+		{ID: "call-3", Function: llm.FunctionCall{Name: "shell", Arguments: `{}`}},
+	}
+	mergeCitationToolCalls(context.Background(), msg, calls, nil)
+	citation := msg.MemoryCitation
+	if citation == nil {
+		t.Fatal("no citation merged")
+	}
+	if len(citation.Entries) != 2 {
+		t.Fatalf("entries = %#v, want the two unique valid ones", citation.Entries)
+	}
+	if citation.Entries[0].Path != "MEMORY.md" || citation.Entries[0].Note != "kept" {
+		t.Fatalf("entry 0 = %#v, want the kept MEMORY.md entry", citation.Entries[0])
+	}
+	if citation.Entries[1].Path != "memory_summary.md" || citation.Entries[1].LineStart != 14 {
+		t.Fatalf("entry 1 = %#v, want the summary entry", citation.Entries[1])
+	}
+	if len(citation.RolloutIDs) != 1 || citation.RolloutIDs[0] != citationTestRolloutID {
+		t.Fatalf("rollout ids = %#v, want the canonical id only", citation.RolloutIDs)
+	}
+}
+
+// TestCitationToolUsageAccountingUpdatesOnlyValidRolloutIds pins the accounting
+// the removed tag-era wrapper used to do: one usage tick per response for the
+// canonical ids only. A replayed batch never reaches this merge — the resume
+// paths re-execute persisted calls without it — so the tick is the live
+// response's alone.
+func TestCitationToolUsageAccountingUpdatesOnlyValidRolloutIds(t *testing.T) {
+	ms := newCitationTestStore(t)
+	ctx := context.Background()
+	if _, err := ms.DB.ExecContext(ctx, dbx.Rebind(dbx.DialectOf(ms.DB),
+		`INSERT INTO fb_sessions(id,agent_id,title,updated_at,created_at,memory_mode) VALUES(?,?,?,?,?,?)`),
+		citationTestRolloutID, "main", citationTestRolloutID, 1, 1, memory.ThreadMemoryEnabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.UpsertStage1Output(ctx, memory.Stage1Output{ThreadID: citationTestRolloutID, ProjectKey: "-Test-project", SourceUpdatedAt: 1, RawMemory: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := &llm.Message{Role: llm.RoleAssistant}
+	calls := []llm.ToolCall{
+		{ID: "call-1", Function: llm.FunctionCall{Name: memory.MemoryCitationToolName, Arguments: `{"entries":[{"path":"MEMORY.md","line_start":1,"line_end":2,"note":"x"}],"rollout_ids":["` + citationTestRolloutID + `","not-a-uuid"]}`}},
+		{ID: "call-2", Function: llm.FunctionCall{Name: memory.MemoryCitationToolName, Arguments: `{"entries":[{"path":"MEMORY.md","line_start":3,"line_end":4,"note":"y"}],"rollout_ids":["` + citationTestRolloutID + `"]}`}},
+	}
+	mergeCitationToolCalls(ctx, msg, calls, ms)
+	usage := func() int {
+		t.Helper()
+		var n int
+		if err := ms.DB.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(ms.DB),
+			`SELECT COALESCE(usage_count,0) FROM fb_memory_stage1_outputs WHERE thread_id=?`), citationTestRolloutID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := usage(); n != 1 {
+		t.Fatalf("usage = %d, want one tick for the whole response", n)
+	}
+}
+
 // instructionCaptureLLM records the messages a wrapper hands down.
 type instructionCaptureLLM struct{ messages []llm.Message }
 
@@ -225,85 +301,6 @@ func TestMemoryInstructionFollowsSettings(t *testing.T) {
 	}
 }
 
-// citationStubLLM returns a canned result for testing wrappers.
-type citationStubLLM struct {
-	result *llm.Result
-}
-
-func (s *citationStubLLM) Execute(_ context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
-	return s.result, nil
-}
-
-type citationStreamingStubLLM struct {
-	chunks []string
-	result *llm.Result
-}
-
-func (s *citationStreamingStubLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
-	if sink := llm.StreamSinkFrom(ctx); sink != nil && sink.OnDelta != nil {
-		for _, chunk := range s.chunks {
-			sink.OnDelta(chunk)
-		}
-	}
-	return s.result, nil
-}
-
-// A finished answer that names the citation markup in prose is the answer's own
-// text. In the session of 2026-12-25 the model ended a complete reply (finish
-// reason stop, 1274 output tokens) with "只回 `<oai-mem-citation>` 时…"; the
-// middleware cut everything from that tag on, and the lone backtick it left made
-// the response read as cut off (llm.AnswerCutOff) so the turn ended with
-// "Response incomplete" and lost the rest of the reply.
-func TestWrapMemoryCitationLLM_ProseTagMentionIsNotCutOff(t *testing.T) {
-	answer := "### 验证\n\n- 全量回归通过：`pkg/llm`、`pkg/run` 均 `ok`。\n\n" +
-		"补充说明：修复后模型只回 `<oai-mem-citation>` 时回合会正常结束、不再报错（该块的引用 provenance 被解析，因无可见正文不落空气泡）。至于模型为什么上一轮正文末尾漏发引用块，属于偶发行为，代码侧不再因此打断整轮。"
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(true)
-	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(answer)})
-	inner := &citationStreamingStubLLM{
-		chunks: []string{answer[:40], answer[40:]},
-		result: &llm.Result{Message: &msg},
-	}
-	var streamed strings.Builder
-	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{OnDelta: func(delta string) { streamed.WriteString(delta) }})
-	res, err := wrapMemoryCitationLLM(inner, cfg, newCitationTestStore(t)).Execute(ctx, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := res.Message.TextContent(); got != answer {
-		t.Fatalf("answer was altered:\n got %q\nwant %q", got, answer)
-	}
-	if streamed.String() != answer {
-		t.Fatalf("streamed answer was altered:\n got %q\nwant %q", streamed.String(), answer)
-	}
-	if llm.AnswerCutOff(res.Message.TextContent()) {
-		t.Fatal("a finished answer that names the tag reads as a cut-off answer")
-	}
-}
-
-func TestWrapMemoryCitationLLM_FiltersStreamingChunks(t *testing.T) {
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(true)
-	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("Hello <oai-mem-citation><rollout_ids>\ns1\n</rollout_ids></oai-mem-citation> world")})
-	inner := &citationStreamingStubLLM{
-		chunks: []string{"Hello <oai-mem-", "citation><rollout_ids>\ns1\n</rollout_ids></oai-mem-", "citation> world"},
-		result: &llm.Result{Message: &msg},
-	}
-	var streamed strings.Builder
-	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{OnDelta: func(delta string) { streamed.WriteString(delta) }})
-	wrapped := wrapMemoryCitationLLM(inner, cfg, newCitationTestStore(t))
-	res, err := wrapped.Execute(ctx, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if streamed.String() != "Hello  world" {
-		t.Fatalf("stream leaked citation: %q", streamed.String())
-	}
-	if res.Message.TextContent() != "Hello  world" {
-		t.Fatalf("final output leaked citation: %q", res.Message.TextContent())
-	}
-}
-
 func newCitationTestStore(t *testing.T) *memory.Store {
 	t.Helper()
 	db, err := state.OpenStateForTest(context.Background(), filepath.Join(t.TempDir(), "s.db"))
@@ -312,131 +309,6 @@ func newCitationTestStore(t *testing.T) *memory.Store {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return memory.NewStore(db, "main")
-}
-
-func TestWrapMemoryCitationLLM_StripsCitationsFromMessage(t *testing.T) {
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(true)
-
-	result := &llm.Result{
-		Message: &llm.Message{
-			Role:  llm.RoleAssistant,
-			Parts: []llm.ContentPart{llm.Text("answer<oai-mem-citation><citation_entries>\nMEMORY.md:4-8|note=[build settings]\n</citation_entries><rollout_ids>\ns1\n</rollout_ids></oai-mem-citation> done")},
-		},
-	}
-	inner := &citationStubLLM{result: result}
-	ms := newCitationTestStore(t)
-	// Upsert a stage1 row so the usage update has something to update.
-	_ = ms.UpsertStage1Output(context.Background(), memory.Stage1Output{
-		ThreadID:        "s1",
-		ProjectKey:      "-Test-project",
-		SourceUpdatedAt: 1,
-		RawMemory:       "mem",
-	})
-
-	wrapped := wrapMemoryCitationLLM(inner, cfg, ms)
-	res, err := wrapped.Execute(context.Background(), nil, nil)
-	if err != nil {
-		t.Fatalf("execute: %v", err)
-	}
-	got := res.Message.TextContent()
-	if got != "answer done" {
-		t.Fatalf("citation not stripped: %q", got)
-	}
-	if citation := res.Message.MemoryCitation; citation == nil || len(citation.Entries) != 1 ||
-		citation.Entries[0].Path != "MEMORY.md" || citation.Entries[0].LineStart != 4 ||
-		len(citation.RolloutIDs) != 1 || citation.RolloutIDs[0] != "s1" {
-		t.Fatalf("citation metadata = %#v", citation)
-	}
-}
-
-func TestWrapMemoryCitationLLM_UsageAccountingAcceptsOnlyCanonicalUUIDs(t *testing.T) {
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(true)
-	const canonical = "550e8400-e29b-41d4-a716-446655440000"
-	message := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer<oai-mem-citation><rollout_ids>\nnot-a-uuid\n550E8400-E29B-41D4-A716-446655440000\n" + canonical + "\n</rollout_ids></oai-mem-citation>")})
-	ms := newCitationTestStore(t)
-	if _, err := ms.DB.ExecContext(context.Background(), dbx.Rebind(dbx.DialectOf(ms.DB),
-		`INSERT INTO fb_sessions(id,agent_id,title,updated_at,created_at,memory_mode) VALUES(?,?,?,?,?,?)`),
-		canonical, "main", canonical, 1, 1, memory.ThreadMemoryEnabled); err != nil {
-		t.Fatal(err)
-	}
-	if err := ms.UpsertStage1Output(context.Background(), memory.Stage1Output{ThreadID: canonical, ProjectKey: "-Test-project", SourceUpdatedAt: 1, RawMemory: "m"}); err != nil {
-		t.Fatal(err)
-	}
-	wrapped := wrapMemoryCitationLLM(&citationStubLLM{result: &llm.Result{Message: &message}}, cfg, ms)
-	res, err := wrapped.Execute(context.Background(), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if citation := res.Message.MemoryCitation; citation == nil || len(citation.RolloutIDs) != 3 || citation.RolloutIDs[0] != "not-a-uuid" {
-		t.Fatalf("citation metadata=%#v", citation)
-	}
-	var usage int
-	if err := ms.DB.QueryRowContext(context.Background(), dbx.Rebind(dbx.DialectOf(ms.DB),
-		`SELECT COALESCE(usage_count,0) FROM fb_memory_stage1_outputs WHERE thread_id=?`), canonical).Scan(&usage); err != nil {
-		t.Fatal(err)
-	}
-	if usage != 1 {
-		t.Fatalf("usage=%d want 1", usage)
-	}
-}
-
-func TestWrapMemoryCitationLLM_PassthroughWhenDisabled(t *testing.T) {
-	// Memories default to on, so the disabled case has to say so explicitly.
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(false)
-
-	inner := &citationStubLLM{result: &llm.Result{
-		Message: &llm.Message{
-			Role:  llm.RoleAssistant,
-			Parts: []llm.ContentPart{llm.Text("text<oai-mem-citation>x</oai-mem-citation>")},
-		},
-	}}
-	ms := newCitationTestStore(t)
-	wrapped := wrapMemoryCitationLLM(inner, cfg, ms)
-	// Should be the unwrapped inner since memory is disabled.
-	if wrapped != inner {
-		t.Fatalf("expected passthrough inner when memory disabled")
-	}
-}
-
-func TestWrapMemoryCitationLLM_NilStorePassthrough(t *testing.T) {
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(true)
-
-	inner := &citationStubLLM{}
-	wrapped := wrapMemoryCitationLLM(inner, cfg, nil)
-	if wrapped != inner {
-		t.Fatalf("expected passthrough when store nil")
-	}
-}
-
-func TestWrapMemoryCitationLLM_StripsFromSessionMessages(t *testing.T) {
-	cfg := &appcfg.Root{}
-	cfg.Features.Memories = boolPtr(true)
-
-	result := &llm.Result{
-		Message: &llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{llm.Text("final")}},
-		Session: []llm.Message{
-			{Role: llm.RoleUser, Parts: []llm.ContentPart{llm.Text("q")}},
-			{Role: llm.RoleAssistant, Parts: []llm.ContentPart{llm.Text("mid<oai-mem-citation><rollout_ids>\ns2\n</rollout_ids></oai-mem-citation>")}},
-		},
-	}
-	inner := &citationStubLLM{result: result}
-	ms := newCitationTestStore(t)
-	_ = ms.UpsertStage1Output(context.Background(), memory.Stage1Output{
-		ThreadID: "s2", ProjectKey: "-Test-project", SourceUpdatedAt: 1, RawMemory: "m",
-	})
-
-	wrapped := wrapMemoryCitationLLM(inner, cfg, ms)
-	res, err := wrapped.Execute(context.Background(), nil, nil)
-	if err != nil {
-		t.Fatalf("execute: %v", err)
-	}
-	if res.Session[1].TextContent() != "mid" {
-		t.Fatalf("session citation not stripped: %q", res.Session[1].TextContent())
-	}
 }
 
 func TestIsRootInteractiveSource(t *testing.T) {

@@ -510,6 +510,15 @@ func DisplayHeaderParts(f DisplayFrame, cwd string) HeaderParts {
 		target = DisplayLine(MemorySearchQueryLabel(meta.Input))
 		suffix = DisplayLine(MemorySearchScopeLabel(meta.Input))
 
+	case IsMemoryCitationTool(lower):
+		// The structured citation channel's head is one fixed action word in
+		// every state — counts are never part of it — and the subject names
+		// what was used. The card facts (which read only the validator's
+		// valid entries) word every real card; this derivation is the
+		// no-facts fallback a legacy row would take.
+		action = MemoryCitationCardAction
+		target, suffix = memoryCitationFallbackHead(meta.Input)
+
 	case lower == "intermediate_tool":
 		action = intermediateNotesAction(meta, isFailed, isRunning || isPending)
 
@@ -849,6 +858,8 @@ func HeaderActions() []string {
 		"Memory read denied", "Memory read canceled",
 		"Searched memories", "Searching memories", "Failed to search memories",
 		"Memory search denied", "Memory search canceled",
+		// The structured memory citation tool: one fixed action, no count.
+		"Used memory",
 		// Deliverables
 		"Delivered", "Delivering", "Failed to deliver",
 		// Notes and questions

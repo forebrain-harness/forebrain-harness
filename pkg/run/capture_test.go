@@ -431,8 +431,8 @@ func TestCaptureToolAddsNoToolPackageFile(t *testing.T) {
 			count++
 		}
 	}
-	if count != 37 {
-		t.Fatalf("pkg/tool has %d production files, want 37 (the cap after plan 521E deleted the legacy facts file)", count)
+	if count != 38 {
+		t.Fatalf("pkg/tool has %d production files, want 38 (37 after plan 521E deleted the legacy facts file, +1 for plan 583's memory citation tool)", count)
 	}
 }
 

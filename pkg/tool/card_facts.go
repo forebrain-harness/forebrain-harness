@@ -132,6 +132,9 @@ type CardFactsResult struct {
 	Retrieve *CardFactsRetrieve `json:"retrieve,omitempty"`
 	// Memory is a memories_* call's readable answer.
 	Memory *ReadableAnswer `json:"memory,omitempty"`
+	// MemoryCitations is a report_memory_citations call's facts: the valid
+	// entries it recorded, one card row each. Invalid entries never reach it.
+	MemoryCitations *CardFactsMemoryCitations `json:"memory_citations,omitempty"`
 	// Todo is a session_todo call's list.
 	Todo *CardFactsTodo `json:"todo,omitempty"`
 	// Plan is an enter/exit plan-mode call's facts.
@@ -184,6 +187,25 @@ type CardFactsMemory struct {
 	Content     string                 `json:"content,omitempty"`
 	Queries     []string               `json:"queries,omitempty"`
 	Matches     []CardFactsMemoryMatch `json:"matches,omitempty"`
+}
+
+// CardFactsMemoryCitations is a report_memory_citations call's structured
+// result: what the call recorded, as the citation card prints it. Citations
+// holds the validator's valid entries only — the card is about what was
+// recorded, and a refused entry never becomes a row.
+type CardFactsMemoryCitations struct {
+	Recorded  int                      `json:"recorded,omitempty"`
+	Citations []CardFactsCitationEntry `json:"citations,omitempty"`
+}
+
+// CardFactsCitationEntry is one recorded memory citation, as a card row reads
+// it: the model-visible path, the inclusive 1-indexed original line range,
+// and the short note on how the memory was used.
+type CardFactsCitationEntry struct {
+	Path      string `json:"path,omitempty"`
+	LineStart int    `json:"line_start,omitempty"`
+	LineEnd   int    `json:"line_end,omitempty"`
+	Note      string `json:"note,omitempty"`
 }
 
 // CardFactsMemoryEntry is one memories_list entry.
@@ -591,6 +613,8 @@ func buildCardFactsResult(evt StepEvent, meta ToolMeta) *CardFactsResult {
 		res.Retrieve = buildRetrieveFacts(evt)
 	case IsMemoryQueryTool(name) || name == "memories_add_ad_hoc_note":
 		res.Memory = buildMemoryFacts(evt, name)
+	case IsMemoryCitationTool(name):
+		res.MemoryCitations = buildMemoryCitationFacts(evt)
 	case name == "session_todo":
 		res.Todo = buildTodoFacts(evt)
 	case name == "enter_plan_mode" || name == "exit_plan_mode":
@@ -642,7 +666,8 @@ func genericCardNeeded(name string, res *CardFactsResult, evt StepEvent) bool {
 		"subagent_wait", "subagent_continue", "subagent_close", "subagent_list",
 		"present_files", "request_permissions", "retrieve_output", "lsp",
 		"memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note",
-		"skill_publish", "browser", "browser_act", "browser_evaluate":
+		"skill_publish", "browser", "browser_act", "browser_evaluate",
+		MemoryCitationToolName:
 		return false
 	case "intermediate_tool":
 		action := strings.ToLower(strings.TrimSpace(firstString(evt.Input, "action")))
@@ -1008,6 +1033,35 @@ func isMemoryCardTool(name string) bool {
 		return true
 	}
 	return false
+}
+
+// buildMemoryCitationFacts structures a report_memory_citations result the way
+// the citation card reads it: the recorded count and the valid entries the
+// tool's own validator accepted. A call that recorded nothing yields nil —
+// its card is the head alone, over an empty body.
+func buildMemoryCitationFacts(evt StepEvent) *CardFactsMemoryCitations {
+	recorded := intFromAny(evt.Output["recorded"])
+	items := sliceFromAny(evt.Output["citations"])
+	if recorded == 0 && len(items) == 0 {
+		return nil
+	}
+	out := &CardFactsMemoryCitations{Recorded: recorded}
+	if len(items) > MaxCardFactsItems {
+		items = items[:MaxCardFactsItems]
+	}
+	for _, item := range items {
+		entry := mapFromAny(item)
+		if entry == nil {
+			continue
+		}
+		out.Citations = append(out.Citations, CardFactsCitationEntry{
+			Path:      truncateCardField(stringFromAny(entry["path"])),
+			LineStart: intFromAny(entry["line_start"]),
+			LineEnd:   intFromAny(entry["line_end"]),
+			Note:      truncateCardField(stringFromAny(entry["note"])),
+		})
+	}
+	return out
 }
 
 // buildMemoryDetail structures a memories_* result the way the memory card

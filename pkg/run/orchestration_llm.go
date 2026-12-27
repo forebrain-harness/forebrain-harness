@@ -19,6 +19,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
@@ -47,6 +48,10 @@ type toolOrchestrationLLM struct {
 	// lookup has not run yet. nil leaves such a card without an address, as a
 	// bare wrapper with no subagent registry behind it.
 	subagentQueryTarget func(ctx context.Context, toolName string, input map[string]any) (taskID, runID string)
+	// memoryStore, when set, is where a report_memory_citations call's valid
+	// entries buy their usage ticks (mergeCitationToolCalls). nil keeps the
+	// loop from merging citations at all (a bare wrapper, a store-less test).
+	memoryStore *memory.Store
 }
 
 type stopAfterToolResultKey struct{}
@@ -631,7 +636,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// response message is at line "session = append(session, *res.Message)"
 		// below, which is the tool-call branch. See plan fix-message-persistence-loss.
 		resolved.Session = append([]llm.Message(nil), session...)
-		if resolved.Message != nil && !citationOnlyAssistant(resolved.Message) {
+		if resolved.Message != nil {
 			resolved.Session = append(resolved.Session, *resolved.Message)
 		}
 		return resolved, nil
@@ -1117,8 +1122,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 				// A blank response that billed output was already re-sent below
 				// (plans/273) and arrives here as an error, not a result. What
 				// reaches this check is a response that billed nothing or was a
-				// refusal; it ends the turn with the same sentence. A citation-only
-				// result is not empty to isEmptyAssistantResult and ends normally.
+				// refusal; it ends the turn with the same sentence.
 				return nil, errors.New(blankOutputMessage)
 			}
 			// A steer enqueued during the model's final (tool-call-free) response
@@ -1132,9 +1136,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			// reported as delivered.
 			if res != nil && res.Message != nil {
 				if delivery := TurnInputRuntimeFromContext(ctx).BeginSteerDelivery(ctx); delivery != nil {
-					if !citationOnlyAssistant(res.Message) {
-						session = append(session, *res.Message)
-					}
+					session = append(session, *res.Message)
 					noteResponseCompleted()
 					heldAnswer = res
 					sessionBeforeSteers = len(session)
@@ -1150,12 +1152,8 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			if res != nil && res.Message != nil {
 				// The answer this turn ends on is a block too: write it now,
 				// without disturbing the session endTurn is about to close
-				// over. A citation-only reply wrote nothing visible and adds no
-				// assistant row; flush only the settled session.
-				toFlush := session
-				if !citationOnlyAssistant(res.Message) {
-					toFlush = append(append([]llm.Message(nil), session...), *res.Message)
-				}
+				// over.
+				toFlush := append(append([]llm.Message(nil), session...), *res.Message)
 				transcript.flush(ctx, toFlush, modelForTranscript(), latestUsage)
 			}
 			return endTurn(res, latestUsage)
@@ -1181,6 +1179,12 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		if exec != nil && exec.dispatched() {
 			res.Message.ToolCalls = exec.reconcile(res.Message.ToolCalls)
 		}
+		// The citation calls merge onto the message before it lands: the
+		// appended copy and the flushed transcript row then both carry the
+		// memory_citation part on the row that holds the call — where the
+		// gateway's per-message DTO and plan 584's collector read it. The
+		// replay sites below re-execute persisted calls and never merge.
+		mergeCitationToolCalls(ctx, res.Message, res.Message.ToolCalls, w.memoryStore)
 		session = append(session, *res.Message)
 		noteResponseCompleted()
 		partialCapture.Set(session)
@@ -1238,6 +1242,21 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// steer rides on the next call (a steer is provisional until the model
 		// answers it, so it is never part of a flush).
 		transcript.flush(ctx, session, modelForTranscript(), latestUsage)
+		if citationToolEndedTurn(results) {
+			// A batch that only reported memory citations is the turn's last
+			// step: the answer's text and its merged provenance are already
+			// on the appended message (the original, with its tool call, is
+			// in session above, followed by these results), so the turn ends
+			// on a copy without the calls — agent.go returns lastMessage only
+			// for a message with no tool calls, and one that still has them
+			// would re-execute the citation tool and double its result.
+			msg := *res.Message
+			msg.ToolCalls = nil
+			resolved := &llm.Result{Message: &msg, StopReason: res.StopReason}
+			attachBilledUsage(&billedUsage, resolved)
+			resolved.Session = append([]llm.Message(nil), session...)
+			return resolved, nil
+		}
 		if shouldStopAfterToolResult(ctx, results) {
 			msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
 			resolved := &llm.Result{Message: &msg}
@@ -1354,6 +1373,27 @@ func withSteerDeliveryResponseStart(ctx context.Context, delivery *SteerDelivery
 		}
 	}
 	return llm.WithStreamSink(ctx, &wrapped)
+}
+
+// citationToolEndedTurn reports whether an executed batch was only memory
+// citations — the turn's last step, with the answer already on the message
+// that carried the calls. A mixed batch continues the loop normally: its
+// citation result is already recorded, and the model still owes its answer to
+// the other calls. A call that never ran, was deferred to the stream's end, or
+// failed is not an executed citation call, and an empty batch never ends a
+// turn.
+func citationToolEndedTurn(results []orchestratedToolResult) bool {
+	executed := 0
+	for _, result := range results {
+		if result.notRun || result.deferred || result.err != nil {
+			continue
+		}
+		if !tool.IsMemoryCitationTool(result.call.Function.Name) {
+			return false
+		}
+		executed++
+	}
+	return executed > 0
 }
 
 func shouldStopAfterToolResult(ctx context.Context, results []orchestratedToolResult) bool {
@@ -3157,22 +3197,10 @@ func isEmptyAssistantResult(res *llm.Result) bool {
 	if res == nil || res.Message == nil {
 		return true
 	}
-	if len(res.Message.ToolCalls) > 0 || citationOnlyAssistant(res.Message) {
+	if len(res.Message.ToolCalls) > 0 {
 		return false
 	}
 	return strings.TrimSpace(res.Message.TextContent()) == ""
-}
-
-// citationOnlyAssistant reports an assistant message that carried only hidden
-// memory-citation markup: after stripping it has no tool calls and no visible
-// text, and its parsed provenance lives on MemoryCitation. It is a real settled
-// answer — never blank-output retried — and never worth an empty assistant
-// entry in session or transcript (the next request would have to answer it).
-func citationOnlyAssistant(msg *llm.Message) bool {
-	return msg != nil &&
-		len(msg.ToolCalls) == 0 &&
-		msg.MemoryCitation != nil &&
-		strings.TrimSpace(msg.TextContent()) == ""
 }
 
 func sessionHasToolExecution(session []llm.Message) bool {

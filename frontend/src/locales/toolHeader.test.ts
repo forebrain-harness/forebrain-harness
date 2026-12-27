@@ -100,6 +100,16 @@ describe('the card head vocabulary', () => {
     expect(headerSuffixWords('to be ready', 'zh')).toBe('直到就绪')
   })
 
+  // The memory citation card (plan 583): one fixed action — counts are never
+  // part of it — and the +N more rides the target, never the verb.
+  it('words the memory citation card by what was used', () => {
+    expect(headerActionWord('Used memory', 'zh')).toBe('已使用记忆')
+    expect(HEADER_ACTION_ZH['Used memories']).toBeUndefined()
+    expect(HEADER_ACTION_ZH['Used 2 memories']).toBeUndefined()
+    expect(headerLine({ action: 'Used memory', target: 'memory_summary.md +1' }, 'zh')).toBe('已使用记忆 memory_summary.md +1')
+    expect(headerLine({ action: 'Used memory', target: 'MEMORY.md', suffix: 'lines 10-12' }, 'en')).toBe('Used memory MEMORY.md lines 10-12')
+  })
+
   it('words the three suffix shapes and leaves everything else alone', () => {
     expect(headerSuffixWords('lines 15-20', 'zh')).toBe('第 15-20 行')
     // The engine words a search's suffix as `matching “query”` (header_parts.go).

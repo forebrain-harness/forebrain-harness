@@ -2489,6 +2489,18 @@ func (r *Renderer) renderCompactFrame(f Frame, fallbackTitle string, color strin
 				return
 			}
 		}
+		// The memory citation card's body is its rows, one per recorded
+		// entry — the same words the facts carry, so replay draws what the
+		// live run drew. A call that recorded nothing stays head-only: the
+		// "(no output)" placeholder would word a refusal the model already
+		// answered for.
+		if tool.IsMemoryCitationTool(title) && !toolStatusFailed(f) {
+			if rows := memoryCitationCardRows(f.Facts); len(rows) > 0 {
+				_, _ = fmt.Fprintln(r.out, formatToolOutputBlock(strings.Join(rows, "\n"), r.layoutTermWidth()))
+			}
+			_, _ = fmt.Fprintln(r.out)
+			return
+		}
 		if strings.EqualFold(title, "shell") && !toolStatusFailed(f) {
 			if block, ok := renderShellDiffCard(f.Facts, r.diffTheme, r.layoutTermWidth()); ok {
 				_, _ = fmt.Fprintln(r.out, block)
@@ -7576,6 +7588,24 @@ func diffGutterWidthFor(hunks []event.Hunk) int {
 		w = 3
 	}
 	return w
+}
+
+// renderMemoryCitationCardRows is the citation card's body: one row per
+// recorded entry, the wording pkg/tool pins (MemoryCitationRowText), so the
+// terminal says exactly what the page and the panel say. No facts, no rows —
+// the card stays the head alone.
+func memoryCitationCardRows(facts *tool.CardFacts) []string {
+	if facts == nil || facts.Result == nil || facts.Result.MemoryCitations == nil {
+		return nil
+	}
+	card := facts.Result.MemoryCitations
+	rows := make([]string, 0, len(card.Citations))
+	for _, entry := range card.Citations {
+		rows = append(rows, tool.MemoryCitationRowText(llm.MemoryCitationEntry{
+			Path: entry.Path, LineStart: entry.LineStart, LineEnd: entry.LineEnd, Note: entry.Note,
+		}))
+	}
+	return rows
 }
 
 // renderTurnDiffCard renders a turn-diff tool card from its facts with the
