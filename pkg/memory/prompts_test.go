@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -58,5 +59,33 @@ func TestStageOnePromptsGolden(t *testing.T) {
 					key, len(gotValue.(string)), gotValue, len(wantValue.(string)), wantValue)
 			}
 		}
+	}
+}
+
+// The consolidation templates are where the summary budgets are stated to the
+// model: the pass cannot invent a measurement rule, so the wording has to name
+// the same numbers summary_budget.go enforces, and the index must forbid the
+// `desc:`/`learnings:` detail lines it no longer carries.
+func TestConsolidationTemplatesStateTheSummaryBudgets(t *testing.T) {
+	for _, want := range []string{
+		"at most 60 topic lines and 400 tokens",
+		"1,200 tokens",
+		"<= 350 words",
+		"Never write dated session",
+	} {
+		if !strings.Contains(consolidationProjectInstruction, want) {
+			t.Errorf("project consolidation template is missing %q", want)
+		}
+	}
+	for _, banned := range []string{"  - desc: <", "  - learnings: <"} {
+		if strings.Contains(consolidationProjectInstruction, banned) {
+			t.Errorf("project consolidation template still prescribes %q", banned)
+		}
+	}
+	if !strings.Contains(consolidationGlobalInstruction, "under 600 tokens") {
+		t.Error("global consolidation template is missing its 600-token core budget")
+	}
+	if !strings.Contains(consolidationGlobalInstruction, "not what happened in sessions") {
+		t.Error("global consolidation template does not forbid dated session recaps in the profile")
 	}
 }

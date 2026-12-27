@@ -542,6 +542,30 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	if p.Consolidator == nil {
 		return fail("failed_spawn_agent", fmt.Errorf("consolidation model unavailable"))
 	}
+	// The consolidator can only read, write and edit files in the workspace; it
+	// cannot measure the summary it is asked to rewrite. Measure the existing
+	// summary here — numbers only — and hand the overruns to the pass in its
+	// run context.
+	//
+	// A scope with nothing but a stale, over-budget summary reaches this point
+	// only when the workspace diff is non-empty (the `!changed` shortcut above
+	// skips an unchanged scope outright), so this measure costs nothing on the
+	// passes that never run a model.
+	measure := func() ([]SummaryViolation, error) {
+		raw, err := os.ReadFile(SummaryPath(root))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return summaryBudgetViolations(string(raw), scope.Kind), nil
+	}
+	before, err := measure()
+	if err != nil {
+		return fail("failed_read_summary", err)
+	}
+	prompt := buildConsolidationPrompt(root.MemoryRoot, scope, before)
 	agentCtx, cancel := context.WithCancel(ctx)
 	heartbeatDone := make(chan error, 1)
 	go func() {
@@ -565,18 +589,48 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 			}
 		}
 	}()
-	prompt := buildConsolidationPrompt(root.MemoryRoot, scope)
-	agentErr := p.Consolidator.RunMemoryConsolidation(agentCtx, root, prompt)
-	cancel()
-	heartbeatErr := <-heartbeatDone
-	if agentErr != nil {
+	// Every exit below — the failure paths included — goes through this, so the
+	// heartbeat goroutine is always cancelled and drained before returning.
+	stopHeartbeat := func() error {
+		cancel()
+		return <-heartbeatDone
+	}
+	if agentErr := p.Consolidator.RunMemoryConsolidation(agentCtx, root, prompt); agentErr != nil {
+		stopHeartbeat()
 		return fail("failed_agent", agentErr)
 	}
+	if err := validateConsolidationArtifacts(root.MemoryRoot); err != nil {
+		stopHeartbeat()
+		return fail("failed_invalid_artifacts", err)
+	}
+	final, err := measure()
+	if err != nil {
+		stopHeartbeat()
+		return fail("failed_read_summary", err)
+	}
+	// Still over budget is a quality failure, not a structural one: the pass is
+	// asked to fix it once more, in place, and what remains after that is
+	// logged and carried into the next pass's list.
+	if len(final) > 0 {
+		repair := buildConsolidationPrompt(root.MemoryRoot, scope, nil)
+		repair.Context += "\nThe memory_summary.md written in the previous consolidation pass still violates its budgets (measured just now). Fix exactly these in this pass; keep everything else:\n" + formatSummaryViolations(final)
+		if err := p.Consolidator.RunMemoryConsolidation(agentCtx, root, repair); err != nil {
+			stopHeartbeat()
+			return fail("failed_agent_repair", err)
+		}
+		if err := validateConsolidationArtifacts(root.MemoryRoot); err != nil {
+			stopHeartbeat()
+			return fail("failed_invalid_artifacts", err)
+		}
+		final, err = measure()
+		if err != nil {
+			stopHeartbeat()
+			return fail("failed_read_summary", err)
+		}
+	}
+	heartbeatErr := stopHeartbeat()
 	if heartbeatErr != nil {
 		return fail("failed_confirm_ownership", heartbeatErr)
-	}
-	if err := validateConsolidationArtifacts(root.MemoryRoot); err != nil {
-		return fail("failed_invalid_artifacts", err)
 	}
 	owned, err := p.Store.HeartbeatGlobalPhase2(ctx, scope, claim.OwnershipToken)
 	if err != nil || !owned {
@@ -585,6 +639,7 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 		}
 		return fail("failed_confirm_ownership", err)
 	}
+	logSummaryBudget(scope, before, final)
 	if err := resetMemoryWorkspaceBaseline(ctx, root.MemoryRoot, snapshot); err != nil {
 		return fail("failed_workspace_commit", err)
 	}
@@ -636,7 +691,11 @@ type ConsolidationPrompt struct {
 	Context     string
 }
 
-func buildConsolidationPrompt(root string, scope Scope) ConsolidationPrompt {
+// buildConsolidationPrompt assembles one pass's prompt. violations is what the
+// existing summary measured over budget, and it goes into Context only: the
+// list changes from pass to pass and per project, so putting it in Instruction
+// would cost the cached prefix every time.
+func buildConsolidationPrompt(root string, scope Scope, violations []SummaryViolation) ConsolidationPrompt {
 	template := consolidationProjectInstruction
 	if scope.Kind == ScopeGlobal {
 		template = consolidationGlobalInstruction
@@ -654,7 +713,27 @@ func buildConsolidationPrompt(root string, scope Scope) ConsolidationPrompt {
 			context += renderTemplate(memoryExtensionsPrimaryInputs, values)
 		}
 	}
+	if len(violations) > 0 {
+		context += "Existing memory_summary.md budget violations (measured before this pass; fixing every one of them is part of this pass):\n" +
+			formatSummaryViolations(violations)
+	}
 	return ConsolidationPrompt{Instruction: instruction, Context: context}
+}
+
+// logSummaryBudget records how a pass left the summary's budget violations:
+// warnings while any remain, a debug line once the summary measures clean.
+// The pass still succeeds either way — structure was validated — and what is
+// left over is handed to the next pass.
+func logSummaryBudget(scope Scope, before, after []SummaryViolation) {
+	details := make([]string, 0, len(after))
+	for _, violation := range after {
+		details = append(details, violation.Detail)
+	}
+	if len(after) > 0 {
+		slog.Warn("memory summary over budget", "scope", scope.ID(), "before", len(before), "after", len(after), "violations", details)
+		return
+	}
+	slog.Debug("memory summary within budget", "scope", scope.ID(), "before", len(before), "after", 0, "violations", details)
 }
 
 // PipelineDeps is what a caller must supply to build a Pipeline. Everything

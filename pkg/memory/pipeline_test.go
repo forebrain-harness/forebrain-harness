@@ -440,8 +440,8 @@ func TestConsolidationInstructionIsIdenticalAcrossProjects(t *testing.T) {
 	}
 
 	for _, scope := range []Scope{{Kind: ScopeProject, Key: "a"}, {Kind: ScopeGlobal}} {
-		first := buildConsolidationPrompt(projectA, scope)
-		second := buildConsolidationPrompt(projectB, scope)
+		first := buildConsolidationPrompt(projectA, scope, nil)
+		second := buildConsolidationPrompt(projectB, scope, nil)
 		if first.Instruction != second.Instruction {
 			t.Fatalf("scope %s: instruction differs between projects", scope.Kind)
 		}

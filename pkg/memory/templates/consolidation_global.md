@@ -104,7 +104,8 @@ v1
 
 <free-form, <= 150 words: who this user is across their work in general — role, how they like to
 work, communication style. Conservative: do not turn one project's impression into a durable
-profile claim.>
+profile claim. It describes the user, not what happened in sessions: no dated recaps or task
+histories.>
 
 ## User preferences
 
@@ -128,6 +129,9 @@ Rules:
 - Do not target a fixed bullet count. Let the evidence in `promotion_candidates.md` decide the
   depth; an empty or thin `promotion_candidates.md` should produce a correspondingly thin (or
   unchanged) output, never padding to look complete.
+- Budget: `## User preferences` + `## General Tips` together stay under 600 tokens (about 30
+  short bullet lines); the run context lists any overrun measured in the existing summary, and
+  fixing it is part of this pass.
 - `MEMORY.md` may add one line per preference noting which project(s) evidenced it (for your own
   future reference when re-evaluating candidates); `memory_summary.md` should not carry that
   provenance — it is retrieval/injection content, not an audit trail.

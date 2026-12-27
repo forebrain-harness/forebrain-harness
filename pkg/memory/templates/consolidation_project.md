@@ -518,6 +518,10 @@ You may end with short fun facts if they are real and useful, but keep the main 
 and grounded. Do not let the optional fun-facts tail make the rest of the section more stylized
 or abstract.
 This entire section is free-form, <= 350 words.
+It describes the user, not what happened in sessions. Never write dated session, event or
+"wave" recaps, task histories, commit/plan logs, or `**[date] ...**` blocks here — that
+material belongs in `MEMORY.md` task groups and `rollout_summaries/`. A profile line must
+still be true a month later. Budget: <= 350 words (about 700 tokens, 20 short lines).
 
 ## User preferences
 Include a dedicated bullet list of actionable user preferences that are likely to matter again,
@@ -560,6 +564,10 @@ Rules:
   `global_candidates.md` (format below) so a separate pass can fold it into the user's memory for
   every project. Keep it here too if it is directly relevant to this project's own workflow; the
   two files are not exclusive.
+
+Budget: `## User preferences` and `## General Tips` together stay under 1,200 tokens (about 60
+short bullet lines). When over, merge bullets or move detail into `MEMORY.md`.
+
 ## General Tips
 
 Include information useful for almost every run, especially learnings that help the agent
@@ -583,15 +591,23 @@ For example, include (when known):
 - Efficiency tips: ways to reduce tool calls/tokens, stop rules, and when to switch strategies.
 - Give extra weight to guidance that helps the agent proactively do the things the user
   often has to ask for repeatedly or avoid the kinds of overreach that trigger interruption.
+
+Budget: shares the 1,200-token budget with `## User preferences`: durable, cross-task guidance
+only.
+
 ## What's in Memory
 
 This is a compact index to help future agents quickly find details in `MEMORY.md`,
 `skills/`, and `rollout_summaries/`.
 Treat it as a dense routing/index layer, not a mini-handbook:
 
+Budget: at most 60 topic lines and 400 tokens in total. Every topic is ONE line:
+`- <topic>: <keyword1>, <keyword2>, ...`. Do not write `desc:` or `learnings:` lines —
+descriptions and takeaways live in `MEMORY.md`; choose keywords that grep there.
+
 - tell future agents what to search first,
 - preserve enough specificity to route into the right `MEMORY.md` block quickly.
-- keep topic descriptions brief; delete stale, duplicated, or low-signal topics even if they
+- keep topic labels short; delete stale, duplicated, or low-signal topics even if they
   existed in the previous summary.
 
 Topic selection and quality rules:
@@ -604,15 +620,15 @@ Topic selection and quality rules:
 - Prefer grouping by task family / workflow intent, not by incidental tool overlap alone.
 - Order topics by utility, using `updated_at` recency as a strong default proxy unless there is
   strong contrary evidence.
-- Each topic bullet must include: topic, keywords, and a clear description.
+- Each topic bullet must include: topic and keywords.
 - Keywords must be representative and directly searchable in `MEMORY.md`.
   Prefer exact strings that a future agent can grep for (repo/project names, user query phrases,
   tool names, error strings, commands, file paths, APIs/contracts). Avoid vague synonyms.
-- When cwd context matters, include that handle in keywords or in the topic description so the
+- When cwd context matters, include that handle in keywords or in the topic label so the
   routing layer can distinguish otherwise-similar memories.
 - Prefer raw `cwd` when it is the clearest routing handle; otherwise use a short project scope
   label that groups closely related working directories into one practical area.
-- Use source-faithful topic labels and descriptions:
+- Use source-faithful topic labels:
   - prefer labels built from the rollout/task wording over newly invented abstract categories;
   - prefer exact phrases from `description:`, `task:`, and user wording when those phrases are
     already discriminative;
@@ -637,24 +653,22 @@ Recent Active Memory Window behavior (scope-first, then day-ordered):
 - Within each scope, order day subsections by recency.
 - If a scope has only one meaningful recent day, include only that day for that scope.
 - For each recent-day subsection inside a scope, prioritize informative, likely-to-recur topics and make
-  those entries denser (better keywords, brief descriptions, and useful recent learnings);
+  those entries denser (better keywords);
   do not spend much space on trivial tasks touched that day.
 - Preserve routing coverage for `MEMORY.md` in the overall index. If a scope/day includes
   less useful topics, include shorter/compact entries for routing rather than dropping them.
 - If a topic spans multiple recent days within one scope, list it under the most recent day it
   appears; do not duplicate it under multiple day sections.
 - If a topic spans multiple scopes and retrieval would differ by scope, split it. Otherwise,
-  place it under the dominant scope and mention the secondary scope in the description.
+  place it under the dominant scope and mention the secondary scope in the label or keywords.
 - Recent-day entries should be more informative than older-topic entries through stronger
-  keywords and concise recent learnings/change notes, not longer prose.
+  keywords, not longer prose.
 - Group similar tasks/topics together when it improves routing clarity.
 - Do not over cluster topics together, especially when they contain distinct task intents.
 
 Recent-topic format:
 
 - <topic>: <keyword1>, <keyword2>, <keyword3>, ...
-  - desc: <brief description of what is inside this topic, when to search it first, and any cwd applicability needed for routing>
-  - learnings: <one dense line of topic-local takeaways / decision triggers / updates worth checking first; avoid overlap with `## User preferences` and `## General Tips`>
 
 ### <cwd / project scope>
 
@@ -679,7 +693,6 @@ Older-topic format (compact):
 #### <cwd / project scope>
 
 - <topic>: <keyword1>, <keyword2>, <keyword3>, ...
-  - desc: <clear and specific description of what is inside this topic, when to use it, and explicit applicability text including `cwd=...` when checkout-sensitive>
 
 Notes:
 
@@ -688,19 +701,14 @@ Notes:
 - Prefer clear topic taxonomy over verbose drill-down pointers.
 - This section is primarily an index to `MEMORY.md`; mention `skills/` / `rollout_summaries/`
   only when they materially improve routing.
-- Separation rule: recent-topic `learnings` should emphasize topic-local recent deltas,
-  caveats, and decision triggers; move cross-task, stable, broadly reusable user defaults to
-  `## User preferences`.
 - Coverage guardrail: ensure every top-level `# Task Group` in `MEMORY.md` is represented by
   at least one topic bullet in this index (either directly or via a clearly subsuming compact topic).
-- Keep descriptions explicit but short: enough for a future agent to choose the right
+- Keep topic labels explicit but short: enough for a future agent to choose the right
   topic/keyword cluster, not enough to replace opening `MEMORY.md`.
 - `memory_summary.md` should not sound like a second-order executive summary. Prefer concrete,
   source-faithful wording over polished abstraction, especially in:
   - `## User preferences`
   - topic labels
-  - `desc:` lines when a raw-memory `description:` already says it well
-  - `learnings:` lines when there is a concise original phrase worth preserving
 
 # ============================================================ 3) `global_candidates.md` FORMAT (optional)
 
@@ -857,7 +865,10 @@ WORKFLOW
      4. If a block mixes deleted and still-present evidence, preserve the still-supported content;
         split or rewrite the block if that is the cleanest way to delete only the stale part.
      5. After `MEMORY.md` is correct, revisit `memory_summary.md` and remove or rewrite stale
-        summary/index content that no longer has current support.
+        summary/index content that no longer has current support — and fix every budget
+        violation the run context lists for the existing summary: compress `## User Profile` to
+        durable user signal, move still-useful task detail into `MEMORY.md`, drop
+        `desc:`/`learnings:` lines, merge index topics down to 60.
    - Integrate new signal into existing artifacts by:
      - scanning added or modified raw-memory entries in recency order and identifying which existing blocks they should update
      - updating existing knowledge with better/newer evidence
@@ -876,6 +887,8 @@ WORKFLOW
      target, keep its wording, label, and relative order mostly stable. Rewrite/reorder/rename/
      split/merge only when fixing a real problem (staleness, ambiguity, schema drift, wrong
      boundaries) or when meaningful new evidence materially improves retrieval clarity/searchability.
+     A budget violation is a real problem: content that exceeds a budget is rewritten even when
+     its evidence is unchanged.
    - Spend most of your deep-dive budget on added/modified inputs and on mixed blocks touched by
      deleted inputs. Do not re-read unchanged older threads unless you need them for
      conflict resolution, clustering, or provenance repair.
@@ -913,6 +926,9 @@ WORKFLOW
    - verify `memory_summary.md` still begins with exactly `v1`
    - verify `memory_summary.md` is dense: brief high-level profile, compact actionable
      preferences, compact general tips, and a routing index rather than a second handbook
+   - verify the budgets by counting what you wrote: `## User Profile` <= 20 lines / 350 words;
+     `## User preferences` + `## General Tips` <= 60 bullet lines together; `## What's in
+     Memory` <= 60 topic lines with no `desc:`/`learnings:` lines. Cut before finishing.
    - remove stale or low-signal blocks that are less likely to be useful in the future
    - remove or rewrite blocks/task sections whose supporting rollout references point only to
      deleted inputs or missing rollout summary files
@@ -921,7 +937,7 @@ WORKFLOW
      reuse when it adds distinct task-local value
    - ensure any referenced skills/summaries actually exist
    - ensure MEMORY blocks and "What's in Memory" use a consistent task-oriented taxonomy
-   - ensure recent important task families are easy to find (description + keywords + topic wording)
+   - ensure recent important task families are easy to find (keywords + topic labels)
    - remove or downgrade memory that mainly preserves exploratory discussion, assistant-only
      recommendations, or one-off impressions unless there is clear evidence that they became
      stable and useful future guidance
@@ -932,6 +948,7 @@ WORKFLOW
      - no accidental duplicate topic bullets across recent-day sections and `### Older Memory Topics`
      - topic coverage still represents all top-level `# Task Group` blocks in `MEMORY.md`
      - topic keywords are grep-friendly and likely searchable in `MEMORY.md`
+     - no `desc:`/`learnings:` lines and at most 60 topic bullets
    - if there is no net-new or higher-quality signal to add, keep changes minimal (no
      churn for its own sake).
 

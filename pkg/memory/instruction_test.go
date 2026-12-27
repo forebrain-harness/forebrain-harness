@@ -611,7 +611,10 @@ func (c *artifactConsolidator) RunMemoryConsolidation(_ context.Context, root Ro
 	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "MEMORY.md"), []byte("# Memory\n\nDurable.\n"), 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("v1\n\nDurable summary.\n"), 0o644)
+	// The `## ` heading is not decoration: a summary with no section to measure
+	// is a budget violation, and this stub would be called a second time to
+	// repair it.
+	return os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("v1\n\n## User Profile\n\nDurable summary.\n"), 0o644)
 }
 
 func phase2Pipeline(t *testing.T, consolidator ConsolidationRunner) (*Pipeline, *Store, Scope) {
@@ -664,6 +667,131 @@ func TestRunStage2ConsolidatesAndCommitsBaseline(t *testing.T) {
 	rows, err := store.SelectStage1ForPhase2(context.Background(), testProjectKey, 10, 30)
 	if err != nil || len(rows) != 1 || !rows[0].SelectedForPhase2 {
 		t.Fatalf("rows=%#v err=%v", rows, err)
+	}
+}
+
+// budgetSummaryConsolidator writes one summary per call, in order, and records
+// the prompt it was handed each time. Every call writes a valid `MEMORY.md`
+// too, so the artifacts validate and the repair round is decided by the
+// summary's budget alone.
+type budgetSummaryConsolidator struct {
+	summaries []string
+	prompts   []ConsolidationPrompt
+}
+
+func (c *budgetSummaryConsolidator) RunMemoryConsolidation(_ context.Context, root Root, prompt ConsolidationPrompt) error {
+	c.prompts = append(c.prompts, prompt)
+	if prompt.Instruction == "" {
+		return os.ErrInvalid
+	}
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "MEMORY.md"), []byte("# Memory\n\nDurable.\n"), 0o644); err != nil {
+		return err
+	}
+	summary := c.summaries[min(len(c.prompts)-1, len(c.summaries)-1)]
+	return os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte(summary), 0o644)
+}
+
+var _ ConsolidationRunner = (*budgetSummaryConsolidator)(nil)
+
+// overBudgetSummary is structurally valid (`v1`, one `## ` section) but its
+// profile runs past SummaryProfileTokenBudget.
+func overBudgetSummary() string {
+	return "v1\n\n## User Profile\n\n" + strings.Join(summaryBulletLines("- profile line: ", 120), "\n") + "\n"
+}
+
+// compliantSummary stays inside every budget.
+func compliantSummary() string {
+	return "v1\n\n## User Profile\n\n- Ships Go services.\n"
+}
+
+// The consolidator can only read, write and edit the workspace; the measured
+// overruns reach it through the run context, never through the instruction —
+// that is the provider-cached prefix and has to stay byte-identical.
+func TestConsolidationPromptKeepsViolationsOutOfTheInstruction(t *testing.T) {
+	root := t.TempDir()
+	scope := Scope{Kind: ScopeProject, Key: "a"}
+	violations := []SummaryViolation{
+		{Section: "User Profile", Tokens: 15381, Lines: 81, Budget: SummaryProfileTokenBudget, Detail: "15381 tokens"},
+		{Section: "User preferences + General Tips", Tokens: 32068, Lines: 900, Budget: SummaryCoreTokenBudget, Detail: "32068 tokens"},
+		{Section: "What's in Memory", Tokens: 48033, Lines: 662, Budget: SummaryIndexTokenBudget, Detail: "48033 tokens"},
+		{Section: "What's in Memory", Tokens: 48033, Lines: 178, Budget: SummaryIndexMaxTopicLines, Detail: "178 topic lines"},
+		{Section: "What's in Memory", Tokens: 48033, Lines: 342, Budget: 0, Detail: "342 desc:/learnings: lines"},
+	}
+	clean := buildConsolidationPrompt(root, scope, nil)
+	if strings.Contains(clean.Context, "budget violations") {
+		t.Fatalf("a summary inside every budget was handed a violation list: %q", clean.Context)
+	}
+	measured := buildConsolidationPrompt(root, scope, violations)
+	if measured.Instruction != clean.Instruction {
+		t.Fatal("violations changed the instruction, which has to stay byte-identical for the prefix cache")
+	}
+	header := "Existing memory_summary.md budget violations (measured before this pass; fixing every one of them is part of this pass):"
+	if !strings.Contains(measured.Context, header) {
+		t.Fatalf("run context carries no violation header:\n%s", measured.Context)
+	}
+	for _, line := range []string{
+		"- ## User Profile: 15381 tokens, budget 700",
+		"- ## User preferences + General Tips: 32068 tokens, budget 1200",
+		"- ## What's in Memory: 48033 tokens, budget 400",
+		"- ## What's in Memory: 178 topic lines, budget 60",
+		"- ## What's in Memory: 342 desc:/learnings: lines, budget 0",
+	} {
+		if !strings.Contains(measured.Context, line) {
+			t.Fatalf("run context is missing %q:\n%s", line, measured.Context)
+		}
+	}
+}
+
+// A pass that leaves the summary over budget gets exactly one repair round:
+// the remaining overruns, measured again, are handed back to it.
+func TestStage2RepairsAnOverBudgetSummaryOnce(t *testing.T) {
+	consolidator := &budgetSummaryConsolidator{summaries: []string{overBudgetSummary(), compliantSummary()}}
+	pipeline, _, scope := phase2Pipeline(t, consolidator)
+	settings := appcfg.MemoriesConfig{MaxRawMemoriesForConsolidation: 256, MaxUnusedDays: 30}
+	if err := pipeline.runStage2(context.Background(), scope, settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(consolidator.prompts) != 2 {
+		t.Fatalf("consolidator calls = %d, want the pass plus one repair", len(consolidator.prompts))
+	}
+	if strings.Contains(consolidator.prompts[0].Context, "budget violations") {
+		t.Fatalf("the first pass was handed a violation list for a summary that did not exist:\n%s", consolidator.prompts[0].Context)
+	}
+	repair := consolidator.prompts[1]
+	if repair.Instruction != consolidator.prompts[0].Instruction {
+		t.Fatal("the repair pass changed the instruction, which has to stay byte-identical for the prefix cache")
+	}
+	if !strings.Contains(repair.Context, "still violates its budgets") || !strings.Contains(repair.Context, "- ## User Profile:") {
+		t.Fatalf("the repair pass was not handed the measured overrun:\n%s", repair.Context)
+	}
+	raw, err := os.ReadFile(SummaryPath(pipeline.Roots.Scope(scope)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summaryBudgetViolations(string(raw), scope.Kind); len(got) != 0 {
+		t.Fatalf("the repaired summary still measures %d violations: %#v", len(got), got)
+	}
+}
+
+// When the repair round does not clear the budget either, the pass stops there:
+// the repair is attempted once. The artifacts are structurally valid, so the
+// pass succeeds and what is left over is logged for the next pass.
+func TestStage2RepairIsAttemptedOnce(t *testing.T) {
+	consolidator := &budgetSummaryConsolidator{summaries: []string{overBudgetSummary(), overBudgetSummary()}}
+	pipeline, _, scope := phase2Pipeline(t, consolidator)
+	settings := appcfg.MemoriesConfig{MaxRawMemoriesForConsolidation: 256, MaxUnusedDays: 30}
+	if err := pipeline.runStage2(context.Background(), scope, settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(consolidator.prompts) != 2 {
+		t.Fatalf("consolidator calls = %d, want the pass plus exactly one repair", len(consolidator.prompts))
+	}
+	raw, err := os.ReadFile(SummaryPath(pipeline.Roots.Scope(scope)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summaryBudgetViolations(string(raw), scope.Kind); len(got) == 0 {
+		t.Fatal("the second write is within budget, so this test proves nothing about a failed repair")
 	}
 }
 
