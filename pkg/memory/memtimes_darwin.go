@@ -1,15 +1,20 @@
 //go:build darwin
 
-package gateway
+package memory
 
 import (
+	"io/fs"
 	"syscall"
 	"time"
 )
 
-// memoryFileBirthTime returns a file's creation time where the platform
+// osFileInfo keeps the platform helpers' signature independent of fs.FileInfo
+// so neither has to import io for it.
+type osFileInfo = fs.FileInfo
+
+// MemoryFileBirthTime returns a file's creation time where the platform
 // records one. darwin's stat carries the birth timestamp.
-func memoryFileBirthTime(info osFileInfo) (time.Time, bool) {
+func MemoryFileBirthTime(info osFileInfo) (time.Time, bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return time.Time{}, false

@@ -8470,13 +8470,19 @@ type slashPanel struct {
 	head  []panelLine
 	field *panelField
 	body  []panelLine
+	// tail is the panel's fixed region under the scrolling body — the action
+	// rows a panel keeps on screen whatever the body scrolls (the /memories
+	// panel's Actions). It is rendered whole after the scroll note and before
+	// the hint, never windowed; panels without one lay out exactly as before.
+	tail []panelLine
 	// focusStart and focusEnd are the body lines [start, end) kept in view
 	// when the selection moves: the selected row, with the heading of the
 	// group it opens. Equal when the body has no selection.
 	focusStart, focusEnd int
 	hint                 string
-	// hits are the clickable regions of the body: the body row each is on,
-	// the columns it covers and what a click on it does (owner 2026-12-12).
+	// hits are the clickable regions of the body and tail: the body row (or,
+	// past len(body), the tail row) each is on, the columns it covers and
+	// what a click on it does (owner 2026-12-12).
 	hits []panelHit
 }
 
@@ -8600,20 +8606,32 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 			focusEnd = len(body)
 		}
 	}
+	// The tail is flattened whole — it is never windowed — and its rows'
+	// offsets are kept so the tail's hits land on the lines it drew.
+	var tailLines []string
+	tailRowStart := make([]int, len(p.tail))
+	for i, l := range p.tail {
+		tailRowStart[i] = len(tailLines)
+		tailLines = append(tailLines, l.rows(width)...)
+	}
 	var hint []string
 	if p.hint != "" {
 		hint = panelLine{lead: panelIndent, text: p.hint, style: &panelHintStyle}.rows(width)
 	}
 	headLines := len(out.lines)
+	tailStart := func(room int) int {
+		return headLines + room + 1
+	}
 	if rows <= 0 {
 		out.lines = append(out.lines, body...)
 		out.lines = append(out.lines, "")
+		out.lines = append(out.lines, tailLines...)
 		out.lines = append(out.lines, hint...)
-		out.hits = panelHitsAt(p.hits, rowStart, headLines, 0)
+		out.hits = panelHitsAt(p.hits, rowStart, headLines, 0, tailRowStart, tailStart(len(body)+1))
 		return out
 	}
 
-	room := maxInt(1, rows-len(out.lines)-1-len(hint))
+	room := maxInt(1, rows-len(out.lines)-1-len(hint)-len(tailLines))
 	out.maxTop = maxInt(0, len(body)-room)
 	if follow && p.focusEnd > p.focusStart {
 		if focusEnd > top+room {
@@ -8626,25 +8644,39 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 	out.top = clampInt(top, 0, out.maxTop)
 	shown := body[out.top:min(out.top+room, len(body))]
 	out.lines = append(out.lines, shown...)
-	out.hits = panelHitsAt(p.hits, rowStart, headLines, out.top)
+	out.hits = panelHitsAt(p.hits, rowStart, headLines, out.top, tailRowStart, tailStart(room))
 	for i := len(shown); i < room; i++ {
 		out.lines = append(out.lines, "")
 	}
 	out.lines = append(out.lines, panelScrollNote(out.top, len(body)-out.top-len(shown)))
+	out.lines = append(out.lines, tailLines...)
 	out.lines = append(out.lines, hint...)
 	return out
 }
 
 // panelHitsAt places the panel's hits in the laid-out panel's own lines: the
 // body row a hit is on becomes the line that row starts at, and a hit the
-// scroll took out of view is dropped.
-func panelHitsAt(hits []panelHit, rowStart []int, headLines, top int) []panelHit {
+// scroll took out of view is dropped. A hit past the last body row is on the
+// fixed tail — tailRowStart holds each tail row's offset inside the tail's
+// own lines and tailStart the line the tail begins at — and is always
+// placed, the tail never scrolling out of view.
+func panelHitsAt(hits []panelHit, rowStart []int, headLines, top int, tailRowStart []int, tailStart int) []panelHit {
 	if len(hits) == 0 {
 		return nil
 	}
 	out := make([]panelHit, 0, len(hits))
 	for _, hit := range hits {
-		if hit.line < 0 || hit.line >= len(rowStart) {
+		if hit.line < 0 {
+			continue
+		}
+		if hit.line >= len(rowStart) {
+			index := hit.line - len(rowStart)
+			if index >= len(tailRowStart) {
+				continue
+			}
+			placed := hit
+			placed.line = tailStart + tailRowStart[index]
+			out = append(out, placed)
 			continue
 		}
 		start := rowStart[hit.line]
@@ -8810,12 +8842,16 @@ func peerListPanelRows(peers []tool.WorkTreePeer, expanded map[string]bool) []pe
 
 // panelBuilder accumulates a panel's lines.
 type panelBuilder struct {
-	head                 []panelLine
-	body                 []panelLine
+	head []panelLine
+	body []panelLine
+	// tail accumulates the panel's fixed region under the scrolling body
+	// (slashPanel.tail); it is never windowed, so it carries no focus.
+	tail                 []panelLine
 	focusStart, focusEnd int
 	hintText             string
 	// hits are the clickable regions of the body, each on the row it was
-	// marked on.
+	// marked on. A tail hit is marked past the body's last row, the offset
+	// the layout reads it back by.
 	hits []panelHit
 	// heading is the body line of the open group's heading, -1 before the
 	// first group; grouped counts the selectable rows added under it.
@@ -8829,7 +8865,7 @@ type panelBuilder struct {
 func newPanelBuilder() *panelBuilder { return &panelBuilder{heading: -1} }
 
 func (b *panelBuilder) panel() slashPanel {
-	return slashPanel{head: b.head, body: b.body, focusStart: b.focusStart, focusEnd: b.focusEnd, hint: b.hintText, hits: b.hits}
+	return slashPanel{head: b.head, body: b.body, tail: b.tail, focusStart: b.focusStart, focusEnd: b.focusEnd, hint: b.hintText, hits: b.hits}
 }
 
 // hit marks a clickable region on the body row just added: the columns
@@ -8840,6 +8876,29 @@ func (b *panelBuilder) hit(col, width int, action string) {
 		return
 	}
 	b.hits = append(b.hits, panelHit{line: len(b.body) - 1, col: col, width: width, action: action})
+}
+
+// tailLine adds a row to the panel's fixed tail region.
+func (b *panelBuilder) tailLine(line panelLine) { b.tail = append(b.tail, line) }
+
+// tailSelectable adds one cursor-addressable row to the tail region, marking
+// it with the panel's cursor when it is the selected one: the tail never
+// scrolls, so it needs no focus.
+func (b *panelBuilder) tailSelectable(selected bool, text string) {
+	margin := panelIndent
+	if selected {
+		margin = panelCursor
+	}
+	b.tailLine(panelLine{lead: margin, text: text})
+}
+
+// tailHit marks a clickable region on the tail row just added: the columns
+// [col, col+width) of that row fire the action.
+func (b *panelBuilder) tailHit(col, width int, action string) {
+	if width <= 0 || strings.TrimSpace(action) == "" || len(b.tail) == 0 {
+		return
+	}
+	b.hits = append(b.hits, panelHit{line: len(b.body) + len(b.tail) - 1, col: col, width: width, action: action})
 }
 
 // title adds a row to the pinned head.

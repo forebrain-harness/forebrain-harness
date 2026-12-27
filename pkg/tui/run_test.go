@@ -27,6 +27,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	mcppkg "github.com/forebrain-harness/forebrain-harness/pkg/mcp"
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	runpkg "github.com/forebrain-harness/forebrain-harness/pkg/run"
@@ -743,14 +744,16 @@ type fakeSession struct {
 	dispatchStartOnce    sync.Once
 	dispatchErr          error
 	preferredSessionID   string
-	memoryEnabled        bool
-	memoryUpdates        []memorySettingsUpdate
-	memoryResetCalls     int
-	memoryResetAllCalls  []bool
-	browseState          RendererBrowseState
-	browseFound          bool
-	savedBrowseSession   string
-	savedBrowseState     RendererBrowseState
+	// memRoots, when set, backs the MemoryLibrary methods on a real temporary
+	// library through the shared memory.FileService; memProjectKey is the
+	// project scope's key and memResets records every ResetMemories scope.
+	memRoots           *memory.Roots
+	memProjectKey      string
+	memResets          []string
+	browseState        RendererBrowseState
+	browseFound        bool
+	savedBrowseSession string
+	savedBrowseState   RendererBrowseState
 	// Subagent conversation seams (plan 007).
 	subagentSent        []subagentSendCall
 	subagentSendErr     error
@@ -1473,106 +1476,96 @@ func (f *fakeSession) SubagentComposerTokenStats(_ string, _ string) ComposerTok
 	return f.subagentTokenStats
 }
 
-type memorySettingsUpdate struct {
-	sessionID string
-	feature   *bool
+// fakeMemoryLibrary wires the fake session's MemoryLibrary onto a real
+// temporary library through the shared FileService, so the panel's tests read
+// and write files the way the panel will.
+func (f *fakeSession) memoryLibraryScope(scope string) (memory.FileScope, error) {
+	if f.memRoots == nil {
+		return memory.FileScope{}, fmt.Errorf("memory library unavailable")
+	}
+	switch scope {
+	case memoryScopeProject:
+		projectScope, ok := memory.ProjectScope(f.memProjectKey)
+		if !ok {
+			return memory.FileScope{}, fmt.Errorf("this session has no project memory scope")
+		}
+		return memory.FileScope{Root: f.memRoots.Scope(projectScope), Name: memoryScopeProject}, nil
+	case memoryScopeGlobal:
+		return memory.FileScope{Root: f.memRoots.Scope(memory.GlobalScope()), Name: memoryScopeGlobal}, nil
+	}
+	return memory.FileScope{}, fmt.Errorf("unknown memory scope")
 }
 
-func (f *fakeSession) MemorySettings() bool {
-	return f.memoryEnabled
+func (f *fakeSession) ListMemoryFiles(scope string) (memory.FilePage, error) {
+	fileScope, err := f.memoryLibraryScope(scope)
+	if err != nil {
+		return memory.FilePage{}, err
+	}
+	return memory.FileService{}.List(fileScope, memory.FileListQuery{Page: 1, PageSize: memory.MemoryListMaxPage})
 }
 
-func (f *fakeSession) UpdateMemorySettings(sessionID string, featureEnabled *bool) error {
-	f.memoryUpdates = append(f.memoryUpdates, memorySettingsUpdate{sessionID: sessionID, feature: featureEnabled})
-	if featureEnabled != nil {
-		f.memoryEnabled = *featureEnabled
+func (f *fakeSession) ReadMemoryFile(scope, rel string) (memory.FileContent, error) {
+	fileScope, err := f.memoryLibraryScope(scope)
+	if err != nil {
+		return memory.FileContent{}, err
 	}
-	return nil
+	return memory.FileService{}.Read(fileScope, rel)
 }
 
-func (f *fakeSession) ResetMemories(_ context.Context, all bool) error {
-	f.memoryResetCalls++
-	f.memoryResetAllCalls = append(f.memoryResetAllCalls, all)
-	return nil
+func (f *fakeSession) WriteMemoryFile(scope, rel string, content []byte) error {
+	fileScope, err := f.memoryLibraryScope(scope)
+	if err != nil {
+		return err
+	}
+	return memory.FileService{}.Write(fileScope, rel, content)
 }
 
-// The reset submenu's default row is "Go back": walking away from it (or
-// picking the wrong-labeled row) must never call ResetMemories, and picking
-// either of the two real reset choices must call it with the right scope.
-func TestHandleMemoriesSettingsAndResetAreSeparateActions(t *testing.T) {
-	session := &fakeSession{memoryEnabled: true}
-	selector := &recordingSelector{selectSteps: []selectorStep{
-		{value: "Reset memories — Clear local memory files and summaries. Threads remain intact.", ok: true},
-		{value: "Go back", ok: true},
-		{value: "Save memory settings", ok: false},
-	}}
-	var out bytes.Buffer
-	ctrl := newCommandController(session, NewRenderer(&out, &out), selector, nil, "")
-	if !ctrl.handleMemories("thread-1") {
-		t.Fatal("expected memories command handled")
+func (f *fakeSession) DeleteMemoryFile(scope, rel string) error {
+	fileScope, err := f.memoryLibraryScope(scope)
+	if err != nil {
+		return err
 	}
-	if session.memoryResetCalls != 0 {
-		t.Fatalf("go back should not reset memories: %d", session.memoryResetCalls)
-	}
-	if len(session.memoryUpdates) != 0 {
-		t.Fatalf("reset action should not update settings: %#v", session.memoryUpdates)
-	}
-	if len(selector.selects) != 3 ||
-		selector.selects[1].options[0] != "Reset this project's memories" ||
-		selector.selects[1].options[1] != "Reset everything (every project + global)" ||
-		selector.selects[1].options[2] != "Go back" {
-		t.Fatalf("unexpected selector flow: %#v", selector.selects)
-	}
-
-	session = &fakeSession{memoryEnabled: true}
-	selector = &recordingSelector{selectSteps: []selectorStep{
-		{value: "Reset memories — Clear local memory files and summaries. Threads remain intact.", ok: true},
-		{value: "Reset this project's memories", ok: true},
-	}}
-	ctrl = newCommandController(session, NewRenderer(&out, &out), selector, nil, "")
-	_ = ctrl.handleMemories("thread-1")
-	if session.memoryResetCalls != 1 || len(session.memoryUpdates) != 0 {
-		t.Fatalf("reset should only invoke reset operation: resets=%d updates=%#v", session.memoryResetCalls, session.memoryUpdates)
-	}
-	if len(session.memoryResetAllCalls) != 1 || session.memoryResetAllCalls[0] {
-		t.Fatalf("project reset should pass all=false: %#v", session.memoryResetAllCalls)
-	}
-
-	session = &fakeSession{memoryEnabled: true}
-	selector = &recordingSelector{selectSteps: []selectorStep{
-		{value: "Reset memories — Clear local memory files and summaries. Threads remain intact.", ok: true},
-		{value: "Reset everything (every project + global)", ok: true},
-	}}
-	ctrl = newCommandController(session, NewRenderer(&out, &out), selector, nil, "")
-	_ = ctrl.handleMemories("thread-1")
-	if session.memoryResetCalls != 1 || len(session.memoryUpdates) != 0 {
-		t.Fatalf("reset should only invoke reset operation: resets=%d updates=%#v", session.memoryResetCalls, session.memoryUpdates)
-	}
-	if len(session.memoryResetAllCalls) != 1 || !session.memoryResetAllCalls[0] {
-		t.Fatalf("reset-everything should pass all=true: %#v", session.memoryResetAllCalls)
-	}
+	return memory.FileService{}.Delete(fileScope, rel)
 }
 
-// One switch (plan 205 §3.1): toggling it and saving writes exactly that
-// switch, for the conversation the command runs in.
-func TestHandleMemoriesSettingActionUpdatesOnlySelectedSetting(t *testing.T) {
-	session := &fakeSession{memoryEnabled: true}
-	selector := &recordingSelector{selectSteps: []selectorStep{
-		{value: memoryFeatureOption, ok: true},
-		{value: memorySaveOption, ok: true},
-	}}
-	var out bytes.Buffer
-	ctrl := newCommandController(session, NewRenderer(&out, &out), selector, nil, "")
-	_ = ctrl.handleMemories("thread-1")
-	if len(session.memoryUpdates) != 1 || session.memoryUpdates[0].feature == nil {
-		t.Fatalf("selected switch action changed wrong settings: %#v", session.memoryUpdates)
+func (f *fakeSession) NewMemoryNoteRelPath(scope, title string) (string, error) {
+	fileScope, err := f.memoryLibraryScope(scope)
+	if err != nil {
+		return "", err
 	}
-	if *session.memoryUpdates[0].feature {
-		t.Fatal("expected the toggled-off switch to be saved")
+	return memory.FileService{}.NewNoteRelPath(fileScope, title, time.Now())
+}
+
+func (f *fakeSession) ResetMemories(_ context.Context, scope string) error {
+	f.memResets = append(f.memResets, scope)
+	fileScope, err := f.memoryLibraryScope(scope)
+	if err != nil {
+		if scope == "all" {
+			// A scoped reset without roots clears nothing but records the ask.
+			return nil
+		}
+		return err
 	}
-	if session.memoryUpdates[0].sessionID != "thread-1" {
-		t.Fatalf("update went to %q, want the calling conversation", session.memoryUpdates[0].sessionID)
+	return memory.Clear(fileScope.Root)
+}
+
+// newFakeMemorySession builds a fake session whose memory library is a real
+// temporary library with the two scope roots laid out.
+func newFakeMemorySession(t *testing.T) (*fakeSession, memory.Root, memory.Root) {
+	t.Helper()
+	roots, err := memory.ResolveRootsForAgent(filepath.Join(t.TempDir(), "workspace"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	global := roots.Scope(memory.GlobalScope())
+	project := roots.Scope(memory.Scope{Kind: memory.ScopeProject, Key: "-Test-memfiles"})
+	for _, root := range []memory.Root{global, project} {
+		if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := &fakeSession{memRoots: &roots, memProjectKey: "-Test-memfiles"}
+	return session, global, project
 }
 
 func TestHandleIdleHotkeyPasteImageSeedsPlaceholderDraft(t *testing.T) {

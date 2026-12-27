@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/mattn/go-runewidth"
@@ -736,32 +737,28 @@ type TabbedRichSelector interface {
 	MultiSelectRichTabbed(label string, items []SelectItem, opts TabbedSelectOptions) ([]int, bool, error)
 }
 
-type MemorySettingsAction int
-
-const (
-	MemorySettingsCancel MemorySettingsAction = iota
-	MemorySettingsSave
-	// MemorySettingsResetProject clears only the current session's own
-	// project scope — the common "forget what you learned about this repo"
-	// ask, and the default of the two reset options.
-	MemorySettingsResetProject
-	// MemorySettingsResetAll clears every project plus global preferences.
-	MemorySettingsResetAll
-)
-
-type MemorySettingsResult struct {
-	Action  MemorySettingsAction
-	Enabled bool
+// MemoryLibrary is the memory library's file side as the /memories panel
+// drives it, backed by the shared memory.FileService: scope list/read/write/
+// delete, the store's own new-note naming, and the scoped reset. scope is
+// "project" or "global" (ResetMemories also takes "all"); project roots at
+// the session's own project, global at the global root.
+type MemoryLibrary interface {
+	ListMemoryFiles(scope string) (memory.FilePage, error)
+	ReadMemoryFile(scope, rel string) (memory.FileContent, error)
+	WriteMemoryFile(scope, rel string, content []byte) error
+	DeleteMemoryFile(scope, rel string) error
+	NewMemoryNoteRelPath(scope, title string) (string, error)
+	ResetMemories(ctx context.Context, scope string) error
 }
 
-// MemorySettingsSelector is an optional capability implemented by Forebrain Harness's
+// MemoryLibrarySelector is an optional capability implemented by Forebrain Harness's
 // selectors without widening the general Selector interface used by callers.
-type MemorySettingsSelector interface {
-	SelectMemorySettings(enabled bool) (MemorySettingsResult, error)
+type MemoryLibrarySelector interface {
+	SelectMemoryLibrary(library MemoryLibrary) error
 }
 
 // InfoOverlaySelector shows a read-only report as a dismissable overlay. It is
-// optional for the same reason MemorySettingsSelector is: only the raw selector
+// optional for the same reason MemoryLibrarySelector is: only the raw selector
 // owns a terminal it can paint an overlay into, so callers fall back to writing
 // the report into the transcript when a selector does not implement it.
 type InfoOverlaySelector interface {
@@ -973,58 +970,6 @@ func (s *lineSelector) MultiSelect(label string, options []string, defaultOption
 		}
 	}
 	return selected, true, nil
-}
-
-func (s *lineSelector) SelectMemorySettings(enabled bool) (MemorySettingsResult, error) {
-	if s == nil || s.readLine == nil {
-		return MemorySettingsResult{Action: MemorySettingsCancel}, nil
-	}
-	for {
-		if s.out != nil {
-			writeSelectorLine(s.out, "Memories")
-			writeSelectorLine(s.out, fmt.Sprintf("  1) [%s] Memories — Read memories, generate memories from this and following threads, and expose the memories_* tools.", memoryCheckbox(enabled)))
-			writeSelectorLine(s.out, "  2) Reset memories — Clear local memory files and summaries. Threads remain intact.")
-			writeSelectorLine(s.out, "Enter 1 to toggle, s to save, 2 to reset, or q to cancel.")
-			_, _ = fmt.Fprint(s.out, "> ")
-		}
-		line, err := s.readLine(context.Background())
-		if err != nil {
-			return MemorySettingsResult{}, err
-		}
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "1", "memories", "use memories", "use", "generate memories", "generate":
-			enabled = !enabled
-		case "", "s", "save":
-			return MemorySettingsResult{Action: MemorySettingsSave, Enabled: enabled}, nil
-		case "q", "quit", "cancel", "esc", "escape":
-			return MemorySettingsResult{Action: MemorySettingsCancel}, nil
-		case "2", "reset":
-			if s.out != nil {
-				writeSelectorLine(s.out, "Reset memories")
-				writeSelectorLine(s.out, "  1) Reset this project's memories")
-				writeSelectorLine(s.out, "  2) Reset everything (every project + global)")
-				writeSelectorLine(s.out, "  3) Go back")
-				_, _ = fmt.Fprint(s.out, "> ")
-			}
-			confirm, err := s.readLine(context.Background())
-			if err != nil {
-				return MemorySettingsResult{}, err
-			}
-			switch strings.ToLower(strings.TrimSpace(confirm)) {
-			case "1", "reset this project's memories", "reset this project":
-				return MemorySettingsResult{Action: MemorySettingsResetProject}, nil
-			case "2", "reset everything (every project + global)", "reset everything":
-				return MemorySettingsResult{Action: MemorySettingsResetAll}, nil
-			}
-		}
-	}
-}
-
-func memoryCheckbox(value bool) string {
-	if value {
-		return "x"
-	}
-	return " "
 }
 
 func writeSelectorLine(out io.Writer, text string) {

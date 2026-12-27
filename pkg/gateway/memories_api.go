@@ -4,17 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
-	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
-	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 type memoriesSettingsRequest struct {
@@ -226,33 +223,16 @@ func (s *Server) HandleMemoriesSlash(ctx context.Context, sessionID, channel str
 // read/write, and batch delete the agent and project memory pages are built
 // on. Clearing stays on POST /api/memories/reset (decision D10) — these
 // endpoints never delete a whole scope.
+//
+// The file rules themselves — path containment, the editable-extension
+// whitelist, the size ceilings, core-file protection, paging — live in
+// pkg/memory's FileService, the one implementation every management surface
+// shares. This layer only reads query parameters, resolves the scope, and
+// writes the JSON.
 
-// The memory file core names, one fact with pkg/memory's instruction layer:
-// these two are the files consolidation owns. They may be edited or cleared
-// but never deleted one at a time.
-var memoryCoreFiles = map[string]bool{
-	"MEMORY.md":         true,
-	"memory_summary.md": true,
-}
-
-const (
-	memoryFileMaxBytes  = 2 << 20 // one memory file's read and write ceiling
-	memoryListMaxPage   = 50
-	memoryDeleteMaxPath = 100
-)
-
-type memoryFileRow struct {
-	Path      string `json:"path"`
-	SizeBytes int64  `json:"size_bytes"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
-	Core      bool   `json:"core"`
-	// Preview is the first non-empty line of the file, cut to a table cell: the
-	// file table draws one line of what a memory says without asking for the
-	// file again. Only the rows of the served page carry one — the list never
-	// reads a whole scope's worth of bodies.
-	Preview string `json:"preview,omitempty"`
-}
+// memoryFiles is the shared file service the endpoints run through. It is
+// stateless: every call names its scope.
+var memoryFiles memory.FileService
 
 // memoriesScopeTarget is one resolved memory scope: the root every file
 // operation is confined to, plus the scope the reset endpoints name it by.
@@ -260,6 +240,11 @@ type memoriesScopeTarget struct {
 	Root  memory.Root
 	Scope memory.Scope
 	Label string
+}
+
+// fileScope is the target as the shared file service names it.
+func (t memoriesScopeTarget) fileScope() memory.FileScope {
+	return memory.FileScope{Root: t.Root, Name: t.Label}
 }
 
 // resolveMemoriesScope maps the scope query parameters onto one memory root
@@ -308,154 +293,9 @@ func (s *Server) resolveMemoriesScope(w http.ResponseWriter, r *http.Request) (m
 	}
 }
 
-// memoryHiddenEntry reports whether a memory-root-relative name is a hidden
-// entry — a single path segment beginning with a dot.
-//
-// A memory root is a git repository by design (pkg/memory/workspace.go), so its
-// `.git` bookkeeping lives inside the root yet is not memory. The agent-side
-// walker in pkg/memory/backend.go skips every dot-prefixed entry under the root;
-// the rule is stated once here so the gateway's listing and path resolution
-// cannot drift from it. When called with a full relative path, only the first
-// segment is examined: a dot-prefixed first segment makes the whole path hidden.
-func memoryHiddenEntry(rel string) bool {
-	if i := strings.IndexByte(rel, '/'); i >= 0 {
-		rel = rel[:i]
-	}
-	return strings.HasPrefix(rel, ".")
-}
-
-// resolveMemoryFilePath pins one relative memory-file path inside its scope's
-// root: cleaned, non-absolute, traversal-free, not a hidden entry, not a
-// symlink, and resolved within the root.
-func resolveMemoryFilePath(root memory.Root, rel string) (string, error) {
-	rel = strings.TrimSpace(rel)
-	if err := tool.ValidateArchiveRelPath(rel); err != nil {
-		return "", err
-	}
-	if memoryHiddenEntry(rel) {
-		return "", tool.ErrPathNotAllowed
-	}
-	target := filepath.Join(root.MemoryRoot, filepath.FromSlash(rel))
-	resolved, err := tool.ResolveWithinRoots(target, []string{root.MemoryRoot})
-	if err != nil {
-		return "", err
-	}
-	if info, err := os.Lstat(resolved); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", tool.ErrPathNotAllowed
-	}
-	return resolved, nil
-}
-
-// collectMemoryFiles walks one memory root and returns every regular file,
-// never descending into a hidden entry (see memoryHiddenEntry) and never
-// following a symlink out of it.
-func collectMemoryFiles(root memory.Root) ([]memoryFileRow, error) {
-	out := []memoryFileRow{}
-	err := filepath.WalkDir(root.MemoryRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if path == root.MemoryRoot {
-			return nil
-		}
-		if memoryHiddenEntry(d.Name()) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, infoErr := d.Info()
-		if infoErr != nil {
-			return infoErr
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		rel, relErr := filepath.Rel(root.MemoryRoot, path)
-		if relErr != nil {
-			return relErr
-		}
-		rel = filepath.ToSlash(rel)
-		updatedAt := info.ModTime().Unix()
-		createdAt := updatedAt
-		if birth, ok := memoryFileBirthTime(info); ok {
-			createdAt = birth.Unix()
-		}
-		out = append(out, memoryFileRow{
-			Path:      rel,
-			SizeBytes: info.Size(),
-			CreatedAt: createdAt,
-			UpdatedAt: updatedAt,
-			Core:      memoryCoreFiles[rel],
-		})
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// memoryFilePreviewRunes is how much of a memory file's first line a table cell
-// shows; anything longer is cut with an ellipsis.
-const memoryFilePreviewRunes = 160
-
-// memoryFilePreview reads the first non-empty line of one memory file: what the
-// file table's 内容 column draws. It reads a bounded prefix (a memory body is a
-// document, not a log), so one page of rows costs one small read each, and a
-// file it cannot read simply previews as empty.
-func memoryFilePreview(abs string) string {
-	file, err := os.Open(abs)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	head, err := io.ReadAll(io.LimitReader(file, 32<<10))
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(head), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		runes := []rune(line)
-		if len(runes) > memoryFilePreviewRunes {
-			return string(runes[:memoryFilePreviewRunes]) + "…"
-		}
-		return line
-	}
-	return ""
-}
-
-// memoryFileMatches reports whether one file answers the listing's keyword:
-// the keyword appears in the file's bytes or in its own name. This is a file
-// manager's literal lookup, not the model's recall — the FTS recall path ranks
-// lines against a relevance floor calibrated for real-scale stores, which a
-// user's exact keyword must not be subject to (a small store scores every term
-// above the floor and the search would answer nothing).
-func memoryFileMatches(target memoriesScopeTarget, row memoryFileRow, q string) bool {
-	lower := strings.ToLower(q)
-	if strings.Contains(strings.ToLower(row.Path), lower) {
-		return true
-	}
-	if row.SizeBytes > memoryFileMaxBytes {
-		// Oversized content is not scanned for keywords; the name match
-		// above still reaches it.
-		return false
-	}
-	data, err := os.ReadFile(filepath.Join(target.Root.MemoryRoot, filepath.FromSlash(row.Path)))
-	if err != nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(data)), lower)
-}
+// memoryFilePreviewRunes is the served page's preview cut, shared with the
+// other management surfaces through the file service.
+var memoryFilePreviewRunes = memory.MemoryFilePreviewRunes
 
 func (s *Server) handleMemoriesFilesList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -468,55 +308,26 @@ func (s *Server) handleMemoriesFilesList(w http.ResponseWriter, r *http.Request)
 	}
 	q := readListQuery(r)
 	// The file manager keeps its own page size defaults (a table of files
-	// reads 20 at a time, never more than memoryListMaxPage): its callers
-	// have always been served a window, so it pages even without "page".
+	// reads 20 at a time, never more than the service's page ceiling): its
+	// callers have always been served a window, so it pages even without
+	// "page".
 	if r.URL.Query().Get("page_size") == "" {
 		q.PageSize = 20
 	}
-	q.PageSize = min(q.PageSize, memoryListMaxPage)
+	q.PageSize = min(q.PageSize, memory.MemoryListMaxPage)
 	sortKey := q.Sort
 	if sortKey != "created" {
 		sortKey = "updated"
 	}
 	sortDesc := q.desc(true)
-
-	files, err := collectMemoryFiles(target.Root)
+	page, err := memoryFiles.List(target.fileScope(), memory.FileListQuery{
+		Q: q.Q, Page: q.Page, PageSize: q.PageSize, Sort: sortKey, Desc: sortDesc,
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if q.Q != "" {
-		filtered := files[:0]
-		for _, file := range files {
-			if memoryFileMatches(target, file, q.Q) {
-				filtered = append(filtered, file)
-			}
-		}
-		files = filtered
-	}
-	sort.Slice(files, func(i, j int) bool {
-		var a, b int64
-		if sortKey == "created" {
-			a, b = files[i].CreatedAt, files[j].CreatedAt
-		} else {
-			a, b = files[i].UpdatedAt, files[j].UpdatedAt
-		}
-		if a == b {
-			return files[i].Path < files[j].Path
-		}
-		if sortDesc {
-			return a > b
-		}
-		return a < b
-	})
-	total := len(files)
-	page, servedPage := pageOf(files, q)
-	// Only the served page carries a preview: the table shows ten lines of
-	// content, so the listing reads ten bodies, never the whole scope's.
-	for i := range page {
-		page[i].Preview = memoryFilePreview(filepath.Join(target.Root.MemoryRoot, filepath.FromSlash(page[i].Path)))
-	}
-	writeListPage(w, "files", page, total, servedPage, q, nil)
+	writeListPage(w, "files", page.Files, page.Total, page.Page, q, nil)
 }
 
 func (s *Server) handleMemoriesFileRead(w http.ResponseWriter, r *http.Request) {
@@ -528,63 +339,38 @@ func (s *Server) handleMemoriesFileRead(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	abs, err := resolveMemoryFilePath(target.Root, r.URL.Query().Get("path"))
+	content, err := memoryFiles.Read(target.fileScope(), r.URL.Query().Get("path"))
 	if err != nil {
-		http.Error(w, "path must stay inside the memory root", http.StatusBadRequest)
+		writeMemoryFileError(w, err)
 		return
 	}
-	info, err := os.Lstat(abs)
-	if err != nil {
-		if os.IsNotExist(err) {
-			http.Error(w, "file not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if !info.Mode().IsRegular() {
-		http.Error(w, "not a regular file", http.StatusBadRequest)
-		return
-	}
-	if info.Size() > memoryFileMaxBytes {
-		http.Error(w, "file exceeds the 2 MiB read limit", http.StatusRequestEntityTooLarge)
-		return
-	}
-	data, err := os.ReadFile(abs)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	rel, _ := filepath.Rel(target.Root.MemoryRoot, abs)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"path":    filepath.ToSlash(rel),
-		"content": string(data),
-		"core":    isCoreMemoryFile(target.Root, info),
+		"path":    content.Path,
+		"content": content.Content,
+		"core":    content.Core,
 	})
 }
 
-// isCoreMemoryFile reports whether a file is one of its scope's core files.
-// The answer is by file identity, not by how the request spelled the path:
-// "./MEMORY.md", a case-folded name on a case-insensitive volume and a hard
-// link all reach the very file consolidation owns.
-func isCoreMemoryFile(root memory.Root, info os.FileInfo) bool {
-	for name := range memoryCoreFiles {
-		core, err := os.Lstat(filepath.Join(root.MemoryRoot, name))
-		if err == nil && os.SameFile(info, core) {
-			return true
-		}
+// writeMemoryFileError maps the file service's refusals onto the answers the
+// endpoints have always given; anything else is I/O and reports verbatim.
+func writeMemoryFileError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, memory.ErrMemoryFilePath):
+		http.Error(w, "path must stay inside the memory root", http.StatusBadRequest)
+	case errors.Is(err, memory.ErrMemoryFileNotFound):
+		http.Error(w, "file not found", http.StatusNotFound)
+	case errors.Is(err, memory.ErrMemoryFileNotRegular):
+		http.Error(w, "not a regular file", http.StatusBadRequest)
+	case errors.Is(err, memory.ErrMemoryFileTooLarge):
+		http.Error(w, "file exceeds the 2 MiB read limit", http.StatusRequestEntityTooLarge)
+	case errors.Is(err, memory.ErrMemoryFileWriteTooLarge):
+		http.Error(w, "content exceeds the 2 MiB write limit", http.StatusRequestEntityTooLarge)
+	case errors.Is(err, memory.ErrMemoryFileExtension):
+		http.Error(w, "new memory files must be .md, .txt or .json", http.StatusBadRequest)
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
-	return false
-}
-
-// memoryEditableExtensions is the new-file whitelist: the memory root holds
-// prose the model reads and the consolidation pipeline writes, not an
-// arbitrary file library.
-var memoryEditableExtensions = map[string]bool{
-	".md":   true,
-	".txt":  true,
-	".json": true,
 }
 
 func (s *Server) handleMemoriesFileWrite(w http.ResponseWriter, r *http.Request) {
@@ -599,36 +385,17 @@ func (s *Server) handleMemoriesFileWrite(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, memoryFileMaxBytes+(1<<16))).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, memory.MemoryFileMaxBytes+(1<<16))).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if len(body.Content) > memoryFileMaxBytes {
+	if len(body.Content) > memory.MemoryFileMaxBytes {
 		http.Error(w, "content exceeds the 2 MiB write limit", http.StatusRequestEntityTooLarge)
 		return
 	}
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
-	abs, err := resolveMemoryFilePath(target.Root, rel)
-	if err != nil {
-		http.Error(w, "path must stay inside the memory root", http.StatusBadRequest)
-		return
-	}
-	if _, statErr := os.Lstat(abs); statErr != nil {
-		if !os.IsNotExist(statErr) {
-			http.Error(w, statErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		if !memoryEditableExtensions[strings.ToLower(filepath.Ext(abs))] {
-			http.Error(w, "new memory files must be .md, .txt or .json", http.StatusBadRequest)
-			return
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := os.WriteFile(abs, []byte(body.Content), 0o644); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := memoryFiles.Write(target.fileScope(), rel, []byte(body.Content)); err != nil {
+		writeMemoryFileError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -658,7 +425,7 @@ func (s *Server) handleMemoriesFilesDelete(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "paths required", http.StatusBadRequest)
 		return
 	}
-	if len(body.Paths) > memoryDeleteMaxPath {
+	if len(body.Paths) > memory.MemoryDeleteMaxPath {
 		http.Error(w, "at most 100 paths per delete", http.StatusBadRequest)
 		return
 	}
@@ -672,17 +439,19 @@ func (s *Server) handleMemoriesFilesDelete(w http.ResponseWriter, r *http.Reques
 	for _, raw := range body.Paths {
 		rel := strings.TrimSpace(raw)
 		result := deleteResult{Path: rel, OK: false}
-		abs, err := resolveMemoryFilePath(target.Root, rel)
-		if err != nil {
-			result.Error = "path must stay inside the memory root"
-		} else if info, statErr := os.Lstat(abs); statErr != nil {
-			result.Error = "file not found"
-		} else if !info.Mode().IsRegular() {
-			result.Error = "not a regular file"
-		} else if isCoreMemoryFile(target.Root, info) {
-			result.Error = "core memory files can be edited or cleared, not deleted"
-		} else if err := os.Remove(abs); err != nil {
-			result.Error = err.Error()
+		if err := memoryFiles.Delete(target.fileScope(), rel); err != nil {
+			switch {
+			case errors.Is(err, memory.ErrMemoryFilePath):
+				result.Error = "path must stay inside the memory root"
+			case errors.Is(err, memory.ErrMemoryFileNotFound):
+				result.Error = "file not found"
+			case errors.Is(err, memory.ErrMemoryFileNotRegular):
+				result.Error = "not a regular file"
+			case errors.Is(err, memory.ErrMemoryFileCore):
+				result.Error = "core memory files can be edited or cleared, not deleted"
+			default:
+				result.Error = err.Error()
+			}
 		} else {
 			result.OK = true
 			deleted++
@@ -696,7 +465,3 @@ func (s *Server) handleMemoriesFilesDelete(w http.ResponseWriter, r *http.Reques
 		"results": results,
 	})
 }
-
-// osFileInfo keeps the platform helpers' signature independent of os.FileInfo
-// so neither has to import os for it.
-type osFileInfo = fs.FileInfo

@@ -2473,129 +2473,32 @@ func msgKindFromRole(role string) MsgKind {
 	}
 }
 
-// The rows /memories offers when the surface has no overlay of its own. They
-// live here rather than inside the command so the tests drive the same labels
-// the user picks from.
-const (
-	memoryFeatureOption = "Memories — Read memories, generate memories from this and following threads, and expose the memories_* tools."
-	memoryResetOption   = "Reset memories — Clear local memory files and summaries. Threads remain intact."
-	memorySaveOption    = "Save memory settings"
-)
-
+// handleMemories opens the /memories panel: the memory library's own
+// management surface. The feature switch is /config's (features.memories) and
+// is never shown or changed here — managing the library is not recall, and
+// the panel works whether or not the switch is on.
 func (c *commandController) handleMemories(sessionID string) bool {
+	_ = sessionID // the library is the session's own; no thread row is touched
 	if c == nil || c.session == nil || c.selector == nil {
 		return true
 	}
-	memorySession, ok := c.session.(interface {
-		MemorySettings() bool
-		UpdateMemorySettings(sessionID string, featureEnabled *bool) error
-		ResetMemories(ctx context.Context, all bool) error
-	})
+	library, ok := c.session.(MemoryLibrary)
 	if !ok {
-		c.renderer.PrintError(fmt.Errorf("memory settings unavailable"))
+		c.renderer.PrintError(fmt.Errorf("memory library unavailable"))
 		return true
 	}
-	enabled := memorySession.MemorySettings()
-	if !enabled {
-		enable, ok, err := c.selector.Confirm("Enable memories?", true)
-		if err != nil {
+	if selector, ok := c.selector.(MemoryLibrarySelector); ok {
+		if err := selector.SelectMemoryLibrary(library); err != nil {
 			c.renderer.PrintError(err)
-			return true
-		}
-		if !ok || !enable {
-			return true
-		}
-		if err := memorySession.UpdateMemorySettings(sessionID, boolPointer(true)); err != nil {
-			c.renderer.PrintError(err)
-			return true
-		}
-		c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "memories", Content: "Memories enabled. Start a new thread to use them.", Final: true})
-		return true
-	}
-	if selector, ok := c.selector.(MemorySettingsSelector); ok {
-		result, err := selector.SelectMemorySettings(enabled)
-		if err != nil {
-			c.renderer.PrintError(err)
-			return true
-		}
-		switch result.Action {
-		case MemorySettingsSave:
-			if err := memorySession.UpdateMemorySettings(sessionID, &result.Enabled); err != nil {
-				c.renderer.PrintError(err)
-				return true
-			}
-			c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "memories", Content: "Memory settings saved.", Final: true})
-		case MemorySettingsResetProject:
-			if err := memorySession.ResetMemories(context.Background(), false); err != nil {
-				c.renderer.PrintError(err)
-				return true
-			}
-			c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "memories", Content: "Reset this project's memories.", Final: true})
-		case MemorySettingsResetAll:
-			if err := memorySession.ResetMemories(context.Background(), true); err != nil {
-				c.renderer.PrintError(err)
-				return true
-			}
-			c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "memories", Content: "Reset every project's memories and global preferences.", Final: true})
 		}
 		return true
 	}
-	staged := enabled
-	for {
-		selected, ok, err := c.selector.Select("Memories\nConfigure the memory switch",
-			[]string{memoryFeatureOption, memoryResetOption, memorySaveOption}, memorySaveOption)
-		if err != nil {
-			c.renderer.PrintError(err)
-			return true
-		}
-		if !ok {
-			return true
-		}
-		switch strings.TrimSpace(selected) {
-		case memoryFeatureOption:
-			staged = !staged
-		case memorySaveOption:
-			if err := memorySession.UpdateMemorySettings(sessionID, &staged); err != nil {
-				c.renderer.PrintError(err)
-			}
-			return true
-		case memoryResetOption:
-			const (
-				resetProjectOption = "Reset this project's memories"
-				resetAllOption     = "Reset everything (every project + global)"
-				goBackOption       = "Go back"
-			)
-			resetAction, accepted, selectErr := c.selector.Select("Reset memories", []string{resetProjectOption, resetAllOption, goBackOption}, goBackOption)
-			if selectErr != nil {
-				c.renderer.PrintError(selectErr)
-				return true
-			}
-			if !accepted {
-				continue
-			}
-			switch strings.TrimSpace(resetAction) {
-			case resetProjectOption:
-				if err := memorySession.ResetMemories(context.Background(), false); err != nil {
-					c.renderer.PrintError(err)
-					return true
-				}
-				c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "memories", Content: "Reset this project's memories.", Final: true})
-				return true
-			case resetAllOption:
-				if err := memorySession.ResetMemories(context.Background(), true); err != nil {
-					c.renderer.PrintError(err)
-					return true
-				}
-				c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "memories", Content: "Reset every project's memories and global preferences.", Final: true})
-				return true
-			default:
-				continue
-			}
-		}
-	}
+	// A selector without an overlay of its own cannot draw the panel: say so
+	// instead of falling back to the old switch-and-reset questions, which
+	// the library panel replaces.
+	c.renderer.PrintError(fmt.Errorf("/memories needs an interactive terminal to open its panel"))
+	return true
 }
-
-func boolPointer(value bool) *bool { return &value }
 
 // handlePermissionsReport answers /permissions' one inline form, explain
 // <tool>, as a report frame.

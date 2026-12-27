@@ -519,3 +519,15 @@ func TestMemoriesFilesSkipHiddenEntries(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "updated", string(raw))
 }
+
+// The file service refuses a new note whose name is not the store's own
+// stamped shape: a hand-spelled name under the notes directory would be listed
+// but never injected or consolidated. The answer keeps the path-rejection
+// shape every other refusal under that endpoint has.
+func TestMemoriesFileWriteRefusesMalformedNoteName(t *testing.T) {
+	s, global, _, _ := memoriesFilesServer(t)
+	rr := memoriesFilePut(t, s, "/api/memories/file?scope=global&path=extensions/ad_hoc/notes/my-note.md", `{"content":"x"}`)
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+	require.Contains(t, rr.Body.String(), "path must stay inside the memory root")
+	require.NoFileExists(t, filepath.Join(global.MemoryRoot, "extensions", "ad_hoc", "notes", "my-note.md"))
+}

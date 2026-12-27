@@ -4587,7 +4587,7 @@ func TestResetMemoriesRequiresStoreBeforeClearingFiles(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(marker), 0o755))
 	require.NoError(t, os.WriteFile(marker, []byte("keep"), 0o600))
 	session := sessionEnv{Home: home}.session()
-	err := session.ResetMemories(context.Background(), true)
+	err := session.ResetMemories(context.Background(), "all")
 	require.ErrorContains(t, err, "memory reset unavailable")
 	body, readErr := os.ReadFile(marker)
 	require.NoError(t, readErr)
@@ -5630,103 +5630,6 @@ func TestRawSelectorSelectDefault(t *testing.T) {
 	}
 	if !ok || got != "two" {
 		t.Fatalf("expected (two, true) - arrow must start on default option, got (%q, %v)", got, ok)
-	}
-}
-
-func TestRawSelectorMemorySettingsStagesAndSaves(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	sel := newRawSelector(r, nil)
-	go func() {
-		_, _ = w.Write([]byte{' '})
-		_, _ = w.Write([]byte{'\r'})
-	}()
-	result, err := sel.SelectMemorySettings(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Action != MemorySettingsSave || !result.Enabled {
-		t.Fatalf("result=%#v", result)
-	}
-}
-
-func TestRawSelectorMemorySettingsConfirmationEscapeReturnsToSettings(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	sel := newRawSelector(r, nil)
-	go func() {
-		_, _ = w.Write([]byte{0x1b, '[', 'B'})
-		_, _ = w.Write([]byte{'\r'})
-		time.Sleep(75 * time.Millisecond)
-		_, _ = w.Write([]byte{0x1b})
-		time.Sleep(75 * time.Millisecond)
-		_, _ = w.Write([]byte{0x1b})
-	}()
-	result, err := sel.SelectMemorySettings(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Action != MemorySettingsCancel {
-		t.Fatalf("result=%#v", result)
-	}
-}
-
-// The confirm submenu defaults to its last row, "Go back", so confirming
-// either destructive reset always takes a deliberate Up before Enter.
-func TestRawSelectorMemorySettingsConfirmsResetEverything(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	sel := newRawSelector(r, nil)
-	go func() {
-		_, _ = w.Write([]byte{0x1b, '[', 'B'})
-		_, _ = w.Write([]byte{'\r'})
-		_, _ = w.Write([]byte{0x1b, '[', 'A'})
-		_, _ = w.Write([]byte{'\r'})
-	}()
-	result, err := sel.SelectMemorySettings(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Action != MemorySettingsResetAll {
-		t.Fatalf("result=%#v", result)
-	}
-}
-
-// One more Up than TestRawSelectorMemorySettingsConfirmsResetEverything lands
-// on the first row instead, the project-scoped (default, less destructive) reset.
-func TestRawSelectorMemorySettingsConfirmsResetProject(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	sel := newRawSelector(r, nil)
-	go func() {
-		_, _ = w.Write([]byte{0x1b, '[', 'B'})
-		_, _ = w.Write([]byte{'\r'})
-		_, _ = w.Write([]byte{0x1b, '[', 'A'})
-		_, _ = w.Write([]byte{0x1b, '[', 'A'})
-		_, _ = w.Write([]byte{'\r'})
-	}()
-	result, err := sel.SelectMemorySettings(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Action != MemorySettingsResetProject {
-		t.Fatalf("result=%#v", result)
 	}
 }
 

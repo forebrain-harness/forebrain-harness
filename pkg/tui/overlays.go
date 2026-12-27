@@ -5112,10 +5112,12 @@ const (
 	// rawKeyCtrlA, rawKeyCtrlD and rawKeyCtrlU are the /config footer
 	// actions' keys (plan 326 D1): Ctrl+A adds and Ctrl+D removes — both
 	// reserved from the filter, so they fire even while one is active — and
-	// Ctrl+U carries the edit view's Default. No other modal reads them.
+	// Ctrl+U carries the edit view's Default. rawKeyCtrlS saves the /memories
+	// panel's editor (plan 587). No other modal reads them.
 	rawKeyCtrlA
 	rawKeyCtrlD
 	rawKeyCtrlU
+	rawKeyCtrlS
 	rawKeyBackspace
 	rawKeyDelete // forward delete: an Apple fn+Delete or a PC's Delete (ESC[3~)
 	rawKeyTab
@@ -5264,6 +5266,8 @@ func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
 		return parsedKey{kind: rawKeyCtrlD}, nil
 	case 0x15:
 		return parsedKey{kind: rawKeyCtrlU}, nil
+	case 0x13:
+		return parsedKey{kind: rawKeyCtrlS}, nil
 	case 0x1b:
 		// Check if more bytes follow within a short window (50ms).
 		// In a real terminal, escape sequences arrive as a burst; bare Esc
@@ -6003,105 +6007,6 @@ func (s *rawSelector) Select(label string, options []string, defaultOption strin
 			st.applyFilter()
 		}
 		s.renderSelect(st)
-	}
-}
-
-// memorySettingsPanel is the /memories panel: the one switch and the reset
-// row, or, once reset is chosen, what to reset.
-func memorySettingsPanel(cursor int, enabled, confirming bool) slashPanel {
-	rows := []string{
-		"Memories — Read memories, generate memories from this and following threads, and expose the memories_* tools.",
-		"Reset memories — Clear local memory files and summaries. Threads remain intact.",
-	}
-	b := newPanelBuilder()
-	if confirming {
-		rows = []string{"Reset this project's memories", "Reset everything (every project + global)", "Go back"}
-		b.title("Reset memories")
-		b.hint("↑/↓ to navigate Enter to confirm Esc to go back")
-	} else {
-		b.title("Memories")
-		b.hint("↑/↓ to navigate Space to toggle Enter to save Esc to cancel")
-	}
-	for i, row := range rows {
-		box := ""
-		if !confirming && i == 0 {
-			box = "[ ] "
-			if enabled {
-				box = "[x] "
-			}
-		}
-		b.selectable(i == cursor, box, row)
-	}
-	return b.panel()
-}
-
-func (s *rawSelector) SelectMemorySettings(enabled bool) (MemorySettingsResult, error) {
-	release, err := s.acquireComposerInput()
-	if err != nil {
-		return MemorySettingsResult{}, err
-	}
-	defer release()
-	s.resetOverlayViewportState()
-	cursor := 0
-	confirming := false
-	render := func() {
-		s.showPanel(memorySettingsPanel(cursor, enabled, confirming))
-	}
-	render()
-	for {
-		key, err := s.readKey()
-		if err != nil {
-			return MemorySettingsResult{}, err
-		}
-		count := 2
-		switch key.kind {
-		case rawKeyNone:
-			continue
-		case rawKeyMouse:
-			s.dispatchMouse(key.mouse)
-			continue
-		case rawKeyUp:
-			if cursor > 0 {
-				cursor--
-			}
-		case rawKeyDown:
-			if cursor < count-1 {
-				cursor++
-			}
-		case rawKeySpace:
-			if !confirming && cursor == 0 {
-				enabled = !enabled
-			}
-		case rawKeyEnter:
-			if confirming {
-				switch cursor {
-				case 0:
-					return MemorySettingsResult{Action: MemorySettingsResetProject}, nil
-				case 1:
-					return MemorySettingsResult{Action: MemorySettingsResetAll}, nil
-				default:
-					confirming = false
-					cursor = 1
-				}
-			} else if cursor == 1 {
-				confirming = true
-				// Default to "Go back" (the last, safest row) so confirming a
-				// destructive reset always takes a deliberate Up before Enter.
-				cursor = 2
-			} else {
-				return MemorySettingsResult{Action: MemorySettingsSave, Enabled: enabled}, nil
-			}
-		case rawKeyEscape:
-			if confirming {
-				confirming = false
-				cursor = 1
-			} else {
-				return MemorySettingsResult{Action: MemorySettingsCancel}, nil
-			}
-		case rawKeyCtrlC:
-			return MemorySettingsResult{Action: MemorySettingsCancel}, nil
-		}
-		render()
 	}
 }
 

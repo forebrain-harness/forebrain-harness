@@ -1437,43 +1437,86 @@ func (s *ChatSession) HandleMemoriesSlash(ctx context.Context, sessionID, channe
 	return "Open memory settings to switch memory on or off.", true
 }
 
-func (s *ChatSession) MemorySettings() bool {
-	return memory.SettingsFromConfig(s.cfg()).Enabled
+// The session's MemoryLibrary implementation backs the /memories panel with
+// the shared memory.FileService, so the panel and the gateway's file
+// endpoints state the safety rules once. scope is "project" or "global":
+// project roots at this session's own project (the runner's ProjectKey),
+// global at the agent's global root.
+
+// memoryFileService is the shared file service every ChatSession drives. It
+// is stateless: each call names its scope.
+var memoryFileService memory.FileService
+
+// memoryFileScope resolves one scope name onto this session's memory root.
+func (s *ChatSession) memoryFileScope(scope string) (memory.FileScope, error) {
+	if s == nil || s.runner() == nil {
+		return memory.FileScope{}, fmt.Errorf("memory library unavailable")
+	}
+	roots, err := memory.ResolveRootsForAgent(strings.TrimSpace(s.runner().StateRoot()))
+	if err != nil {
+		return memory.FileScope{}, err
+	}
+	switch scope {
+	case memoryScopeProject:
+		projectScope, ok := memory.ProjectScope(strings.TrimSpace(s.runner().ProjectKey))
+		if !ok {
+			return memory.FileScope{}, fmt.Errorf("this session has no project memory scope")
+		}
+		return memory.FileScope{Root: roots.Scope(projectScope), Name: memoryScopeProject}, nil
+	case memoryScopeGlobal:
+		return memory.FileScope{Root: roots.Scope(memory.GlobalScope()), Name: memoryScopeGlobal}, nil
+	}
+	return memory.FileScope{}, fmt.Errorf("unknown memory scope")
 }
 
-// UpdateMemorySettings stores the memory switch the settings screen changed
-// (plan 188 W10, one switch since plan 205) and applies it to this session: the
-// switch is features.memories, and the calling session's own row follows it so
-// the turn already in flight is covered. The change lands on the next turn's
-// configuration sync; nothing reloads here.
-func (s *ChatSession) UpdateMemorySettings(sessionID string, featureEnabled *bool) error {
-	if s == nil || s.Env == nil || s.Env.SQL == nil {
-		return fmt.Errorf("memory settings unavailable")
+func (s *ChatSession) ListMemoryFiles(scope string) (memory.FilePage, error) {
+	fileScope, err := s.memoryFileScope(scope)
+	if err != nil {
+		return memory.FilePage{}, err
 	}
-	ctx := context.Background()
-	if featureEnabled != nil {
-		if err := s.Env.UpdateRootSection(ctx, "features", func(cfg *appcfg.Root) error {
-			value := *featureEnabled
-			cfg.Features.Memories = &value
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	if featureEnabled != nil && s.memoryStore() != nil {
-		mode := memory.ThreadMemoryDisabled
-		if *featureEnabled {
-			mode = memory.ThreadMemoryEnabled
-		}
-		return s.memoryStore().SetThreadMemoryMode(ctx, sessionID, mode)
-	}
-	return nil
+	return memoryFileService.List(fileScope, memory.FileListQuery{Page: 1, PageSize: memory.MemoryListMaxPage})
 }
 
-// ResetMemories clears memory: by default just the current session's project
-// scope (the common ask — "forget what you learned about this repo"), or
-// every scope of the active primary agent when all is true.
-func (s *ChatSession) ResetMemories(ctx context.Context, all bool) error {
+func (s *ChatSession) ReadMemoryFile(scope, rel string) (memory.FileContent, error) {
+	fileScope, err := s.memoryFileScope(scope)
+	if err != nil {
+		return memory.FileContent{}, err
+	}
+	return memoryFileService.Read(fileScope, rel)
+}
+
+func (s *ChatSession) WriteMemoryFile(scope, rel string, content []byte) error {
+	fileScope, err := s.memoryFileScope(scope)
+	if err != nil {
+		return err
+	}
+	return memoryFileService.Write(fileScope, rel, content)
+}
+
+func (s *ChatSession) DeleteMemoryFile(scope, rel string) error {
+	fileScope, err := s.memoryFileScope(scope)
+	if err != nil {
+		return err
+	}
+	return memoryFileService.Delete(fileScope, rel)
+}
+
+// NewMemoryNoteRelPath returns the path the new note will take, stamped by
+// the shared service: never a filename the panel builds itself.
+func (s *ChatSession) NewMemoryNoteRelPath(scope, title string) (string, error) {
+	fileScope, err := s.memoryFileScope(scope)
+	if err != nil {
+		return "", err
+	}
+	return memoryFileService.NewNoteRelPath(fileScope, title, time.Now())
+}
+
+// ResetMemories clears memory by scope: "project" the current session's
+// project scope (the common ask — "forget what you learned about this repo"),
+// "global" only the agent's global memory, "all" every scope of the active
+// primary agent. A scoped reset never touches the other scope: files clear
+// through memory.Clear and the store rows clear with them, as a pair.
+func (s *ChatSession) ResetMemories(ctx context.Context, scope string) error {
 	if s == nil || s.memoryStore() == nil || s.memoryStore().DB == nil || s.runner() == nil {
 		return fmt.Errorf("memory reset unavailable")
 	}
@@ -1484,7 +1527,23 @@ func (s *ChatSession) ResetMemories(ctx context.Context, all bool) error {
 	if err != nil {
 		return err
 	}
-	if all {
+	switch scope {
+	case memoryScopeProject:
+		key := strings.TrimSpace(s.runner().ProjectKey)
+		if key == "" {
+			return fmt.Errorf("this session has no project to reset")
+		}
+		target := memory.Scope{Kind: memory.ScopeProject, Key: key}
+		if err := s.memoryStore().ResetScope(ctx, target); err != nil {
+			return err
+		}
+		return memory.Clear(roots.Scope(target))
+	case memoryScopeGlobal:
+		if err := s.memoryStore().ResetScope(ctx, memory.GlobalScope()); err != nil {
+			return err
+		}
+		return memory.Clear(roots.Scope(memory.GlobalScope()))
+	case "all":
 		// Scope the reset to the active primary agent: /memories reset must
 		// clear this tenant's store, not every tenant's.
 		if err := s.memoryStore().Reset(ctx); err != nil {
@@ -1497,22 +1556,14 @@ func (s *ChatSession) ResetMemories(ctx context.Context, all bool) error {
 		if err != nil {
 			return err
 		}
-		for _, scope := range scopes {
-			if err := memory.Clear(roots.Scope(scope)); err != nil {
+		for _, projectScope := range scopes {
+			if err := memory.Clear(roots.Scope(projectScope)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	key := strings.TrimSpace(s.runner().ProjectKey)
-	if key == "" {
-		return fmt.Errorf("this session has no project to reset")
-	}
-	scope := memory.Scope{Kind: memory.ScopeProject, Key: key}
-	if err := s.memoryStore().ResetScope(ctx, scope); err != nil {
-		return err
-	}
-	return memory.Clear(roots.Scope(scope))
+	return fmt.Errorf("unknown memory scope")
 }
 
 // MemorySkillOptions lists the skills the memory consolidation agent wrote into
