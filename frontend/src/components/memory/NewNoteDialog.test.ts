@@ -1,0 +1,94 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+
+import tip from '@/directives/tip'
+import { setLocale } from '@/locales'
+import { InlineTeleport } from '@/test-utils/portal'
+import NewNoteDialog from './NewNoteDialog.vue'
+
+/**
+ * The New note dialog: a title and the note's text, no path input and no core
+ * file anywhere in it. Cancel or Escape hands back a closed dialog, and the
+ * next open starts from an empty form.
+ */
+const mounted: VueWrapper[] = []
+
+async function mountDialog(open = true): Promise<VueWrapper> {
+  const wrapper = mount(NewNoteDialog, {
+    props: { open },
+    global: { directives: { tip }, stubs: { teleport: InlineTeleport } },
+    attachTo: document.body,
+  })
+  mounted.push(wrapper)
+  await flushPromises()
+  return wrapper
+}
+
+describe('NewNoteDialog', () => {
+  beforeAll(() => setLocale('zh'))
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+    vi.restoreAllMocks()
+  })
+
+  it('offers a title and content, and nothing that names a path or a core file', async () => {
+    const wrapper = await mountDialog()
+
+    expect(wrapper.get('[data-testid="new-note-title"]').text()).toBe('')
+    expect(wrapper.find('input').attributes('type')).toBe('text')
+    expect(wrapper.find('[data-testid="new-note-content"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('标题')
+    expect(wrapper.text()).toContain('内容')
+    // The write path is the page's rule; the dialog never asks for one.
+    expect(wrapper.find('input[placeholder*="path" i], input[placeholder*="路径"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('MEMORY.md')
+    expect(wrapper.text()).not.toContain('memory_summary.md')
+  })
+
+  it('submits the trimmed title and the content once', async () => {
+    const wrapper = await mountDialog()
+
+    await wrapper.get('input[type="text"]').setValue('  Deploy freeze  ')
+    await wrapper.get('textarea').setValue('Freeze deploys until 1 月 5 日')
+    await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+
+    expect(wrapper.emitted('submit')).toEqual([[{ title: 'Deploy freeze', content: 'Freeze deploys until 1 月 5 日' }]])
+  })
+
+  it('keeps Create off until the form has a title', async () => {
+    const wrapper = await mountDialog()
+
+    expect(wrapper.get('[data-testid="new-note-create"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[type="text"]').setValue('   ')
+    expect(wrapper.get('[data-testid="new-note-create"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    expect(wrapper.get('[data-testid="new-note-create"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.emitted('submit')).toBeUndefined()
+  })
+
+  it('closes without submitting, and the next open starts from an empty form', async () => {
+    const wrapper = await mountDialog()
+
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    await wrapper.get('textarea').setValue('draft')
+    await wrapper.get('[data-testid="new-note-cancel"]').trigger('click')
+
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('opens on an empty form, never with the last note still in it', async () => {
+    const wrapper = await mountDialog(false)
+
+    await wrapper.setProps({ open: true })
+    expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+})

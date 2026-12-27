@@ -12,9 +12,10 @@ export const SETTINGS_VIEW_TYPE = 'forebrain.settings';
 /** The virtual scheme a settings tab's Uri lives on. */
 export const SETTINGS_SCHEME = 'forebrain-settings';
 
-/** The two pages this tab draws. 「订阅账号」 is reached from the models page,
- *  never from the tree, so it is a page and not a category (owner 2026-12-01). */
-export type SettingsPage = 'models' | 'accounts';
+/** The pages this tab draws. 「订阅账号」 is reached from the models page,
+ *  never from the tree, so it is a page and not a category (owner 2026-12-01);
+ *  「记忆管理」 is the memory library the composer's entry opens (plan 588). */
+export type SettingsPage = 'models' | 'accounts' | 'memory';
 
 /** A settings tab's Uri text; the host turns it into a `vscode.Uri`. */
 export function settingsUriText(page: SettingsPage): string {
@@ -22,10 +23,10 @@ export function settingsUriText(page: SettingsPage): string {
 }
 
 /** Reads the page back off a tab's Uri. A tab of this view type always names
- *  one of the two pages; anything else is the list. */
+ *  one of the pages; anything else is the list. */
 export function settingsPageOf(uri: { scheme?: string; path?: string } | undefined): SettingsPage {
   if (!uri || uri.scheme !== SETTINGS_SCHEME) return 'models';
-  return uri.path === 'accounts' ? 'accounts' : 'models';
+  return uri.path === 'accounts' || uri.path === 'memory' ? uri.path : 'models';
 }
 
 /**

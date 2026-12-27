@@ -87,7 +87,7 @@ export class WebviewTransport {
   private workspaceHandler: ((frame: WorkspaceFrame) => void) | null = null
   private localeHandler: ((locale: string) => void) | null = null
   private newChatHandler: (() => void) | null = null
-  private openSettingsHandler: ((page: 'models' | 'accounts') => void) | null = null
+  private openSettingsHandler: ((page: 'models' | 'accounts' | 'suggestions' | 'memory') => void) | null = null
 
   constructor(private readonly host: VsCodeApi, private readonly generation = '0') {}
 
@@ -109,7 +109,7 @@ export class WebviewTransport {
 
   /** Registers what the app does when the host opens a settings tab on it
    *  (plan 422): the page the tab was opened on. */
-  onOpenSettings(handler: (page: 'models' | 'accounts') => void): void {
+  onOpenSettings(handler: (page: 'models' | 'accounts' | 'suggestions' | 'memory') => void): void {
     this.openSettingsHandler = handler
   }
 
@@ -166,7 +166,8 @@ export class WebviewTransport {
       return
     }
     if (frame.type === 'openSettings') {
-      this.openSettingsHandler?.((raw as { page?: unknown }).page === 'accounts' ? 'accounts' : 'models')
+      const asked = (raw as { page?: unknown }).page
+      this.openSettingsHandler?.(asked === 'accounts' || asked === 'suggestions' || asked === 'memory' ? asked : 'models')
       return
     }
     if (frame.type === 'newChat') {
@@ -425,7 +426,7 @@ export class WebviewTransport {
 
   /** Opens one of the panel's settings pages in an editor tab (plan 422): the
    *  wide form of the same page, where the sidebar has no room for a rail. */
-  openSettingsTab(page: 'models' | 'accounts'): Promise<void> {
+  openSettingsTab(page: 'models' | 'accounts' | 'suggestions' | 'memory'): Promise<void> {
     return this.request<void>('openSettingsTab', { page })
   }
 

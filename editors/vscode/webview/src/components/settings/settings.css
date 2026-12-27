@@ -224,6 +224,14 @@
   background: #8a1f0b;
   border-color: #8a1f0b;
 }
+/* The dangerous action that stays an outline until it is under the pointer:
+   only its text turns the error colour (the memory page's 重置全部). */
+.fhs .btn-danger-text {
+  color: var(--vscode-errorForeground, #f48771);
+}
+.fhs .btn-danger-text:hover {
+  color: var(--vscode-errorForeground, #f48771);
+}
 .fhs .fh-dialog-acts {
   display: flex;
   gap: 6px;
@@ -775,6 +783,41 @@
 }
 .fhs .wide-head .search {
   margin: 0;
+}
+/* The memory page's scope tabs (plan 588): the editor tab's own convention —
+   a quiet row, and the active one carries the focus-coloured underline. */
+.fhs .scopetabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 0 0;
+  border-bottom: 1px solid var(--vscode-panel-border, #2b2b2b);
+}
+.fhs .scopetab {
+  height: 26px;
+  padding: 0 10px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.fhs .scopetab:hover {
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .scopetab:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+}
+.fhs .scopetab[aria-selected='true'] {
+  color: var(--vscode-foreground, #cccccc);
+  border-bottom-color: var(--vscode-focusBorder, #007fd4);
+}
+/* A path, spelled in the editor's own monospace. */
+.fhs .mono {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
 }
 .fhs .wide-body {
   flex: 1;

@@ -34,23 +34,46 @@ function mountTab(overrides: Record<string, unknown> = {}): VueWrapper {
 }
 
 describe('SettingsWorkbench', () => {
-  it('draws three rail entries, both flush, and counts only the extension’s settings', async () => {
+  it('draws four rail entries, both flush, and counts only the extension’s settings', async () => {
     vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue({ rows: [], total: 0, page: 1, pageSize: 200, defaultModelId: '' })
 
     const wrapper = mountTab()
     await flushPromises()
 
     const items = wrapper.findAll('.rail-item')
-    expect(items).toHaveLength(3)
+    expect(items).toHaveLength(4)
     expect(items[0].text()).toBe('模型管理')
     expect(items[0].attributes('aria-current')).toBe('true')
     // 订阅账号 is not a branch of this tree, and the models entry carries no
     // count: only the extension's own settings do (owner 2026-12-01).
     expect(items[1].text()).toContain('扩展设置')
-    // The next-step suggestion's entry is appended last, so the two that were
-    // there keep their place (plan 453).
-    expect(items[2].text()).toBe('下一步推荐')
+    // The memories entry sits between the extension's settings and the
+    // suggestion, whose entry stays last (plan 588; plan 453).
+    expect(items[2].text()).toBe('记忆管理')
+    expect(items[2].attributes('aria-current')).toBeUndefined()
+    expect(items[3].text()).toBe('下一步推荐')
     expect(wrapper.get('[data-testid="settings-native-count"]').text()).toBe('（10）')
+  })
+
+  it("marks the memories entry active and opens the memories page from the rail", async () => {
+    vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue({ rows: [], total: 0, page: 1, pageSize: 200, defaultModelId: '' })
+    vi.spyOn(forebrainApi, 'memoryFilesPage').mockResolvedValue({ rows: [], total: 0, page: 1, pageSize: 50 })
+
+    const wrapper = mountTab({ page: 'memory', projectId: 'p1', hasProjectScope: true })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="memories-settings-page"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="settings-rail-memory"]').attributes('aria-current')).toBe('true')
+    expect(wrapper.get('[data-testid="settings-rail-models"]').attributes('aria-current')).toBeUndefined()
+    // The project scope is the tab's own: the page lists it, not the global.
+    expect(vi.mocked(forebrainApi.memoryFilesPage).mock.calls[0][0]).toMatchObject({ scope: 'project', projectId: 'p1' })
+
+    // The models entry is the way back, and the mark follows it.
+    await wrapper.get('[data-testid="settings-rail-models"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-settings-page"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="settings-rail-models"]').attributes('aria-current')).toBe('true')
+    expect(wrapper.get('[data-testid="settings-rail-memory"]').attributes('aria-current')).toBeUndefined()
   })
 
   it('opens the next-step suggestion page from the rail', async () => {
@@ -69,7 +92,7 @@ describe('SettingsWorkbench', () => {
 
     expect(wrapper.find('[data-testid="suggestion-settings-page"]').exists()).toBe(true)
     const items = wrapper.findAll('.rail-item')
-    expect(items[2].attributes('aria-current')).toBe('true')
+    expect(items[3].attributes('aria-current')).toBe('true')
   })
 
   it('sends 「扩展设置」 to the editor’s own settings page', async () => {

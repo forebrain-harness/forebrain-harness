@@ -329,8 +329,9 @@ describe('the language override', () => {
     transport.onOpenSettings((page) => seen.push(page))
     deliver({ type: 'openSettings', page: 'accounts' })
     deliver({ type: 'openSettings', page: 'models' })
+    deliver({ type: 'openSettings', page: 'memory' })
     deliver({ type: 'openSettings', page: 'nonsense' })
-    expect(seen).toEqual(['accounts', 'models', 'models'])
+    expect(seen).toEqual(['accounts', 'models', 'memory', 'models'])
   })
 
   // The tree's 「扩展设置（N）」 is the host's own count of what it contributes.

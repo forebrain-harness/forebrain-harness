@@ -22,6 +22,15 @@
           />
         </template>
         <template #actions>
+          <Button
+            type="button"
+            class="forebrain-btn forebrain-btn-primary h-auto gap-1.5 text-xs"
+            :disabled="creating"
+            data-testid="project-memories-new-note"
+            @click="newNoteOpen = true"
+          >
+            <Plus class="size-3.5" aria-hidden="true" />{{ t('memories.newNote') }}
+          </Button>
           <span v-if="selected.size" class="text-[12px] text-[var(--forebrain-muted-text)]">{{ t('memories.selectedCount', { count: selected.size }) }}</span>
           <Button
             type="button"
@@ -70,12 +79,14 @@
       @cancel="confirmReset = false"
       @confirm="resetAll"
     />
+
+    <NewNoteDialog :open="newNoteOpen" @close="newNoteOpen = false" @submit="createNote" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Trash2 } from 'lucide-vue-next'
+import { Plus, Trash2 } from 'lucide-vue-next'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Input } from '@repo/shadcn-vue/components/ui/input'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -83,7 +94,9 @@ import ListNote from '@/components/common/ListNote.vue'
 import ListToolbar from '@/components/common/ListToolbar.vue'
 import TablePager from '@/components/common/TablePager.vue'
 import MemoryFilesPanel from '@/components/memory/MemoryFilesPanel.vue'
+import NewNoteDialog from '@/components/memory/NewNoteDialog.vue'
 import { useServerList } from '@/composables/useServerList'
+import { nextFreeNotePath } from '@/lib/memoryNotePath'
 import { forebrainApi, getErrorMessage, type ListQuery, type MemoryFileRecord, type ProjectRecord } from '@/lib/api'
 import { useI18n } from '@/locales'
 
@@ -110,6 +123,8 @@ const notice = ref('')
 const pageError = ref('')
 const deleting = ref(false)
 const confirmReset = ref(false)
+const newNoteOpen = ref(false)
+const creating = ref(false)
 
 /** The rows on the page, minus a selection that had to catch up with them. */
 async function fetchFiles(query: ListQuery) {
@@ -172,6 +187,35 @@ async function resetAll() {
     await reload()
   } catch (e: unknown) {
     pageError.value = getErrorMessage(e)
+  }
+}
+
+/** A 404 names a free path; any other answer is no answer at all, so the note
+ * fails loudly rather than being written over a file the read could not see. */
+async function pathTaken(path: string): Promise<boolean> {
+  try {
+    await forebrainApi.memoryFileRead('project', path, props.projectId)
+    return true
+  } catch (cause: unknown) {
+    const status = (cause as { response?: { status?: number } }).response?.status
+    if (status === 404) return false
+    throw cause
+  }
+}
+
+async function createNote(input: { title: string; content: string }) {
+  creating.value = true
+  pageError.value = ''
+  try {
+    const path = await nextFreeNotePath(input.title, new Date(), pathTaken)
+    await forebrainApi.memoryFileWrite('project', path, input.content, props.projectId)
+    newNoteOpen.value = false
+    notice.value = t('memories.createdNote', { path })
+    await reload()
+  } catch (e: unknown) {
+    pageError.value = getErrorMessage(e)
+  } finally {
+    creating.value = false
   }
 }
 </script>

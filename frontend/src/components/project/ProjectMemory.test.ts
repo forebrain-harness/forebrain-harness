@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import tip from '@/directives/tip'
 import { forebrainApi, type ListQuery, type MemoryFileRecord, type ProjectRecord } from '@/lib/api'
 import { setLocale } from '@/locales'
+import { InlineTeleport } from '@/test-utils/portal'
 import ProjectMemory from './ProjectMemory.vue'
 
 /**
@@ -41,7 +42,7 @@ function file(overrides: Partial<MemoryFileRecord> = {}): MemoryFileRecord {
 async function mountTab(overrides: Partial<ProjectRecord> = {}): Promise<VueWrapper> {
   const wrapper = mount(ProjectMemory, {
     props: { project: project(overrides), projectId: 'p1' },
-    global: { directives: { tip }, stubs: { teleport: true } },
+    global: { directives: { tip }, stubs: { teleport: InlineTeleport } },
   })
   mounted.push(wrapper)
   await flushPromises()
@@ -94,5 +95,45 @@ describe('ProjectMemory', () => {
 
     expect(wrapper.text()).toContain('该项目未启用独立记忆作用域')
     expect(wrapper.find('.forebrain-table-wrap').exists()).toBe(false)
+    // Nothing to create a note in: the New note entry is the scoped table's.
+    expect(wrapper.find('[data-testid="project-memories-new-note"]').exists()).toBe(false)
+  })
+
+  it("creates a note at the library's stamped path in the project's scope", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-02T03:04:05Z'))
+    try {
+      vi.spyOn(forebrainApi, 'memoryFileRead').mockRejectedValue({ response: { status: 404 } })
+      const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockResolvedValue({ ok: true, path: '' })
+
+      const wrapper = await mountTab()
+      await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+
+      expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(true)
+      await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+      await wrapper.get('textarea').setValue('Deploys stay frozen')
+      await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+      await flushPromises()
+
+      expect(write).toHaveBeenCalledWith('project', 'extensions/ad_hoc/notes/2026-01-02T03-04-05-deploy-freeze.md', 'Deploys stay frozen', 'p1')
+      expect(wrapper.text()).toContain('已创建 extensions/ad_hoc/notes/2026-01-02T03-04-05-deploy-freeze.md')
+      expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels the New note dialog without writing anything', async () => {
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite')
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockRejectedValue({ response: { status: 404 } })
+
+    const wrapper = await mountTab()
+    await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    await wrapper.get('[data-testid="new-note-cancel"]').trigger('click')
+    await flushPromises()
+
+    expect(write).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
   })
 })

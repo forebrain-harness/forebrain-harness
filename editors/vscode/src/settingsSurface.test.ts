@@ -18,7 +18,7 @@ test('the settings tab declares the view type and scheme the editor opens it wit
 });
 
 test('a settings Uri round-trips its page, and anything else is the models list', () => {
-  for (const page of ['models', 'accounts'] as const) {
+  for (const page of ['models', 'accounts', 'memory'] as const) {
     assert.equal(settingsUriText(page), `${SETTINGS_SCHEME}:${page}`);
     assert.equal(settingsPageOf({ scheme: SETTINGS_SCHEME, path: page }), page);
   }

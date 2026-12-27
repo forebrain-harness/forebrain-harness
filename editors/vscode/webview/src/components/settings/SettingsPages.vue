@@ -35,6 +35,11 @@
     @login="openLogin"
     @pick-models="continueLogin"
   />
+  <MemoriesSettingsPage
+    v-else-if="page === 'memory'"
+    :project-id="projectId"
+    :has-project-scope="hasProjectScope"
+  />
   <SuggestionSettingsPage v-else-if="page === 'suggestions'" />
   <ModelsSettingsPage
     v-else
@@ -57,6 +62,7 @@
 import { defineAsyncComponent, ref } from 'vue'
 
 import AccountSettingsPage from './AccountSettingsPage.vue'
+import MemoriesSettingsPage from './MemoriesSettingsPage.vue'
 import ModelsSettingsPage from './ModelsSettingsPage.vue'
 import ProviderLoginPage from './ProviderLoginPage.vue'
 import SuggestionSettingsPage from './SuggestionSettingsPage.vue'
@@ -74,20 +80,24 @@ const props = withDefaults(
     /** Opens the page in an editor tab; the tab itself has none to offer. */
     onOpenTab?: () => void
     /** The page to open on: the tab was opened on one of them. */
-    initialPage?: 'models' | 'accounts' | 'suggestions'
+    initialPage?: 'models' | 'accounts' | 'suggestions' | 'memory'
+    /** The project whose memory the memories page manages; empty is no project. */
+    projectId?: string
+    /** Whether that project has a memory scope of its own. */
+    hasProjectScope?: boolean
   }>(),
-  { variant: 'panel', onOpenTab: undefined, initialPage: 'models' },
+  { variant: 'panel', onOpenTab: undefined, initialPage: 'models', projectId: '', hasProjectScope: false },
 )
 
 const emit = defineEmits<{
   /** Back to the conversation: only the sidebar has one to go back to. */
   back: []
   /** The page on screen changed: the tab's rail marks the one it is showing. */
-  page: [page: 'models' | 'accounts' | 'suggestions']
+  page: [page: 'models' | 'accounts' | 'suggestions' | 'memory']
 }>()
 
 /** Which page is on screen; the form and a sign-in take over from it. */
-const page = ref<'models' | 'accounts' | 'suggestions'>(props.initialPage)
+const page = ref<'models' | 'accounts' | 'suggestions' | 'memory'>(props.initialPage)
 const loginFor = ref<string | null>(null)
 /** Why that sign-in page is open: signing in again (an icon on the row), or
  *  going on with the login the row already holds (the row itself). */
@@ -161,7 +171,7 @@ function continueLogin(subscriptionId: string): void {
 }
 
 /** One place that moves the page and tells the surface around it. */
-function show(next: 'models' | 'accounts' | 'suggestions'): void {
+function show(next: 'models' | 'accounts' | 'suggestions' | 'memory'): void {
   page.value = next
   emit('page', next)
 }
@@ -207,5 +217,12 @@ function openSuggestions(): void {
   show('suggestions')
 }
 
-defineExpose({ openModels, openSuggestions })
+/** The rail's 「记忆管理」: the memory library (plan 588). */
+function openMemories(): void {
+  loginFor.value = null
+  closeForm()
+  show('memory')
+}
+
+defineExpose({ openModels, openSuggestions, openMemories })
 </script>

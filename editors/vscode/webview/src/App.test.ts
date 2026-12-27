@@ -1085,6 +1085,84 @@ describe('the panel manages models in its own page', () => {
     expect(wrapper.get('[data-testid="settings-native-count"]').text()).toBe('（10）')
   })
 
+  it('opens the settings tab on the memory page the host names', async () => {
+    routes.push(
+      { prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } },
+      { prefix: '/api/memories/files', body: { files: [], total: 0, page: 1, pageSize: 50 } },
+    )
+    const wrapper = mountApp()
+    await settle()
+
+    transport.onHostMessage({ type: 'openSettings', page: 'memory' })
+    await settle()
+
+    expect(wrapper.find('[data-testid="settings-workbench"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="settings-rail-memory"]').attributes('aria-current')).toBe('true')
+    expect(wrapper.find('[data-testid="memories-settings-page"]').exists()).toBe(true)
+  })
+
+  it('hands the memory tab the project the window is bound to', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/chat/sessions/s-9/messages', body: [] },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+      { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-live', name: 'repo', root: '/ws/repo', project_key: 'key-1' }] } },
+      { prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } },
+      { prefix: '/api/memories/files', body: { files: [], total: 0, page: 1, pageSize: 50 } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({
+      type: 'workspace',
+      folders: ['/ws/repo'],
+      root: '/ws/repo',
+      settings: { followUpQueueMode: 'steer', composerEnterBehavior: 'send', settingsCount: 10 },
+    })
+    await settle()
+    transport.onHostMessage({ type: 'openSettings', page: 'memory' })
+    await settle()
+
+    expect(wrapper.find('[data-testid="memories-no-project-scope"]').exists()).toBe(false)
+    const ask = fakeHost.posted
+      .filter((frame) => frame.method === 'http' && String(frame.params?.path ?? '').startsWith('/api/memories/files'))
+      .at(-1)
+    const path = String(ask?.params?.path ?? '')
+    expect(path).toContain('scope=project')
+    expect(path).toContain('project_id=p-live')
+  })
+
+  it('keeps the memory tab global-only for a project without a memory scope', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/chat/sessions/s-9/messages', body: [] },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+      { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-live', name: 'repo', root: '/ws/repo' }] } },
+      { prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } },
+      { prefix: '/api/memories/files', body: { files: [], total: 0, page: 1, pageSize: 50 } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({
+      type: 'workspace',
+      folders: ['/ws/repo'],
+      root: '/ws/repo',
+      settings: { followUpQueueMode: 'steer', composerEnterBehavior: 'send', settingsCount: 10 },
+    })
+    await settle()
+    transport.onHostMessage({ type: 'openSettings', page: 'memory' })
+    await settle()
+
+    expect(wrapper.get('[data-testid="memories-no-project-scope"]').text()).toBeTruthy()
+    expect(wrapper.find('[data-testid="memories-scope-project"]').exists()).toBe(false)
+    const ask = fakeHost.posted
+      .filter((frame) => frame.method === 'http' && String(frame.params?.path ?? '').startsWith('/api/memories/files'))
+      .at(-1)
+    expect(String(ask?.params?.path ?? '')).toContain('scope=global')
+    expect(String(ask?.params?.path ?? '')).not.toContain('project_id')
+  })
+
   it('widens the page into an editor tab when the title bar asks', async () => {
     routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
     const wrapper = mountApp()

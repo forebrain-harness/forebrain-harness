@@ -4,8 +4,8 @@
        page, so the rail's entries are categories and none of them counts
        pages — the count beside 「扩展设置」 is the settings the extension
        contributes, which is the editor's own number (owner 2026-12-01).
-       The third entry is the idle composer's next-step suggestion (plan 453),
-       appended last so the two that were there keep their place. -->
+       The last entry is the idle composer's next-step suggestion (plan 453),
+       kept last when the memories entry joined it (plan 588). -->
   <div class="fhs" data-testid="settings-workbench">
     <div class="wide">
       <nav class="rail" aria-label="设置分类">
@@ -28,6 +28,16 @@
         <button
           type="button"
           class="rail-item"
+          :aria-current="current === 'memory' ? 'true' : undefined"
+          data-testid="settings-rail-memory"
+          @click="openMemories"
+        >
+          <span>{{ t('memories.manageTitle') }}</span>
+          <span class="grow" />
+        </button>
+        <button
+          type="button"
+          class="rail-item"
           :aria-current="current === 'suggestions' ? 'true' : undefined"
           data-testid="settings-rail-suggestions"
           @click="openSuggestions"
@@ -41,7 +51,14 @@
         <!-- The pages are {@link SettingsPages}, the same component the sidebar
              mounts: the list, the form behind it, the accounts and a sign-in all
              work here, and 返回 inside them walks the same way it does there. -->
-        <SettingsPages ref="pages" variant="tab" :initial-page="page" @page="current = $event" />
+        <SettingsPages
+          ref="pages"
+          variant="tab"
+          :initial-page="page"
+          :project-id="projectId"
+          :has-project-scope="hasProjectScope"
+          @page="current = $event"
+        />
       </div>
     </div>
   </div>
@@ -64,19 +81,23 @@ import './settings.css'
 const props = withDefaults(
   defineProps<{
     /** The page the tab was opened on. */
-    page: 'models' | 'accounts' | 'suggestions'
+    page: 'models' | 'accounts' | 'suggestions' | 'memory'
     /** How many settings the extension contributes, from the host's own frame. */
     settingsCount?: number
+    /** The project whose memory the memories page manages; empty is no project. */
+    projectId?: string
+    /** Whether that project has a memory scope of its own. */
+    hasProjectScope?: boolean
     /** Opens the extension's settings in the editor, where they live. */
     onOpenNative?: () => void
   }>(),
-  { settingsCount: 0, onOpenNative: undefined },
+  { settingsCount: 0, projectId: '', hasProjectScope: false, onOpenNative: undefined },
 )
 
 const pages = ref<InstanceType<typeof SettingsPages> | null>(null)
 
 /** Which page is up, for the rail's own mark. */
-const current = ref<'models' | 'accounts' | 'suggestions'>(props.page)
+const current = ref<'models' | 'accounts' | 'suggestions' | 'memory'>(props.page)
 
 const countText = computed(() => t('models.groupCount', { n: props.settingsCount }))
 
@@ -84,6 +105,12 @@ const countText = computed(() => t('models.groupCount', { n: props.settingsCount
 function openModels(): void {
   pages.value?.openModels()
   current.value = 'models'
+}
+
+/** 「记忆管理」: the memory library (plan 588). */
+function openMemories(): void {
+  pages.value?.openMemories()
+  current.value = 'memory'
 }
 
 /** 「下一步推荐」: the idle composer's suggestion row (plan 453). */

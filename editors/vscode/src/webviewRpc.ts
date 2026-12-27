@@ -29,10 +29,10 @@ export interface AppServerClient {
  */
 export type OpenExternalResult = { opened: boolean; reason?: 'empty' | 'scheme' | 'length' | 'failed' };
 
-/** The two settings pages the panel draws: the models list and its
- *  subscription accounts. A tab opened on either one is the same page (plan
- *  422); anything else is the list. */
-export type SettingsTabPage = 'models' | 'accounts';
+/** The settings pages the panel draws: the models list, its subscription
+ *  accounts, and the memory library (plan 588). A tab opened on any of them is
+ *  the same page (plan 422); anything else is the list. */
+export type SettingsTabPage = 'models' | 'accounts' | 'memory';
 
 /** The file view a tool image is read through — at most one of the two, the
  *  same scope every other workspace read of a step carries. */
@@ -525,7 +525,7 @@ export class WebviewRpc {
   private openSettingsTab(params: unknown): Promise<void> {
     if (typeof params !== 'object' || params === null) throw new Error('openSettingsTab: params required');
     const page = (params as { page?: unknown }).page;
-    return this.deps.openSettingsTab(page === 'accounts' ? 'accounts' : 'models');
+    return this.deps.openSettingsTab(page === 'accounts' || page === 'memory' ? page : 'models');
   }
 
   /** One tool image: the path and the file view it is read through, out of the

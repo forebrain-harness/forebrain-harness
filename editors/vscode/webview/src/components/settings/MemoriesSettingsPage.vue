@@ -1,0 +1,472 @@
+<template>
+  <!-- The memory library, drawn the way VS Code's settings editor draws a page
+       (plan 588): a search box and the scope tabs in the head, the page's own
+       actions under them, then one row per file. The library is all this page
+       manages — no session recall state — and the scopes never mix: a project
+       with no memory scope of its own says so and shows the global one. -->
+  <div class="fhs" data-testid="memories-settings-page">
+    <div class="page">
+      <div class="wide-head">
+        <div class="search">
+          <Search class="ic" aria-hidden="true" />
+          <input
+            v-model="q"
+            type="search"
+            :placeholder="t('memories.searchPlaceholder')"
+            :aria-label="t('memories.searchPlaceholder')"
+            data-testid="memories-search"
+          />
+          <button v-if="q" type="button" class="clr" :aria-label="t('common.cancel')" data-testid="memories-clear-search" @click="q = ''">
+            <X class="ic" aria-hidden="true" />
+          </button>
+        </div>
+        <div class="scopetabs" role="tablist">
+          <button
+            v-if="hasProjectScope"
+            type="button"
+            role="tab"
+            class="scopetab"
+            :aria-selected="scope === 'project'"
+            data-testid="memories-scope-project"
+            @click="pickScope('project')"
+          >
+            {{ t('memories.scopeProject') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="scopetab"
+            :aria-selected="scope === 'global'"
+            data-testid="memories-scope-global"
+            @click="pickScope('global')"
+          >
+            {{ t('memories.scopeGlobal') }}
+          </button>
+        </div>
+      </div>
+
+      <div class="page-actions">
+        <button type="button" class="btn btn-primary" :disabled="creating" data-testid="memories-new-note" @click="newNoteOpen = true">
+          <Plus class="ic" aria-hidden="true" />{{ t('memories.newNote') }}
+        </button>
+        <span class="grow" />
+        <button type="button" class="btn btn-danger-text" data-testid="memories-reset-all" @click="resetOpen = true">
+          {{ t('memories.resetAll') }}
+        </button>
+      </div>
+
+      <div class="wide-body">
+        <!-- A project without its own memory scope shares none: the global one
+             is what this page lists, and the row above says so. -->
+        <p v-if="!hasProjectScope" class="fhint" data-testid="memories-no-project-scope">{{ t('memories.noProjectScope') }}</p>
+        <p v-if="notice" class="fhint" data-testid="memories-notice">{{ notice }}</p>
+        <p v-if="pageError" class="ferr" data-testid="memories-page-error">{{ pageError }}</p>
+
+        <div class="group">
+          <span class="gname">{{ t('memories.filesGroup') }}</span>
+          <span class="gcount">{{ countText }}</span>
+        </div>
+
+        <div v-if="loading && !rows.length" class="state" data-testid="memories-loading">
+          <span class="spin" aria-hidden="true" />{{ t('memories.readingFiles') }}
+        </div>
+        <div v-else-if="error" class="state" data-testid="memories-error">
+          <div class="lead">{{ error }}</div>
+          <div class="acts">
+            <button type="button" class="btn" data-testid="memories-retry" @click="refresh">{{ t('models.retry') }}</button>
+          </div>
+        </div>
+        <div v-else-if="!rows.length" class="state" data-testid="memories-empty">
+          <div class="lead">{{ t('memories.emptyFiles') }}</div>
+        </div>
+        <template v-else>
+          <div v-for="row in rows" :key="row.path" class="mrow" data-testid="memories-row" :data-memory-file="row.path">
+            <button type="button" class="mrow-main" :data-testid="`memories-open-${row.path}`" @click="openFile(row)">
+              <span class="mrow-t">
+                <span class="mrow-addr">{{ row.path }}</span>
+                <span v-if="row.core" class="tag tag-plain" data-testid="memories-core-tag">{{ t('memories.coreBadge') }}</span>
+              </span>
+              <span v-if="row.preview" class="mrow-sub">{{ row.preview }}</span>
+              <span class="mrow-sub">{{ t('memories.updatedAtLabel', { time: formatDateTime(row.updatedAt) }) }}，{{ sizeLabel(row.sizeBytes) }}</span>
+            </button>
+            <button
+              type="button"
+              class="mrow-more"
+              :aria-label="t('memories.openFile', { path: row.path })"
+              :title="t('memories.openFile', { path: row.path })"
+              :data-testid="`memories-eye-${row.path}`"
+              @click="openFile(row)"
+            >
+              <Eye class="ic" aria-hidden="true" />
+            </button>
+          </div>
+          <!-- A real library outgrows one page of fifty: the rest is one
+               explicit ask away, and the count above already says how much. -->
+          <div v-if="loading" class="state" data-testid="memories-loading-more">
+            <span class="spin" aria-hidden="true" />{{ t('models.loadingMore') }}
+          </div>
+          <div v-else-if="hasMore" class="state">
+            <button type="button" class="btn" data-testid="memories-load-more" @click="loadMore">{{ t('memories.loadMore') }}</button>
+          </div>
+        </template>
+      </div>
+
+      <!-- The viewer/editor: one file's text, savable only once it differs
+           from what was read. A core file clears, a note deletes; nothing
+           here offers to remove a core file. -->
+      <ForebrainModal :open="editing !== null" size="xl" @close="closeEditor">
+        <template #title>
+          <span class="mono">{{ editing?.path }}</span>
+        </template>
+        <div data-testid="memories-editor">
+          <p v-if="editing?.core" class="fhint">{{ t('memories.coreFileHint') }}</p>
+          <p v-if="editorError" class="ferr" data-testid="memories-editor-error">{{ editorError }}</p>
+          <div class="field">
+            <span class="flabel">{{ editing?.path }}</span>
+            <textarea
+              v-model="draft"
+              class="input"
+              rows="16"
+              :disabled="loadingEditor"
+              data-testid="memories-editor-text"
+              aria-label="Markdown"
+            />
+          </div>
+        </div>
+        <template #footer>
+          <div class="fh-dialog-acts">
+            <button
+              v-if="editing?.core"
+              type="button"
+              class="btn btn-danger"
+              :disabled="saving"
+              data-testid="memories-editor-clear"
+              @click="clearCore"
+            >
+              {{ t('memories.emptyContent') }}
+            </button>
+            <button v-else type="button" class="btn btn-danger" :disabled="saving" data-testid="memories-editor-delete" @click="deleteNote">
+              {{ t('memories.deleteFile') }}
+            </button>
+            <span class="grow" />
+            <button type="button" class="btn" data-testid="memories-editor-cancel" @click="closeEditor">{{ t('common.cancel') }}</button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="saving || !dirty"
+              data-testid="memories-editor-save"
+              @click="saveEditor"
+            >
+              {{ saving ? t('common.loading') : t('common.save') }}
+            </button>
+          </div>
+        </template>
+      </ForebrainModal>
+
+      <!-- The New note dialog: a title and the text; the path is the page's
+           rule (the library's note directory, a UTC stamp and a slug), and a
+           core file is never a thing this creates. -->
+      <ForebrainModal :open="newNoteOpen" size="md" :title="t('memories.newNoteTitle')" @close="closeNewNote">
+        <div class="fhs inline" data-testid="memories-new-note-dialog">
+          <p v-if="pageError" class="ferr">{{ pageError }}</p>
+          <div class="field">
+            <label class="flabel" for="memories-new-note-title">{{ t('memories.newNoteTitleField') }}</label>
+            <input id="memories-new-note-title" v-model="noteTitle" class="input" type="text" data-testid="new-note-title" />
+          </div>
+          <div class="field">
+            <label class="flabel" for="memories-new-note-content">{{ t('memories.newNoteContentField') }}</label>
+            <textarea id="memories-new-note-content" v-model="noteContent" class="input" rows="10" data-testid="new-note-content" />
+          </div>
+        </div>
+        <template #footer>
+          <div class="fh-dialog-acts">
+            <button type="button" class="btn" data-testid="new-note-cancel" @click="closeNewNote">{{ t('common.cancel') }}</button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="creating || !noteTitle.trim()"
+              data-testid="new-note-create"
+              @click="createNote"
+            >
+              {{ creating ? t('common.loading') : t('memories.newNoteCreate') }}
+            </button>
+          </div>
+        </template>
+      </ForebrainModal>
+
+      <!-- The reset asks, and names the one scope it will clear: the tab on
+           screen. The answer to 「取消」 holds the focus first, so Enter where
+           the hands already are does not destroy a library. -->
+      <ForebrainModal :open="resetOpen" size="sm" :title="t('memories.resetAllTitle')" @close="resetOpen = false">
+        <div class="fhs inline" data-testid="memories-reset-dialog">
+          <p>{{ scope === 'project' ? t('memories.resetProjectHint') : t('memories.resetGlobalHint') }}</p>
+        </div>
+        <template #footer>
+          <div class="fh-dialog-acts">
+            <button ref="resetCancelRef" type="button" class="btn" data-testid="memories-reset-cancel" @click="resetOpen = false">
+              {{ t('common.cancel') }}
+            </button>
+            <button type="button" class="btn btn-danger" :disabled="resetting" data-testid="memories-reset-confirm" @click="resetScope">
+              {{ t('memories.resetAllConfirm') }}
+            </button>
+          </div>
+        </template>
+      </ForebrainModal>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+/**
+ * The memory library as a settings page (plan 588): the same endpoints the
+ * web's memory pages read, in the editor tab's own language — `.fhs` rows, a
+ * search the server answers, fifty rows a page. The scopes never mix: the
+ * project tab exists only for a project with a memory scope of its own, and
+ * the reset names the one scope it is about to clear.
+ */
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { Eye, Plus, Search, X } from 'lucide-vue-next'
+
+import ForebrainModal from '@/components/common/ForebrainModal.vue'
+import { useServerList } from '@/composables/useServerList'
+import { nextFreeNotePath } from '@/lib/memoryNotePath'
+import { formatDateTime } from '@/lib/time'
+import { forebrainApi, getErrorMessage, type MemoryFileRecord } from '@/lib/api'
+import { t } from '@/locales'
+
+import './settings.css'
+
+const props = withDefaults(
+  defineProps<{
+    /** The project whose memory the project tab manages; empty is no project. */
+    projectId?: string
+    /** Whether that project has a memory scope of its own. */
+    hasProjectScope?: boolean
+  }>(),
+  { projectId: '', hasProjectScope: false },
+)
+
+/** The scope on screen; a project without its own scope never leaves global. */
+const scope = ref<'project' | 'global'>(props.hasProjectScope ? 'project' : 'global')
+
+const projectIdOf = computed(() => (scope.value === 'project' ? props.projectId : undefined))
+
+const { rows, total, page, q, loading, error, reload, hasMore, filters } = useServerList<MemoryFileRecord>(
+  (query) => forebrainApi.memoryFilesPage(query),
+  {
+    // The gateway caps a page at fifty; a real library pages past it.
+    pageSize: 50,
+    append: true,
+    sort: 'updated',
+    order: 'desc',
+    filters: props.hasProjectScope ? { scope: 'project', projectId: props.projectId } : { scope: 'global' },
+  },
+)
+
+/** What the box says is what the count line reports on: the rows the server
+ *  sent for it, against the whole scope. */
+const countText = computed(() =>
+  q.value.trim()
+    ? t('models.groupCountFiltered', { shown: rows.value.length, total: total.value })
+    : t('models.groupCount', { n: total.value }),
+)
+
+function pickScope(next: 'project' | 'global'): void {
+  if (next === scope.value) return
+  if (next === 'project' && !props.hasProjectScope) return
+  scope.value = next
+  filters.value = next === 'project' ? { scope: 'project', projectId: props.projectId } : { scope: 'global' }
+}
+
+function refresh(): void {
+  void reload()
+}
+
+function loadMore(): void {
+  if (loading.value || !hasMore.value) return
+  page.value += 1
+}
+
+const notice = ref('')
+const pageError = ref('')
+
+onMounted(() => {
+  void reload()
+})
+
+function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return t('memories.sizeB', { n: bytes })
+  return t('memories.sizeKb', { n: Math.round((bytes / 1024) * 10) / 10 })
+}
+
+// ---- the viewer/editor ----
+
+const editing = ref<MemoryFileRecord | null>(null)
+const draft = ref('')
+/** The bytes the draft started from: saving is refused until they differ. */
+const loaded = ref('')
+const loadingEditor = ref(false)
+const editorError = ref('')
+const saving = ref(false)
+
+const dirty = computed(() => editing.value !== null && !loadingEditor.value && draft.value !== loaded.value)
+
+async function openFile(row: MemoryFileRecord): Promise<void> {
+  editing.value = row
+  editorError.value = ''
+  draft.value = ''
+  loaded.value = ''
+  loadingEditor.value = true
+  try {
+    const answer = await forebrainApi.memoryFileRead(scope.value, row.path, projectIdOf.value)
+    draft.value = answer.content
+    loaded.value = answer.content
+  } catch (cause) {
+    editorError.value = getErrorMessage(cause)
+  } finally {
+    loadingEditor.value = false
+  }
+}
+
+function closeEditor(): void {
+  if (saving.value) return
+  editing.value = null
+  draft.value = ''
+  loaded.value = ''
+  editorError.value = ''
+}
+
+async function saveEditor(): Promise<void> {
+  const row = editing.value
+  if (!row || !dirty.value || saving.value) return
+  saving.value = true
+  editorError.value = ''
+  pageError.value = ''
+  try {
+    await forebrainApi.memoryFileWrite(scope.value, row.path, draft.value, projectIdOf.value)
+    editing.value = null
+    notice.value = t('memories.savedFile', { path: row.path })
+    await reload()
+  } catch (cause) {
+    editorError.value = getErrorMessage(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function clearCore(): Promise<void> {
+  const row = editing.value
+  if (!row || !row.core || saving.value) return
+  saving.value = true
+  editorError.value = ''
+  pageError.value = ''
+  try {
+    await forebrainApi.memoryFileWrite(scope.value, row.path, '', projectIdOf.value)
+    editing.value = null
+    notice.value = t('memories.emptiedFile', { path: row.path })
+    await reload()
+  } catch (cause) {
+    editorError.value = getErrorMessage(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function deleteNote(): Promise<void> {
+  const row = editing.value
+  if (!row || row.core || saving.value) return
+  saving.value = true
+  editorError.value = ''
+  pageError.value = ''
+  try {
+    await forebrainApi.memoryFilesDelete(scope.value, [row.path], projectIdOf.value)
+    editing.value = null
+    notice.value = t('memories.deletedFile', { path: row.path })
+    await reload()
+  } catch (cause) {
+    editorError.value = getErrorMessage(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
+// ---- the New note dialog ----
+
+const newNoteOpen = ref(false)
+const creating = ref(false)
+const noteTitle = ref('')
+const noteContent = ref('')
+
+function closeNewNote(): void {
+  if (creating.value) return
+  newNoteOpen.value = false
+  noteTitle.value = ''
+  noteContent.value = ''
+}
+
+/** A 404 on the read names a free path; any other answer is no answer, and
+ * the note fails loudly rather than landing on an unread file. */
+async function pathTaken(path: string): Promise<boolean> {
+  try {
+    await forebrainApi.memoryFileRead(scope.value, path, projectIdOf.value)
+    return true
+  } catch (cause) {
+    const status = (cause as { response?: { status?: number } }).response?.status
+    if (status === 404) return false
+    throw cause
+  }
+}
+
+async function createNote(): Promise<void> {
+  const title = noteTitle.value.trim()
+  if (!title || creating.value) return
+  creating.value = true
+  pageError.value = ''
+  try {
+    const path = await nextFreeNotePath(title, new Date(), pathTaken)
+    await forebrainApi.memoryFileWrite(scope.value, path, noteContent.value, projectIdOf.value)
+    newNoteOpen.value = false
+    noteTitle.value = ''
+    noteContent.value = ''
+    notice.value = t('memories.createdNote', { path })
+    await reload()
+  } catch (cause) {
+    pageError.value = getErrorMessage(cause)
+  } finally {
+    creating.value = false
+  }
+}
+
+// ---- the reset ----
+
+const resetOpen = ref(false)
+const resetting = ref(false)
+const resetCancelRef = ref<HTMLButtonElement | null>(null)
+
+// The dialog's first stop is Cancel: Enter where the hands already are must
+// not be the key that clears a scope.
+watch(resetOpen, (open) => {
+  if (!open) return
+  void nextTick(() => resetCancelRef.value?.focus())
+})
+
+async function resetScope(): Promise<void> {
+  if (resetting.value) return
+  resetting.value = true
+  pageError.value = ''
+  try {
+    if (scope.value === 'project') {
+      await forebrainApi.resetMemories({ scope: 'project', projectId: props.projectId })
+    } else {
+      await forebrainApi.resetMemories({ scope: 'global' })
+    }
+    resetOpen.value = false
+    notice.value = t('memories.resetDone')
+    await reload()
+  } catch (cause) {
+    pageError.value = getErrorMessage(cause)
+  } finally {
+    resetting.value = false
+  }
+}
+</script>

@@ -324,10 +324,11 @@ test('openSettingsTab opens the named page, and an unknown one is the models lis
   const { rpc, openedTabs } = makeHarness();
   await rpc.handleRpc(30, 'openSettingsTab', { page: 'accounts' });
   await rpc.handleRpc(31, 'openSettingsTab', { page: 'models' });
-  await rpc.handleRpc(32, 'openSettingsTab', { page: 'nonsense' });
-  await rpc.handleRpc(33, 'openSettingsTab', {});
+  await rpc.handleRpc(32, 'openSettingsTab', { page: 'memory' });
+  await rpc.handleRpc(33, 'openSettingsTab', { page: 'nonsense' });
+  await rpc.handleRpc(34, 'openSettingsTab', {});
 
-  assert.deepEqual(openedTabs, ['accounts', 'models', 'models', 'models']);
+  assert.deepEqual(openedTabs, ['accounts', 'models', 'memory', 'models', 'models']);
 });
 
 test('openSettingsTab without params at all is an error, not a page', async () => {

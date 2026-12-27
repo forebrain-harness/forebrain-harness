@@ -7,6 +7,8 @@
       v-if="settingsTabPage !== null"
       :page="settingsTabPage"
       :settings-count="settingsCount"
+      :project-id="settingsProjectId"
+      :has-project-scope="settingsHasProjectScope"
       :on-open-native="() => transport.openPluginSettings()"
     />
     <div v-else-if="settingsPage" class="wv-page" data-testid="settings-page-host">
@@ -458,7 +460,7 @@ const processesOpen = ref(false)
 
 /** The page a settings tab was opened on, or null when this webview is the
  *  sidebar. The host posts it; the tab draws its own rail around the pages. */
-const settingsTabPage = ref<'models' | 'accounts' | null>(null)
+const settingsTabPage = ref<'models' | 'accounts' | 'suggestions' | 'memory' | null>(null)
 
 /** How many settings this extension contributes — the host's own count, for
  *  the tab's 「扩展设置（N）」. Never a number written down here. */
@@ -570,6 +572,23 @@ transport.onOpenSettings((page) => {
 const projects = ref<ProjectRecord[]>([])
 const target = ref<ProjectTarget | null>(null)
 const pillInvalid = ref(false)
+
+/**
+ * The project whose memory the settings tab manages (plan 588): the
+ * conversation's own target, judged the way the web's project tab judges
+ * scope — a project with no project key has no memory scope of its own, and
+ * the tab then shows the global memory only.
+ */
+const settingsProjectId = computed(() => {
+  const id = String(target.value?.projectId ?? '').trim()
+  if (!id) return ''
+  return projects.value.find((project) => project.id === id)?.id ?? ''
+})
+const settingsHasProjectScope = computed(() => {
+  const id = String(target.value?.projectId ?? '').trim()
+  if (!id) return false
+  return Boolean(projects.value.find((project) => project.id === id)?.projectKey)
+})
 const isFreshChat = computed(() => !sessionId.value && !messages.value.length && !isStreaming.value)
 /** A batch project's fresh chat takes no conversation: no composer, no CTAs. */
 const batchGate = computed(() => isFreshChat.value && target.value?.projectType === 'batch')

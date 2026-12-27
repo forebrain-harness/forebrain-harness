@@ -148,4 +148,47 @@ describe('MemoriesView', () => {
     expect(forebrainApi.resetMemories).toHaveBeenCalledWith({ scope: 'global' })
     expect(wrapper.text()).toContain('记忆已重置。')
   })
+
+  it("creates a note at the library's stamped path in the global scope", async () => {
+    // The stamp is the wall clock's (UTC, no colon); pin it so the path is exact.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-02T03:04:05Z'))
+    try {
+      // A 404 on the read names a free path; the write goes there.
+      vi.spyOn(forebrainApi, 'memoryFileRead').mockRejectedValue({ response: { status: 404 } })
+      const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockResolvedValue({ ok: true, path: '' })
+
+      const wrapper = await mountPage()
+      await wrapper.find('[data-testid="memories-new-note"]').trigger('click')
+
+      const dialog = wrapper.find('[data-testid="memories-new-note-dialog"]')
+      expect(dialog.exists()).toBe(true)
+      await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+      await wrapper.get('textarea').setValue('Deploys stay frozen until 1 月 5 日')
+      await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+      await flushPromises()
+
+      expect(write).toHaveBeenCalledWith('global', 'extensions/ad_hoc/notes/2026-01-02T03-04-05-deploy-freeze.md', 'Deploys stay frozen until 1 月 5 日')
+      expect(wrapper.text()).toContain('已创建 extensions/ad_hoc/notes/2026-01-02T03-04-05-deploy-freeze.md')
+      expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
+      // The table reread itself: the fresh note is in it.
+      expect(vi.mocked(forebrainApi.memoryFilesPage).mock.calls.length).toBeGreaterThan(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels the New note dialog without writing anything', async () => {
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite')
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockRejectedValue({ response: { status: 404 } })
+
+    const wrapper = await mountPage()
+    await wrapper.find('[data-testid="memories-new-note"]').trigger('click')
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    await wrapper.get('[data-testid="new-note-cancel"]').trigger('click')
+    await flushPromises()
+
+    expect(write).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
+  })
 })
