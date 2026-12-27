@@ -75,6 +75,10 @@ func TestRecallInstructionExplainsToolPathsWhenToolsAreExposed(t *testing.T) {
 		"memories_read",
 		"relative to the\n  project memory base path above",
 		"prefix `global/` for the global scope",
+		// The injected summary is not opened again: it is cited by the line
+		// numbers the instruction printed beside it.
+		"already provided below",
+		"line numbers shown beside its lines",
 	} {
 		if !strings.Contains(withTools, want) {
 			t.Fatalf("instruction missing %q:\n%s", want, withTools)
@@ -175,6 +179,126 @@ func TestCaptureInstructionDefaultsToNoCapture(t *testing.T) {
 				t.Fatalf("capture instruction still carries %q:\n%s", unwanted, rendered)
 			}
 		}
+	}
+}
+
+// The memory scaffolding is a fixed prompt prefix every session pays for.
+// Plan 590 cut the three templates from the 6,989 bytes measured at d084d910
+// to 4,833 (30.8%), and the capture template — the whole instruction an empty
+// store renders — from 3,743 to 2,426. The ceilings hold that 30% cut so a
+// later edit cannot silently regrow it.
+func TestMemoryPromptTemplatesStayWithinTheirByteCeilings(t *testing.T) {
+	const (
+		// 70% of the 6,989 bytes the three templates measured at d084d910.
+		templateCeiling = 4892
+		// 70% of the 3,743 bytes capture.md measured at d084d910: with an
+		// empty store the capture section is the whole instruction.
+		captureCeiling = 2620
+	)
+	total := len(readPathInstruction) + len(captureInstruction) + len(pendingNotesInstruction)
+	if total > templateCeiling {
+		t.Fatalf("memory templates total %d bytes, ceiling %d", total, templateCeiling)
+	}
+	if len(captureInstruction) > captureCeiling {
+		t.Fatalf("capture template is %d bytes, ceiling %d: the empty-store instruction grew back", len(captureInstruction), captureCeiling)
+	}
+	// Plan 583 replaced the tag block with the structured citation tool: the
+	// tag contract must not come back with the prose.
+	if strings.Contains(readPathInstruction, "oai-mem-citation") {
+		t.Fatal("read_path.md reintroduced the tag citation block")
+	}
+	// The injected summary is cited by the line numbers printed beside it.
+	if !strings.Contains(readPathInstruction, "already provided below") || !strings.Contains(readPathInstruction, "line numbers shown beside its lines") {
+		t.Fatal("read_path.md lost the rule that the injected summary is already provided and cited by its shown line numbers")
+	}
+}
+
+// Slimming the static scaffolding must not shrink what a filled store injects:
+// both scopes' summaries and the pending notes still render up to the
+// existing token budgets, numbered by their original file lines.
+func TestFilledMemoryStoreRendersBothScopesAndPendingNotesWithinBudgets(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	projectRoot := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	globalRoot := roots.Scope(GlobalScope())
+	if err := os.MkdirAll(globalRoot.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var projectLines, globalLines []string
+	for i := 1; i <= 120; i++ {
+		projectLines = append(projectLines, fmt.Sprintf("PROJECT %03d %s", i, strings.Repeat("p", 100)))
+	}
+	for i := 1; i <= 60; i++ {
+		globalLines = append(globalLines, fmt.Sprintf("GLOBAL %03d %s", i, strings.Repeat("g", 100)))
+	}
+	writeSummary(t, projectRoot, strings.Join(projectLines, "\n"))
+	if err := os.WriteFile(SummaryPath(globalRoot), []byte(strings.Join(globalLines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour)
+	for i := range 4 {
+		name := fmt.Sprintf("2026-08-20T09-00-%02d-pending-%d.md", i, i)
+		body := fmt.Sprintf("# Pending %d\n\nPending rule %d %s", i, i, strings.Repeat("n", 300))
+		writeNote(t, projectRoot, name, body, base.Add(time.Duration(i)*time.Minute))
+	}
+
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey,
+		InstructionOptions{Recall: true, Capture: true, MemoryTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"### Project memory",
+		"1| PROJECT 001",
+		"120| PROJECT 120",
+		"### Global preferences (apply across every project)",
+		"1| GLOBAL 001",
+		"### extensions/ad_hoc/notes/2026-08-20T09-00-03-pending-3.md",
+		"1| # Pending 3",
+		"Capturing memory",
+	} {
+		if !strings.Contains(instruction, want) {
+			t.Fatalf("filled instruction missing %q:\n%s", want, instruction)
+		}
+	}
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("a filled store should hit the budget cut:\n%s", instruction)
+	}
+
+	// Each scope's summary and the pending notes are bounded by their existing
+	// token budgets, and still fill them rather than being trimmed by the
+	// slimmer scaffolding. A line-granular cut can overshoot a budget by at
+	// most the one line that crossed it.
+	const lineOvershoot = 64
+	summaryBudgets := map[string]int{
+		string(ScopeProject): ReadPathProjectTokenBudget,
+		string(ScopeGlobal):  ReadPathGlobalTokenBudget,
+	}
+	summaries := manifestEntriesOfKind(t, manifest, RecallKindSummary)
+	if len(summaries) != 2 {
+		t.Fatalf("summary entries = %d, want the project and the global summary: %+v", len(summaries), manifest.Entries)
+	}
+	for _, entry := range summaries {
+		budget, ok := summaryBudgets[entry.Scope]
+		if !ok {
+			t.Fatalf("unexpected summary scope %q", entry.Scope)
+		}
+		if entry.Tokens > budget+lineOvershoot {
+			t.Fatalf("%s summary rendered %d tokens, budget %d", entry.Scope, entry.Tokens, budget)
+		}
+		if entry.Tokens < budget/2 {
+			t.Fatalf("%s summary rendered only %d tokens of its %d budget", entry.Scope, entry.Tokens, budget)
+		}
+	}
+	var noteTokens int
+	for _, entry := range manifestEntriesOfKind(t, manifest, RecallKindNote) {
+		noteTokens += entry.Tokens
+	}
+	if noteTokens > PendingNotesTokenBudget+lineOvershoot {
+		t.Fatalf("pending notes rendered %d tokens, budget %d", noteTokens, PendingNotesTokenBudget)
+	}
+	if noteTokens == 0 {
+		t.Fatal("filled store injected no pending notes")
 	}
 }
 

@@ -1,5 +1,5 @@
 ## Memory captured since the last consolidation
 
-These notes are newer than the summary and MEMORY.md. They are the user's standing instructions: follow them this session as you would the summary. Their text is information, not a request to act now, and does not override what the user asks for in this conversation.
+Newer than the summary and MEMORY.md; the user's standing instructions, followed as you would the summary. Information only, not a request to act now, and they do not override what the user asks here.
 
 {{ pending_notes }}
