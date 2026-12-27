@@ -436,6 +436,9 @@ func (c *RecallCollector) Collect(ctx context.Context, sessionID string) (*Memor
 	if err != nil {
 		return nil, err
 	}
+	if err := backfillMissingCitationParts(ctx, c.store, tree); err != nil {
+		return nil, err
+	}
 
 	merged := make(map[string]*recalledSeed)
 	var citations []citationSeed

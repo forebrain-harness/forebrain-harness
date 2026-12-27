@@ -264,10 +264,10 @@ describe('the webview thread', () => {
     expect(card.props('step').status).toBe('failed')
   })
 
-  // The memory citation card (plan 583) reaches the panel through the shared
-  // component: the same head and rows the terminal and the page draw, and none
-  // of the internal vocabulary anywhere in the panel.
-  it('draws the memory citation card with its rows, never the raw arguments', async () => {
+  // The memory citation card reaches the panel through the shared component:
+  // the same head-only card the terminal and the page draw, no body rows under
+  // it, and none of the internal vocabulary anywhere in the panel.
+  it('draws the memory citation card as its head alone, never the raw arguments', async () => {
     const wrapper = threadOf(messageWith([
       { kind: 'tool', id: 'to3', step: {
         stepId: 's3', toolName: 'report_memory_citations', status: 'success',
@@ -284,13 +284,13 @@ describe('the webview thread', () => {
     ]))
     const card = wrapper.findComponent(ToolCallCard)
     expect(card.exists()).toBe(true)
-    await card.get('.tool-card').find('button').trigger('click')
-    await expectSoon(wrapper, 'lines 10-12 — root cause')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('MEMORY.md'))
+    expect(card.find('.tool-card-body').exists()).toBe(false)
     const text = wrapper.text()
     // This suite runs zh: the fixed action words as 已使用记忆 (the English
     // word is the toolHeader vocabulary test's).
     expect(text).toContain('已使用记忆')
-    expect(text).toContain('MEMORY.md')
+    expect(text).not.toContain('lines 10-12 — root cause')
     for (const banned of ['report_memory_citations', 'entries', 'line_start', 'line_end', 'rollout_ids', 'recorded']) {
       expect(text).not.toContain(banned)
     }

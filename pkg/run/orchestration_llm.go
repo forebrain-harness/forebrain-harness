@@ -1242,7 +1242,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// steer rides on the next call (a steer is provisional until the model
 		// answers it, so it is never part of a flush).
 		transcript.flush(ctx, session, modelForTranscript(), latestUsage)
-		if citationToolEndedTurn(results) {
+		if citationToolEndedTurn(res.Message, results) {
 			// A batch that only reported memory citations is the turn's last
 			// step: the answer's text and its merged provenance are already
 			// on the appended message (the original, with its tool call, is
@@ -1376,13 +1376,18 @@ func withSteerDeliveryResponseStart(ctx context.Context, delivery *SteerDelivery
 }
 
 // citationToolEndedTurn reports whether an executed batch was only memory
-// citations — the turn's last step, with the answer already on the message
-// that carried the calls. A mixed batch continues the loop normally: its
-// citation result is already recorded, and the model still owes its answer to
+// citations AND the response that carried them already carries the answer
+// text — the turn's last step, ending on that answer. A citation-only call
+// with no answer text (the model reported its citations before writing the
+// answer) must continue the loop so the model still writes that answer; a
+// mixed batch continues the loop normally because the model owes an answer to
 // the other calls. A call that never ran, was deferred to the stream's end, or
 // failed is not an executed citation call, and an empty batch never ends a
 // turn.
-func citationToolEndedTurn(results []orchestratedToolResult) bool {
+func citationToolEndedTurn(msg *llm.Message, results []orchestratedToolResult) bool {
+	if msg == nil || strings.TrimSpace(msg.TextContent()) == "" {
+		return false
+	}
 	executed := 0
 	for _, result := range results {
 		if result.notRun || result.deferred || result.err != nil {

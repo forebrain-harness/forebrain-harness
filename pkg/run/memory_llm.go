@@ -592,37 +592,20 @@ func mergeCitationToolCalls(ctx context.Context, msg *llm.Message, calls []llm.T
 	if msg == nil || len(calls) == 0 {
 		return
 	}
-	var merged []llm.MemoryCitationEntry
-	seen := make(map[string]struct{})
-	var rolloutIDs []string
-	for _, call := range calls {
-		if !strings.EqualFold(strings.TrimSpace(call.Function.Name), memory.MemoryCitationToolName) {
-			continue
-		}
-		valid, ids, _ := memory.ValidateCitationToolArgs(json.RawMessage(call.Function.Arguments))
-		for _, entry := range valid {
-			key := entry.Path + "|" + fmt.Sprint(entry.LineStart) + "-" + fmt.Sprint(entry.LineEnd) + "|" + entry.Note
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			merged = append(merged, entry)
-		}
-		rolloutIDs = append(rolloutIDs, ids...)
-	}
-	if len(merged) == 0 && len(rolloutIDs) == 0 {
+	next := memory.CitationFromToolCalls(calls)
+	if next == nil {
 		return
 	}
 	if msg.MemoryCitation == nil {
 		msg.MemoryCitation = &llm.MemoryCitation{}
 	}
-	msg.MemoryCitation.Entries = append(msg.MemoryCitation.Entries, merged...)
+	msg.MemoryCitation.Entries = append(msg.MemoryCitation.Entries, next.Entries...)
 	idSeen := make(map[string]struct{}, len(msg.MemoryCitation.RolloutIDs))
 	for _, id := range msg.MemoryCitation.RolloutIDs {
 		idSeen[id] = struct{}{}
 	}
-	canonical := make([]string, 0, len(rolloutIDs))
-	for _, id := range rolloutIDs {
+	canonical := make([]string, 0, len(next.RolloutIDs))
+	for _, id := range next.RolloutIDs {
 		if _, exists := idSeen[id]; exists {
 			continue
 		}

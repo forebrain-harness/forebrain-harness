@@ -9316,38 +9316,43 @@ func renderCitationCard(f Frame) string {
 	return stripANSI(strings.Join(renderFrameLines(f, 100, DiffThemeDark, 0), "\n"))
 }
 
-// TestMemoryCitationCardRendersHeadAndRows pins the citation card: the fixed
-// action word and the first entry's path in the head, one calm row per entry
-// with its line range and note, and none of the internal vocabulary — tool
-// name, schema keys — anywhere in what a reader sees.
-func TestMemoryCitationCardRendersHeadAndRows(t *testing.T) {
+// TestMemoryCitationCardIsHeadOnly pins the citation card as header-only
+// (tool.ToolStepHeadOnly): the head names what memory was used, and no body —
+// neither citation rows, nor "(no output)", nor an error — is drawn under it.
+func TestMemoryCitationCardIsHeadOnly(t *testing.T) {
 	frame := memoryCitationCardFrame(
 		tool.CardFactsCitationEntry{Path: "MEMORY.md", LineStart: 10, LineEnd: 12, Note: "root cause"},
 		tool.CardFactsCitationEntry{Path: "memory_summary.md", LineStart: 14, LineEnd: 14, Note: ""},
 	)
+	emptyContent := frame
+	emptyContent.Content = ""
+	failed := frame
+	failedFacts := *frame.Facts
+	failedFacts.Status = "failed"
+	failed.Facts = &failedFacts
+	failed.ToolMeta.Status = "failed"
+	failed.Content = "**error** (report_memory_citations)\n\nfailed to write"
+
+	for name, f := range map[string]Frame{"rows body": frame, "empty content": emptyContent, "failed": failed} {
+		text := renderCitationCard(f)
+		if !strings.Contains(text, tool.MemoryCitationCardAction) {
+			t.Fatalf("%s: head missing the fixed action: %q", name, text)
+		}
+		for _, leaked := range []string{
+			"(no output)", "└", "lines 10-12 — root cause", "memory_summary.md", "Recorded 2 memory citation(s).", "failed to write", "**error**",
+		} {
+			if strings.Contains(text, leaked) {
+				t.Fatalf("%s: body %q leaked under a head-only citation card:\n%s", name, leaked, text)
+			}
+		}
+	}
 	text := renderCitationCard(frame)
-	if !strings.Contains(text, tool.MemoryCitationCardAction) {
-		t.Fatalf("head missing the fixed action: %q", text)
-	}
-	if !strings.Contains(text, "MEMORY.md +1") {
-		t.Fatalf("head missing the first path and remaining count: %q", text)
-	}
-	if !strings.Contains(text, "MEMORY.md lines 10-12 — root cause") {
-		t.Fatalf("rows missing the first entry with its range and note: %q", text)
-	}
-	if !strings.Contains(text, "memory_summary.md lines 14") {
-		t.Fatalf("rows missing the second entry: %q", text)
-	}
 	for _, banned := range []string{
 		tool.MemoryCitationToolName, "entries", "line_start", "line_end", "rollout_ids", "recorded",
 	} {
 		if strings.Contains(text, banned) {
 			t.Fatalf("rendered card leaks %q:\n%s", banned, text)
 		}
-	}
-	// The model-facing sentence is never the card's body: the rows are.
-	if strings.Contains(text, "Recorded 2 memory citation(s).") {
-		t.Fatalf("the model-facing sentence leaked into the card: %q", text)
 	}
 }
 

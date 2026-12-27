@@ -223,6 +223,68 @@ func TestAppendMessageSequenceCompletesPartialAssistantRowInsteadOfDuplicatingTh
 	}
 }
 
+// A partial writer stores the assistant row with its tool call and reasoning
+// carry before mergeCitationToolCalls runs; the finished message has the same
+// text, same call IDs and same Name, and only differs by the merged
+// MemoryCitation. The reconciler must still rewrite that row in place so the
+// memory_citation part reaches disk instead of being skipped forever.
+func TestAppendMessageSequenceBackfillsMemoryCitationOntoPartialRow(t *testing.T) {
+	ctx := context.Background()
+	s := NewSessionStore(openSessionDB(t), "main")
+	if _, err := s.Append(ctx, "s", "user", "提交"); err != nil {
+		t.Fatal(err)
+	}
+	partial := assistantCall("", "call-cite", "report_memory_citations")
+	partial.Name = llm.Prefix + "thinking carry"
+	if err := s.AppendMessageSequence(ctx, "s", []llm.Message{
+		llm.UserMessage(llm.Text("提交")), partial,
+	}, "model", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	finished := partial
+	finished.MemoryCitation = &llm.MemoryCitation{
+		Entries:    []llm.MemoryCitationEntry{{Path: "MEMORY.md", LineStart: 10, LineEnd: 12, Note: "rule"}},
+		RolloutIDs: []string{"550e8400-e29b-41d4-a716-446655440000"},
+	}
+	session := []llm.Message{
+		llm.UserMessage(llm.Text("提交")), finished,
+		llm.ToolResultMessage("call-cite", llm.Text("Recorded 1 memory citation(s).")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("已提交。")}),
+	}
+	// Flush once after the tool result (mid-turn) and once at turn end: neither
+	// may duplicate the assistant row, and both must leave its citation part.
+	for i := 2; i <= len(session); i++ {
+		if err := s.AppendMessageSequence(ctx, "s", session[:i], "model", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows, err := s.listTranscriptStoredMessages(ctx, s.DB(), "s", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var callRows, answerRows int
+	for _, row := range rows {
+		if row.Role != llm.RoleAssistant {
+			continue
+		}
+		msg, _ := ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if len(msg.ToolCalls) > 0 {
+			callRows++
+			citation, found := ParseMemoryCitationPart(row.PartsJSON)
+			if !found || citation == nil || len(citation.Entries) != 1 || citation.Entries[0].Path != "MEMORY.md" {
+				t.Fatalf("persisted assistant call row is missing its memory_citation part: parts=%s", row.PartsJSON)
+			}
+		} else if row.Content == "已提交。" {
+			answerRows++
+		}
+	}
+	if callRows != 1 || answerRows != 1 {
+		t.Fatalf("expected 1 completed citation-call row and 1 answer row, got callRows=%d answerRows=%d", callRows, answerRows)
+	}
+}
+
 // A provisional assistant row written while its response still streamed - body
 // text plus the first of two calls - is completed in place by the finished
 // exchange: both calls in one row, its text grown, the results behind it, and

@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -294,7 +295,8 @@ func planTranscriptAppend(stored []storedTranscriptMessage, canonical []llm.Mess
 // assistantRowNeedsCompletion reports an assistant row stored before the
 // response it belongs to was finished - the shape every partial writer
 // produces: the row may predate the calls the finished message made (all of
-// them or a prefix), or carry the same calls with less body text.
+// them or a prefix), carry the same calls with less body text, or predate the
+// memory citation merge that rides the finished response.
 func assistantRowNeedsCompletion(stored, finished llm.Message) bool {
 	if strings.TrimSpace(stored.Role) != llm.RoleAssistant {
 		return false
@@ -308,6 +310,12 @@ func assistantRowNeedsCompletion(stored, finished llm.Message) bool {
 	if sameToolCallIDs(stored.ToolCalls, finished.ToolCalls) && messageText(stored) != messageText(finished) {
 		return true
 	}
+	// The citation merge lands after a partial writer may already have stored
+	// the row; without this check later flushes skip the row forever and the
+	// memory_citation part never reaches the transcript.
+	if !memoryCitationEqual(stored.MemoryCitation, finished.MemoryCitation) {
+		return true
+	}
 	// A row written when the response's first call started holds the calls
 	// and the text, but not the reasoning, which the finished message alone
 	// carries for the model.
@@ -315,6 +323,13 @@ func assistantRowNeedsCompletion(stored, finished llm.Message) bool {
 		return true
 	}
 	return false
+}
+
+func memoryCitationEqual(a, b *llm.MemoryCitation) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return slices.Equal(a.Entries, b.Entries) && slices.Equal(a.RolloutIDs, b.RolloutIDs)
 }
 
 // toolCallIDsArePrefix reports whether want's call IDs read, in order, as the

@@ -170,14 +170,11 @@ func TestMemoryCitationToolCardFactsMultipleEntries(t *testing.T) {
 	facts := BuildCardFacts(evt)
 	require.Equal(t, MemoryCitationCardAction, facts.Action)
 	require.Equal(t, "memory_summary.md +1", facts.Target)
-	require.Equal(t, "", facts.Suffix, "several entries word their ranges in the rows")
+	require.Equal(t, "", facts.Suffix, "several entries leave the ranges off the head")
 	require.Len(t, facts.Result.MemoryCitations.Citations, 2)
-	rows := memoryCitationCardRows(facts.Result.MemoryCitations)
-	require.Len(t, rows, 2)
-	require.Contains(t, rows[0], "memory_summary.md")
-	require.Contains(t, rows[0], "lines 1-53")
-	require.Contains(t, rows[1], "MEMORY.md")
-	require.Contains(t, rows[1], "lines 234-236")
+	require.True(t, ToolStepHeadOnly(MemoryCitationToolName))
+	require.True(t, ToolStepHeadOnly(" Report_Memory_Citations "))
+	require.False(t, ToolStepHeadOnly("memories_read"))
 }
 
 // TestMemoryCitationToolCardFactsNoValidEntry pins the empty case: the card is
@@ -193,8 +190,8 @@ func TestMemoryCitationToolCardFactsNoValidEntry(t *testing.T) {
 	require.Nil(t, facts.Result.GenericCard, "no generic card over the raw arguments")
 }
 
-// TestMemoryCitationToolCardTextHasNoInternalNames walks the rendered head and
-// rows of a completed call and asserts none of the internal vocabulary — tool
+// TestMemoryCitationToolCardTextHasNoInternalNames walks the rendered head of
+// a completed call and asserts none of the internal vocabulary — tool
 // name, schema keys — leaks into what a reader sees.
 func TestMemoryCitationToolCardTextHasNoInternalNames(t *testing.T) {
 	args := `{"entries":[
@@ -204,7 +201,6 @@ func TestMemoryCitationToolCardTextHasNoInternalNames(t *testing.T) {
 	evt := memoryCitationCompletedEvent(t, args)
 	facts := BuildCardFacts(evt)
 	rendered := strings.Join([]string{facts.Action, facts.Target, facts.Suffix}, " ")
-	rendered += "\n" + strings.Join(memoryCitationCardRows(facts.Result.MemoryCitations), "\n")
 	for _, banned := range []string{
 		"report_memory_citations", "entries", "line_start", "line_end", "rollout_ids",
 		"citations", "recorded",
@@ -245,22 +241,6 @@ func memoryCitationCompletedEvent(t *testing.T, args string) StepEvent {
 		ToolName: memory.MemoryCitationToolName,
 		Output:   payload.Output,
 	}
-}
-
-// memoryCitationCardRows is the row text a surface draws from the facts, one
-// per recorded entry — the wording MemoryCitationRowText pins for every
-// surface.
-func memoryCitationCardRows(card *CardFactsMemoryCitations) []string {
-	if card == nil {
-		return nil
-	}
-	rows := make([]string, 0, len(card.Citations))
-	for _, entry := range card.Citations {
-		rows = append(rows, MemoryCitationRowText(llm.MemoryCitationEntry{
-			Path: entry.Path, LineStart: entry.LineStart, LineEnd: entry.LineEnd, Note: entry.Note,
-		}))
-	}
-	return rows
 }
 
 // toolCollector records every tool registerSessionAndMemoryTools adds.

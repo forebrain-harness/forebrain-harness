@@ -17,8 +17,8 @@ const toolBlock = (stepId: string): TimelineBlock => ({
     cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls' },
   },
 })
-// The memory citation step (plan 583): a visible tool card between the
-// thinking and the answer, its rows the entries the call recorded.
+// The memory citation step (plan 583): a visible head-only tool card between
+// the thinking and the answer.
 const citationBlock = (stepId: string): TimelineBlock => ({
   kind: 'tool', id: `to-${stepId}`, step: {
     stepId, toolName: 'report_memory_citations', status: 'completed',
@@ -82,10 +82,10 @@ const inFold = (wrapper: ReturnType<typeof mountTurn>, selector: string) =>
   wrapper.findAll(`${selector}`).some((node) => Boolean(node.element.closest('.activity-fold .activity-line')))
 
 describe('ConversationTurn (plan 563)', () => {
-  // The memory citation card in its turn (plan 583): the visible step between
-  // thinking and answer draws the same head and rows the terminal draws, and
-  // keeps its own block — never coalesced into a hidden step.
-  it('draws the memory citation card with its rows between thinking and answer', async () => {
+  // The memory citation card in its turn: the visible step between thinking
+  // and answer draws the same head-only card the terminal draws, and keeps
+  // its own block — never coalesced into a hidden step.
+  it('draws the memory citation card as its head alone between thinking and answer', async () => {
     setLocale('en')
     const turn = turnsOf([
       { id: 'u1', rowId: 1, role: 'user', content: 'fix it' },
@@ -98,19 +98,17 @@ describe('ConversationTurn (plan 563)', () => {
 
     const fold = wrapper.get('[data-testid="activity-fold"]')
     await fold.get('[data-testid="activity-fold-handle"]').trigger('click')
-    // The card itself is collapsed inside the turn: open it to read the rows.
-    await wrapper.get('.tool-card').find('button').trigger('click')
     await vi.waitFor(() => {
       const text = fold.text()
       expect(text).toContain('Used memory')
       expect(text).toContain('MEMORY.md +1')
-      expect(text).toContain('lines 10-12 — root cause')
-      expect(text).toContain('memory_summary.md')
       // The thinking block keeps its own row before the citation card — the
       // visible step separates thinking, never coalesces it.
       expect(text).toContain('Thought for')
       expect(wrapper.text()).toContain('fixed')
     }, { timeout: 2000 })
+    expect(wrapper.find('.tool-card-body').exists()).toBe(false)
+    expect(fold.text()).not.toContain('lines 10-12 — root cause')
     for (const banned of ['report_memory_citations', 'entries', 'line_start', 'line_end', 'rollout_ids', 'recorded']) {
       expect(fold.text()).not.toContain(banned)
     }

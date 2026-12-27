@@ -117,9 +117,8 @@ func memoryCitationToolOutput(valid []llm.MemoryCitationEntry) map[string]any {
 }
 
 // IsMemoryCitationTool reports whether a card names the citation tool. The
-// tool's body has a reading of its own on every surface (the citation rows),
-// and its result text is the model's sentence — neither is ever re-read as
-// data.
+// tool's card is its head alone (ToolStepHeadOnly), and its result text is the
+// model's sentence — neither is ever re-read as generic body data.
 func IsMemoryCitationTool(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), MemoryCitationToolName)
 }
@@ -131,16 +130,6 @@ func memoryCitationLineWord(entry llm.MemoryCitationEntry) string {
 		return fmt.Sprintf("lines %d", entry.LineStart)
 	}
 	return fmt.Sprintf("lines %d-%d", entry.LineStart, entry.LineEnd)
-}
-
-// MemoryCitationRowText is one card row: the short path, its line range, and
-// the note only when it reads naturally. No schema keys, no tool name.
-func MemoryCitationRowText(entry llm.MemoryCitationEntry) string {
-	row := strings.TrimSpace(entry.Path) + " " + memoryCitationLineWord(entry)
-	if note := strings.TrimSpace(entry.Note); note != "" {
-		row += " — " + note
-	}
-	return row
 }
 
 // MemoryCitationHeadTarget words the card head's subject from the valid
@@ -160,7 +149,7 @@ func MemoryCitationHeadTarget(entries []CardFactsCitationEntry) string {
 // memoryCitationCardHeader derives the citation card's head facts from the
 // call's structured output — the valid entries alone. The action is fixed;
 // the target names what was used; a single entry adds its line range as the
-// suffix, several entries leave the ranges to the rows.
+// suffix, several entries leave the ranges off the head-only card.
 func memoryCitationCardHeader(evt StepEvent) (target, suffix string) {
 	facts := buildMemoryCitationFacts(evt)
 	if facts == nil || len(facts.Citations) == 0 {

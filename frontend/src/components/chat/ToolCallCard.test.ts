@@ -65,10 +65,10 @@ describe('ToolCallCard', () => {
     expect(wrapper.find('a').attributes('target')).toBe('_blank')
   })
 
-  // The memory citation card (plan 583): the head names the first file it
-  // used and how many more, one quiet row per entry, and none of the internal
-  // vocabulary — tool name, schema keys — anywhere a reader looks.
-  it('draws a memory citation as rows of what was used, never the raw arguments', () => {
+  // The memory citation card's head names the first file it used and how many
+  // more, and nothing folds under it — no rows, no "(no output)" placeholder,
+  // no error body, even with `open` forced.
+  it('draws a memory citation as its head alone, with no body or fold', () => {
     const wrapper = mount(ToolCallCard, {
       props: {
         open: true,
@@ -91,33 +91,34 @@ describe('ToolCallCard', () => {
       },
     })
 
-    const rows = wrapper.findAll('[data-testid="tool-answer-row"]')
-    expect(rows).toHaveLength(2)
-    expect(rows[0].find('dt').text()).toBe('MEMORY.md')
-    expect(rows[0].find('dd').text()).toBe('lines 10-12 — root cause')
-    expect(rows[1].find('dt').text()).toBe('memory_summary.md')
-    expect(rows[1].find('dd').text()).toBe('lines 14')
+    expect(wrapper.get('.tool-head').text()).toContain('Used memory')
+    expect(wrapper.get('.tool-head').text()).toContain('MEMORY.md +1')
+    expect(wrapper.find('[data-slot="collapsible-trigger"]').exists()).toBe(false)
+    expect(wrapper.find('.tool-head-chev').exists()).toBe(false)
+    expect(wrapper.find('.tool-card-body').exists()).toBe(false)
     const text = wrapper.text()
+    expect(text).not.toContain('lines 10-12')
+    expect(text).not.toContain('memory_summary.md')
     for (const banned of ['report_memory_citations', 'entries', 'line_start', 'line_end', 'rollout_ids', 'recorded']) {
       expect(text).not.toContain(banned)
     }
-    expect(text).toContain('Used memory')
   })
 
-  it('draws a memory citation that recorded nothing as the head alone', () => {
+  it('draws a failed memory citation as its head alone with no error body', () => {
     const wrapper = mount(ToolCallCard, {
       props: {
         open: true,
         step: stepOf({
           toolName: 'report_memory_citations',
-          cardFacts: facts('report_memory_citations', { action: 'Used memory' }),
+          status: 'failed',
+          error: 'failed to write',
+          cardFacts: facts('report_memory_citations', { status: 'failed', action: 'Used memory' }),
         }),
       },
     })
-    expect(wrapper.find('[data-testid="tool-answer"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="tool-show-all"]').exists()).toBe(false)
+    expect(wrapper.find('.tool-card-body').exists()).toBe(false)
     expect(wrapper.text()).toContain('Used memory')
-    expect(wrapper.text()).not.toContain('Recorded')
+    expect(wrapper.text()).not.toContain('failed to write')
   })
 
   it('lists an answer the engine read instead of printing the JSON it arrived in', () => {    const wrapper = mount(ToolCallCard, {

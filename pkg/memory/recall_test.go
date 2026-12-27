@@ -770,6 +770,64 @@ func TestMemoryRecallCitationSubagentAttributionAndRecitation(t *testing.T) {
 	}
 }
 
+// TestRecallBackfillsMissingCitationPartRows reproduces the production state
+// of rows a partial writer stored before the citation merge: they carry the
+// report_memory_citations tool call (with both valid and refused entries) but
+// no memory_citation part. Recall and the footer both count cited from that
+// part, so without a backfill they report 0 cited forever. The collector's
+// read must repair the stored part once, validate through the shared
+// validator, and stay idempotent.
+func TestRecallBackfillsMissingCitationPartRows(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	freezeManifest(t, collector.store, "s-main", "rb0|"+projectKey, "i", manifestWithLines(1, 4))
+
+	partial := llm.AssistantMessage(nil)
+	partial.ToolCalls = []llm.ToolCall{{
+		ID:   "call-cite-1",
+		Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{
+			Name: MemoryCitationToolName,
+			Arguments: `{"entries":[
+				{"path":"memory_summary.md","line_start":1,"line_end":2,"note":"used intro"},
+				{"path":"","line_start":1,"line_end":1,"note":"refused"}
+			]}`,
+		},
+	}}
+	appendStoredMessage(t, store, "s-main", partial)
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 1 || len(recall.Cited) != 1 {
+		t.Fatalf("expected 1 cited / 1 recalled after backfill, got %+v (cited=%+v)", recall.Counts, recall.Cited)
+	}
+
+	countParts := func() int {
+		rows, err := store.ListAllMessages(ctx, "s-main", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total := 0
+		for _, row := range rows {
+			total += strings.Count(row.PartsJSON, `"`+state.PartTypeMemoryCitation+`"`)
+		}
+		return total
+	}
+	if got := countParts(); got != 1 {
+		t.Fatalf("stored rows should hold exactly 1 memory_citation part, got %d", got)
+	}
+
+	// A second read neither duplicates the part nor changes the counts.
+	again, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Counts.Cited != 1 || countParts() != 1 {
+		t.Fatalf("backfill not idempotent: counts=%+v parts=%d", again.Counts, countParts())
+	}
+}
+
 // TestMemoryRecallCitationZeroCited keeps the empty case honest: recalled
 // without any citation stays zero-cited at zero percent.
 func TestMemoryRecallCitationZeroCited(t *testing.T) {

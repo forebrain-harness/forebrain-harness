@@ -35,9 +35,9 @@
         </Button>
       </template>
     </ToolHeader>
-    <!-- A head-only card (a delivery) has no output area at all: the fold, the
-         chevron and this panel are the body's, and the turn's delivery group
-         is where its files are listed and opened. -->
+    <!-- A head-only card (a delivery or memory citation) has no output area at
+         all: the fold, the chevron and this panel are the body's, and a
+         delivery's files belong to the turn's delivery group. -->
     <ToolContent v-if="!headOnly" class="tool-card-body" :class="{ 'tool-card-body--gated': isWaiting && gateFooter }">
       <!-- While the call waits on the reader, what the decision turns on is
            the panel (plan 138): the gate's facts replace the result the call
@@ -155,13 +155,6 @@
         v-else-if="usableModels && !step.error"
         :answer="readableAnswer!"
       />
-      <!-- A memory citation's rows, one per recorded entry: the same words
-           the terminal draws, and never the raw arguments. A call that
-           recorded nothing has no rows and no body at all. -->
-      <ToolAnswerBody
-        v-else-if="citationRows.length && !step.error"
-        :answer="{ rows: citationRows }"
-      />
       <!-- A call whose body is its answer itself — a tool with no card of its
            own, a row a migrated session recorded — lists the answer's fields
            and its text, read by the engine; never the JSON it arrived in. -->
@@ -242,7 +235,6 @@ import {
   cardFactsFrom,
   factsHeaderParts,
   fileDiffFromRaw,
-  memoryCitationRows,
   previewFieldsFromMeta,
   readableAnswerFrom,
   shellCardFromRaw,
@@ -779,10 +771,11 @@ const isShellBody = computed(() => (
 ))
 
 /**
- * A delivery's card is its head alone (stepShowsHeadOnly, bound to the
- * runtime's tool.ToolStepHeadOnly): "Delivered report.pdf +2" says everything
- * it has to say, and the turn's delivery group lists the files. Nothing is
- * folded under the head — not the body the step recorded, not an older row's.
+ * A head-only card (stepShowsHeadOnly, bound to the runtime's
+ * tool.ToolStepHeadOnly: a delivery or a memory citation) says everything in
+ * its head — the delivery group lists delivered files, and the citation head
+ * names the memory used. Nothing is folded under the head — not the body the
+ * step recorded, not an older row's.
  */
 const headOnly = computed(() => stepShowsHeadOnly({ toolName: toolName.value }))
 
@@ -806,10 +799,6 @@ const usableModels = computed(() => {
   const answer = readableAnswer.value
   return Boolean(answer && ((answer.models?.length ?? 0) > 0 || answer.note))
 })
-
-/** A memory citation's rows: one per recorded entry, the engine's words. A
- * call that recorded nothing leaves the body empty — the head says it all. */
-const citationRows = computed(() => memoryCitationRows(facts.value))
 
 const exitCode = computed(() => shellCard.value?.exitCode ?? null)
 

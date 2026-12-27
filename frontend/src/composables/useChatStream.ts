@@ -1143,28 +1143,6 @@ export interface ReadableRow {
 }
 
 /**
- * memoryCitationRows is a report_memory_citations card's body: one row per
- * recorded entry — the path as the row's field, its line range and the note
- * (only when it reads naturally) as the value. Never the raw arguments, never
- * the tool's own name: the same words pkg/tool's MemoryCitationRowText words.
- * No facts, no rows — the card stays the head alone.
- */
-export function memoryCitationRows(facts: CardFacts | undefined): ReadableRow[] {
-  const citations = facts?.result?.memoryCitations?.citations ?? []
-  return citations.flatMap((c) => {
-    if (!c || typeof c !== 'object') return []
-    const path = String(c.path ?? '').trim()
-    const start = Number(c.lineStart ?? 0) || 0
-    const end = Number(c.lineEnd ?? 0) || 0
-    const range = start > 0 ? (start === end ? `lines ${start}` : `lines ${start}-${end}`) : ''
-    const note = String(c.note ?? '').trim()
-    const value = [range, note].filter(Boolean).join(' — ')
-    if (!path && !value) return []
-    return [{ depth: 0, ...(path ? { label: path } : {}), ...(value ? { value } : {}) }]
-  })
-}
-
-/**
  * readableAnswerFrom shapes a facts branch (process, memory, peers or
  * generic) as the page's answer record. An object that is not the engine's
  * shape, or one with nothing in it, is no answer.
@@ -1407,10 +1385,12 @@ export function planEmittingTool(toolName: string): boolean {
  * whatever body the step recorded. Bound to the runtime's
  * tool.ToolStepHeadOnly. A present_files call hands its files to the turn's
  * delivery group, which lists them once under the turn's last words (owner
- * 2026-12-02); the card only says that the delivery happened.
+ * 2026-12-02); the card only says that the delivery happened. A
+ * report_memory_citations card's head already names the memory it used.
  */
 export function stepShowsHeadOnly(step: { toolName: string }): boolean {
-  return String(step.toolName ?? '').trim().toLowerCase() === 'present_files'
+  const name = String(step.toolName ?? '').trim().toLowerCase()
+  return name === 'present_files' || name === 'report_memory_citations'
 }
 
 /**

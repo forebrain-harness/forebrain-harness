@@ -108,6 +108,45 @@ func decodeCitationToolEntry(raw json.RawMessage) (llm.MemoryCitationEntry, bool
 	return llm.MemoryCitationEntry{Path: path, LineStart: lineStart, LineEnd: lineEnd, Note: note}, true
 }
 
+// CitationFromToolCalls folds report_memory_citations tool calls into the
+// validated MemoryCitation provenance: valid entries only (path+range+note
+// identity, first-seen order) and canonical rollout ids without duplicates.
+// It is pure — usage accounting and persistence belong to the caller — so the
+// live run merge and the stored-part backfill derive identical bytes.
+func CitationFromToolCalls(calls []llm.ToolCall) *llm.MemoryCitation {
+	var merged []llm.MemoryCitationEntry
+	seen := make(map[string]struct{})
+	var rolloutIDs []string
+	for _, call := range calls {
+		if !strings.EqualFold(strings.TrimSpace(call.Function.Name), MemoryCitationToolName) {
+			continue
+		}
+		valid, ids, _ := ValidateCitationToolArgs(json.RawMessage(call.Function.Arguments))
+		for _, entry := range valid {
+			key := entry.Path + "|" + fmt.Sprint(entry.LineStart) + "-" + fmt.Sprint(entry.LineEnd) + "|" + entry.Note
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			merged = append(merged, entry)
+		}
+		rolloutIDs = append(rolloutIDs, ids...)
+	}
+	if len(merged) == 0 && len(rolloutIDs) == 0 {
+		return nil
+	}
+	idSeen := make(map[string]struct{}, len(rolloutIDs))
+	canonical := make([]string, 0, len(rolloutIDs))
+	for _, id := range rolloutIDs {
+		if _, exists := idSeen[id]; exists {
+			continue
+		}
+		idSeen[id] = struct{}{}
+		canonical = append(canonical, id)
+	}
+	return &llm.MemoryCitation{Entries: merged, RolloutIDs: canonical}
+}
+
 // MemoryCitationToolResultText is the fixed model-facing answer of a
 // report_memory_citations call: N for the entries the validator accepted, or
 // the one sentence that says nothing was recorded. The entries themselves are

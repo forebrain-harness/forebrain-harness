@@ -15215,6 +15215,76 @@ func TestCitationToolResultEndsTurnCleanly(t *testing.T) {
 	}
 }
 
+// TestCitationToolOnlyCallWithoutAnswerContinuesLoop reproduces a model that
+// reports memory citations in its own tool-call message with NO answer text:
+// ending the turn there would hand agent.go a call-free copy with zero text
+// parts and end the conversation on the tool card alone. The loop must run on
+// to ask the model for its answer, and deliver that text.
+func TestCitationToolOnlyCallWithoutAnswerContinuesLoop(t *testing.T) {
+	const sid = "citation-tool-no-answer-text"
+	store, runID := newProgressStore(t, sid)
+	ms := newCitationTestStore(t)
+	answer := llm.AssistantMessage([]llm.ContentPart{llm.Text("已提交到 dev：a7a84363")})
+	provider := &streamFailLLM{attempts: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			msg := llm.AssistantMessage(nil,
+				llm.ToolCall{ID: "call-cite", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{
+					Name: memory.MemoryCitationToolName,
+					Arguments: `{"entries":[{"path":"MEMORY.md","line_start":10,"line_end":12,"note":"rule"}],` +
+						`"rollout_ids":["` + citationTestRolloutID + `"]}`},
+				},
+			)
+			return &llm.Result{Message: &msg, StopReason: "stop", Usage: &llm.Usage{OutputTokens: 9}}, nil
+		},
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			if sink != nil && sink.OnDelta != nil {
+				sink.OnDelta("已提交到 dev：a7a84363")
+			}
+			return &llm.Result{Message: &answer, StopReason: "stop", Usage: &llm.Usage{OutputTokens: 6}}, nil
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(provider, toolpkg.NewState(t.TempDir()), "", store, func(context.Context) string { return "kmodel" })
+	if o, ok := w.(*toolOrchestrationLLM); ok {
+		o.memoryStore = ms
+	} else {
+		t.Fatalf("wrapToolOrchestrationLLMWithProgress returned %T", w)
+	}
+	citation := newCitationTestTool(t)
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid),
+		&llm.StreamSink{OnDelta: func(string) {}, OnMessageStop: func() {}},
+	)
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("提交"))}, []*llm.Tool{citation})
+	if err != nil {
+		t.Fatalf("Execute error = %v, want the turn to run on to its answer", err)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2 (a citation-only call with no answer text must not end the turn)", provider.calls)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "已提交到 dev：a7a84363" {
+		t.Fatalf("final result = %+v, want the follow-up answer text", res)
+	}
+	rolesSeen := roles(res.Session)
+	last := res.Session[len(res.Session)-1]
+	if last.Role != llm.RoleAssistant || last.TextContent() != "已提交到 dev：a7a84363" {
+		t.Fatalf("session does not end on the final answer: roles=%v last=%+v", rolesSeen, last)
+	}
+
+	rows, listErr := store.ListAllMessages(context.Background(), sid, 0)
+	if listErr != nil {
+		t.Fatalf("list rows: %v", listErr)
+	}
+	foundAnswer := false
+	for _, row := range rows {
+		if row.Role == llm.RoleAssistant && strings.Contains(row.Content, "已提交到 dev：a7a84363") {
+			foundAnswer = true
+		}
+	}
+	if !foundAnswer {
+		t.Fatalf("the final answer never reached the transcript: %d rows", len(rows))
+	}
+}
+
 // TestCitationToolMixedBatchContinuesTheLoop pins the mixed batch: a citation
 // call beside another tool continues the loop normally, the model sees both
 // results, and the citation entries are already merged on the message that

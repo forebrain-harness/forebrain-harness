@@ -119,9 +119,11 @@ func StoppedCardSaysNothingFacts(f CardFacts) bool {
 // every state and whatever body the step recorded — the files a present_files
 // call handed over are listed once, in the turn's deliverables group under
 // its last words, so the card only says that the delivery happened (owner
-// 2026-12-02). The card itself is never withheld (ToolStepHoldsNoCard).
+// 2026-12-02); a report_memory_citations call's head already names the memory
+// it used, so no citation rows or "(no output)" placeholder go under it.
+// The card itself is never withheld (ToolStepHoldsNoCard).
 func ToolStepHeadOnly(toolName string) bool {
-	return strings.EqualFold(strings.TrimSpace(toolName), "present_files")
+	return strings.EqualFold(strings.TrimSpace(toolName), "present_files") || IsMemoryCitationTool(toolName)
 }
 
 func defaultToolInvocationTarget(title string, meta ToolMeta) string {

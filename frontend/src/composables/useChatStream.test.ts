@@ -4291,11 +4291,14 @@ describe('conversation tool and approval timeline', () => {
     }
   })
 
-  it('marks exactly the delivery card as its head alone', () => {
+  it('marks exactly the delivery and memory citation cards as head-only', () => {
     expect(stepShowsHeadOnly({ toolName: 'present_files' })).toBe(true)
     expect(stepShowsHeadOnly({ toolName: ' Present_Files ' })).toBe(true)
+    expect(stepShowsHeadOnly({ toolName: 'report_memory_citations' })).toBe(true)
+    expect(stepShowsHeadOnly({ toolName: ' Report_Memory_Citations ' })).toBe(true)
     expect(stepShowsHeadOnly({ toolName: 'shell' })).toBe(false)
     expect(stepShowsHeadOnly({ toolName: 'exit_plan_mode' })).toBe(false)
+    expect(stepShowsHeadOnly({ toolName: 'memories_read' })).toBe(false)
     expect(stepShowsHeadOnly({ toolName: '' })).toBe(false)
   })
 
