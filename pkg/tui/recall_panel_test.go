@@ -1,0 +1,675 @@
+package tui
+
+// recall_panel_test.go pins the read-only memory recall overlay and its
+// footer entry (plan 585): the entry's geometry and click, the overlay's list,
+// detail and fallback layouts, the hints, the keyboard and mouse routing, and
+// the fact that nothing in the overlay manages memory.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
+	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/stretchr/testify/require"
+)
+
+// recallTestFixture is one session tree's recall view: four recalled memories
+// (two brought in, two looked up), two of them cited — one with two citation
+// records, one whose cited range could not be vouched for.
+func recallTestFixture() *memory.MemoryRecall {
+	return &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{
+			{
+				ID: "r1", Scope: memory.RecallScopeProject, Path: "memory_summary.md",
+				Kind: memory.RecallKindSummary, Source: memory.RecallSourceInjected, Tokens: 742,
+				FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T09:41:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+				Excerpt:   "## atlas-billing",
+				Snapshot: &memory.RecallSnapshot{StartLine: 1, Lines: []memory.RecallSnapshotLine{
+					{Number: 1, Text: "## atlas-billing"},
+					{Number: 2, Text: "- Every inbound webhook handler checks the tenant-scoped dedupe table."},
+					{Number: 3, Text: "- Retry policy: 3 attempts with exponential backoff."},
+					{Number: 4, Text: "- Prefer small, root-cause patches."},
+				}},
+			},
+			{
+				ID: "r2", Scope: memory.RecallScopeProject,
+				Path: "extensions/ad_hoc/notes/2026-11-04T08-12-09-replay-safe-webhooks.md",
+				Kind: memory.RecallKindNote, Source: memory.RecallSourceInjected, Tokens: 184,
+				FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T09:41:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+				Excerpt:   "Write the dedupe row in the same transaction as the ledger entry.",
+			},
+			{
+				ID: "r3", Scope: memory.RecallScopeGlobal, Path: "MEMORY.md",
+				Kind: memory.RecallKindFile, Source: memory.RecallSourceSearch, Tokens: 316,
+				FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T09:49:00Z", SessionID: "s-sub", Agent: memory.RecallAgentSubagent},
+				Snapshot: &memory.RecallSnapshot{StartLine: 1, Lines: []memory.RecallSnapshotLine{
+					{Number: 1, Text: "# Billing memory"},
+					{Number: 2, Text: "## Retry policy"},
+					{Number: 3, Text: "- Signature failures are terminal."},
+				}},
+			},
+			{
+				ID: "r4", Scope: memory.RecallScopeProject,
+				Path: "rollout_summaries/2026-11-03T16-40-22-CHK9-retry-backoff-test.md",
+				Kind: memory.RecallKindFile, Source: memory.RecallSourceRead, Tokens: 428,
+				FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T09:52:00Z", SessionID: "s-sub", Agent: memory.RecallAgentSubagent},
+				Excerpt:   "Outcome: partial\n- Retry matrix covered 408 and 429.",
+			},
+		},
+		Cited: []memory.CitationRecord{
+			{
+				RecalledID: "r1", Path: "memory_summary.md", LineStart: 2, LineEnd: 2,
+				Note: "Used the tenant-scoped dedupe rule.", At: "2026-12-27T09:58:00Z",
+				SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+				Window: &memory.CitationWindow{StartLine: 2, EndLine: 2, Lines: []memory.RecallSnapshotLine{
+					{Number: 2, Text: "- Every inbound webhook handler checks the tenant-scoped dedupe table."},
+				}},
+			},
+			{
+				RecalledID: "r1", Path: "memory_summary.md", LineStart: 3, LineEnd: 3,
+				Note: "Kept the retry policy as written.", At: "2026-12-27T10:02:00Z",
+				SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+				Window: &memory.CitationWindow{StartLine: 3, EndLine: 3, Lines: []memory.RecallSnapshotLine{
+					{Number: 3, Text: "- Retry policy: 3 attempts with exponential backoff."},
+				}},
+			},
+			{
+				RecalledID: "r3", Path: "MEMORY.md", LineStart: 12, LineEnd: 18,
+				Note: "Confirmed the retry budget.", At: "2026-12-27T10:04:00Z",
+				SessionID: "s-sub", Agent: memory.RecallAgentSubagent, Available: false,
+				UnavailableReason: "cited range falls outside the lines this session was shown",
+			},
+		},
+		Counts: memory.RecallCounts{Recalled: 4, Cited: 2, CitedPercent: 50},
+		Sessions: []memory.SessionRef{
+			{ID: "s-main", Role: memory.RecallRoleMain},
+			{ID: "s-sub", Role: memory.RecallRoleSubagent, Name: "verification"},
+		},
+	}
+}
+
+// recallPanelFor builds the overlay over a recall view, at the list or on one
+// entry's detail.
+func recallPanelFor(recall *memory.MemoryRecall, detail int) *uiPanel {
+	state := newMemoryRecallPanelState(recall)
+	state.detail = detail
+	return &uiPanel{kind: memoryRecallPanelKind, top: true, memoryRecall: state}
+}
+
+// recallPanelLayout lays the overlay out whole at width, keeping the styling so
+// a test can see what is drawn in the accent colour.
+func recallPanelLayout(t *testing.T, panel *uiPanel, width int) panelLayout {
+	t.Helper()
+	p := buildUIPanel(panel, "", width)
+	return p.layout(width, 0, 0, false)
+}
+
+// recallPlainLines is the layout with its styling removed: what the reader
+// reads.
+func recallPlainLines(layout panelLayout) []string {
+	out := make([]string, len(layout.lines))
+	for i, line := range layout.lines {
+		out[i] = stripANSI(line)
+	}
+	return out
+}
+
+// lastField is the last whitespace-separated word of a plain line: a row's
+// trailing kind or mark.
+func lastField(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[len(fields)-1]
+}
+
+// lineWith returns the first plain line containing want, or "".
+func lineWith(lines []string, want string) string {
+	for _, line := range lines {
+		if strings.Contains(line, want) {
+			return line
+		}
+	}
+	return ""
+}
+
+// memoryRecallFooterScreen is a viewport renderer whose footer carries the
+// read-only memories entry: two cited of four recalled, one other agent in the
+// tree.
+func memoryRecallFooterScreen(t *testing.T, width, height int) *Renderer {
+	t.Helper()
+	r := newPlanDrawerScreen(t, width, height)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash", ReasoningEffort: "max"})
+	r.SetComposerTokenStats("", ComposerTokenStats{Active: true, PercentLeft: 75, ContextWindow: 1_000_000})
+	r.SetMemoryRecallCounts(2, 4)
+	r.SetPeerCount(1)
+	repaintPeerPanelScreen(r)
+	return r
+}
+
+// TestMemoryRecallFooterEntryIsDrawnWithItsCounts pins the footer entry: the
+// counts as `memories M/N`, on the footer row, after the effort and before the
+// ⇄ peer count, and the hit zone is exactly the token that was drawn.
+func TestMemoryRecallFooterEntryIsDrawnWithItsCounts(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	span := r.vpMemoriesSpan
+	if span.row < r.vpBodyHeight {
+		t.Fatalf("the memories entry is on row %d, inside the %d-row transcript", span.row, r.vpBodyHeight)
+	}
+	if got, want := memoryRecallSpanCells(r.vpPainted[span.row], span), "memories 2/4"; got != want {
+		t.Fatalf("the entry covers %q, want %q: %q", got, want, r.vpPainted[span.row])
+	}
+	if got := drawnCellAt(r.vpPainted[span.row], span.startCol); got != "m" {
+		t.Fatalf("the entry starts on %q, not the m of memories: %q", got, r.vpPainted[span.row])
+	}
+	if got := drawnCellAt(r.vpPainted[span.row], span.endCol); got != " " {
+		t.Fatalf("the entry runs into %q past the token: %q", got, r.vpPainted[span.row])
+	}
+	footer := stripANSI(r.composerFooterText(120))
+	model, memories, peers := strings.Index(footer, "deepseek-v4.1-flash"), strings.Index(footer, "memories 2/4"), strings.Index(footer, "⇄ 1")
+	if !(model < memories && memories < peers) {
+		t.Fatalf("footer = %q, want the memories count after the model and before the ⇄ count", footer)
+	}
+}
+
+// memoryRecallSpanCells reads the cells a footer span covers off the painted
+// row, the way the reader sees them.
+func memoryRecallSpanCells(row string, span screenSpan) string {
+	var b strings.Builder
+	for col := span.startCol; col < span.endCol; col++ {
+		b.WriteString(drawnCellAt(row, col))
+	}
+	return b.String()
+}
+
+// TestMemoryRecallFooterHiddenWhenNothingRecalled pins the empty case: nothing
+// recalled draws no entry at all, a claimed count with zero recalled anyone is
+// dropped, nothing cited with memories recalled is still an entry, and a
+// subagent's view has no entry of its own.
+func TestMemoryRecallFooterHiddenWhenNothingRecalled(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetMemoryRecallCounts(0, 0)
+	repaintPeerPanelScreen(r)
+	if r.vpMemoriesSpan.row >= 0 {
+		t.Fatalf("nothing recalled registered an entry at %+v", r.vpMemoriesSpan)
+	}
+	if footer := stripANSI(r.composerFooterText(120)); strings.Contains(footer, "memories") {
+		t.Fatalf("footer = %q, want no memories segment", footer)
+	}
+
+	// A contradiction is dropped: a cited count without a recalled one is no
+	// count at all.
+	r.SetMemoryRecallCounts(3, 0)
+	repaintPeerPanelScreen(r)
+	if r.vpMemoriesSpan.row >= 0 {
+		t.Fatalf("a count with nothing recalled registered an entry at %+v", r.vpMemoriesSpan)
+	}
+
+	// Nothing cited but memories recalled is the ordinary new session: the
+	// entry is there and says 0.
+	r.SetMemoryRecallCounts(0, 6)
+	repaintPeerPanelScreen(r)
+	if r.vpMemoriesSpan.row < 0 {
+		t.Fatal("memories recalled with nothing cited registered no entry")
+	}
+	if got := memoryRecallSpanCells(r.vpPainted[r.vpMemoriesSpan.row], r.vpMemoriesSpan); got != "memories 0/6" {
+		t.Fatalf("the entry covers %q, want %q", got, "memories 0/6")
+	}
+
+	// A subagent's view is about that subagent, and has no entry.
+	r.SetActiveView("agent-1")
+	if r.vpMemoriesSpan.row >= 0 {
+		t.Fatalf("the subagent view registered an entry at %+v", r.vpMemoriesSpan)
+	}
+}
+
+// TestMemoryRecallFooterTokenGeometry pins the token reader: the span covers
+// `memories M/N` and nothing around it, and a token the width cut is not an
+// entry.
+func TestMemoryRecallFooterTokenGeometry(t *testing.T) {
+	if _, end, ok := footerMemoriesToken("… memories 1/…"); ok {
+		t.Fatalf("a token the line cut in half registered an entry ending at %d", end)
+	}
+	if _, _, ok := footerMemoriesToken("memories 1/"); ok {
+		t.Fatal("a token with no recalled count registered an entry")
+	}
+	start, end, ok := footerMemoriesToken("m memories 2/12 ")
+	if !ok || start != 2 || end != 2+len("memories 2/12") {
+		t.Fatalf("footerMemoriesToken(m memories 2/12 ) = (%d,%d,%v), want (2,%d,true)", start, end, ok, 2+len("memories 2/12"))
+	}
+	// A path that happens to read `memories `/digits is not a count: the token
+	// needs both figures.
+	if _, _, ok := footerMemoriesToken("agent memories 3/x"); ok {
+		t.Fatal("a non-count across the memories words registered an entry")
+	}
+
+	r := newPlanDrawerScreen(t, 40, 24)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash-extended-preview"})
+	r.SetMemoryRecallCounts(2, 4)
+	repaintPeerPanelScreen(r)
+	if r.vpMemoriesSpan.row >= 0 {
+		t.Fatalf("an entry the 40-column footer cut off registered at %+v", r.vpMemoriesSpan)
+	}
+}
+
+// TestMemoryRecallFooterClickIsTheEntrys pins the gesture: a press on the entry
+// arms it rather than starting a text selection, only a release that lands
+// there reports the click, a single-event click reports it too, and the cells
+// beside it still select text.
+func TestMemoryRecallFooterClickIsTheEntrys(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	span := r.vpMemoriesSpan
+	col, row := span.startCol+1, span.row
+
+	r.ViewportSelectStart(col, row)
+	if r.selectStartRow >= 0 {
+		t.Fatalf("pressing the memories entry started a text selection at row %d", r.selectStartRow)
+	}
+	if !r.vpPress.onMemoryRecall {
+		t.Fatal("pressing the memories entry did not arm the entry")
+	}
+	click := r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: col, mouseRow: row})
+	if !click.memoryRecall {
+		t.Fatalf("releasing on the entry reported %+v, want the entry's click", click)
+	}
+	if click.peerCount {
+		t.Fatalf("releasing on the memories entry reported the ⇄ click too: %+v", click)
+	}
+
+	// A release past the token is not the entry's click.
+	r.ViewportSelectStart(col, row)
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: span.endCol, mouseRow: row})
+	if click.memoryRecall {
+		t.Fatalf("a release past the token reported %+v, want no entry click", click)
+	}
+
+	// A click reported as one event reaches the entry too.
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseClick, mouseCol: span.startCol + 1, mouseRow: row})
+	if !click.memoryRecall {
+		t.Fatalf("a click on the memories entry reported %+v, want the entry's click", click)
+	}
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseClick, mouseCol: 2, mouseRow: row})
+	if click.memoryRecall {
+		t.Fatalf("a click beside the memories entry reported %+v, want no entry click", click)
+	}
+
+	// The footer's other cells still select text.
+	r.ViewportSelectStart(4, row)
+	if r.selectStartRow < 0 {
+		t.Fatal("pressing the footer beside the memories entry started no selection")
+	}
+	r.mu.Lock()
+	r.selectClearLocked()
+	r.mu.Unlock()
+}
+
+// TestMemoryRecallOverlayOpensFromFooterClick pins the click's outcome: the run
+// loop opens the read-only overlay when the session answers for the recall, and
+// opens nothing when nothing was recalled.
+func TestMemoryRecallOverlayOpensFromFooterClick(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+
+	r := memoryRecallFooterScreen(t, 120, 40)
+	session := &fakeSession{memoryRecall: recallTestFixture()}
+	state := &streamState{session: session, sessionID: "s-main"}
+	span := r.vpMemoriesSpan
+	state.handleMouse(r, inputEvent{kind: inputEventMousePress, mouseCol: span.startCol, mouseRow: span.row})
+	state.handleMouse(r, inputEvent{kind: inputEventMouseRelease, mouseCol: span.startCol, mouseRow: span.row})
+	if state.panel == nil || state.panel.kind != memoryRecallPanelKind {
+		t.Fatalf("clicking the memories entry opened %+v, want the recall overlay", state.panel)
+	}
+	if state.panel.memoryRecall == nil || state.panel.memoryRecall.recall == nil {
+		t.Fatal("the overlay opened without the collector's recall view")
+	}
+	if got := state.panel.memoryRecall.recall.Counts.Recalled; got != 4 {
+		t.Fatalf("the overlay opened over %d recalled entries, want the session's 4", got)
+	}
+
+	// A session with nothing recalled opens nothing: the footer shows no entry
+	// to click, and there would be nothing to show.
+	empty := recallTestFixture()
+	empty.Recalled, empty.Cited, empty.Counts = nil, nil, memory.RecallCounts{}
+	state.panel = nil
+	state.session = &fakeSession{memoryRecall: empty}
+	openMemoryRecallPanel(r, state)
+	if state.panel != nil {
+		t.Fatalf("nothing recalled still opened %+v", state.panel)
+	}
+}
+
+// TestMemoryRecallPanelListShowsCountsGroupsAndCited pins the list layout: the
+// title alone, the summary figures, the two groups, each row's scope, short
+// path, auto-entry kind and cited mark, and nothing the prototype does not say.
+func TestMemoryRecallPanelListShowsCountsGroupsAndCited(t *testing.T) {
+	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), -1), 100)
+	lines := recallPlainLines(layout)
+
+	require.Equal(t, "  Memory recall", lines[0])
+	require.NotContains(t, strings.Join(lines, "\n"), "This session")
+	stats := lineWith(lines, "2 cited")
+	require.Contains(t, stats, "2 cited / 4 recalled")
+	require.Contains(t, stats, "50% cited")
+	require.Contains(t, lineWith(lines, "Brought in automatically"), "Brought in automatically")
+	require.Contains(t, lineWith(lines, "Looked up by the model"), "Looked up by the model")
+
+	// A brought-in entry names its kind and its cited mark; the timestamp of a
+	// generated note is dropped from the row's path.
+	summary := lineWith(lines, "memory_summary.md")
+	require.Contains(t, summary, "project")
+	require.Contains(t, summary, "summary")
+	require.Contains(t, summary, "cited")
+	note := lineWith(lines, "webhooks.md")
+	require.Contains(t, note, "extensions/ad_hoc")
+	require.Contains(t, note, "…", "a note path too long for the column is elided, never wrapped")
+	require.Equal(t, "note", lastField(note))
+	require.NotContains(t, note, "cited")
+
+	// A looked-up entry names no kind — its group heading says how it arrived —
+	// and still marks that the model cited it.
+	looked := lineWith(lines, "MEMORY.md")
+	require.Contains(t, looked, "global")
+	require.Contains(t, looked, "cited")
+	require.NotContains(t, looked, "file")
+	summaryRow := lineWith(lines, "test.md")
+	require.Contains(t, summaryRow, "rollout_summaries")
+	require.Len(t, strings.Fields(summaryRow), 2, "a looked-up, uncited row carries its scope and path and nothing else")
+
+	// A trimmed entry counts and reads like any other: nothing says partial or
+	// truncated anywhere on the panel.
+	body := strings.Join(lines, "\n")
+	for _, absent := range []string{"partial", "Partial", "truncated", "Truncated", "looked up"} {
+		require.NotContains(t, body, absent)
+	}
+	// The only "automatically" on the panel is its group heading: no row
+	// carries its own arrival label.
+	require.Equal(t, 1, strings.Count(body, "automatically"))
+	require.Equal(t, "  ↑/↓ to navigate enter to open esc to close", lines[len(lines)-1])
+}
+
+// TestMemoryRecallPanelDetailHighlightsCitedRange pins the cited detail: the
+// path, the entry's own meta, the source window as the file numbers it, the
+// cited lines highlighted and nothing else, the citation records, and the
+// hint for an entry with more than one citation.
+func TestMemoryRecallPanelDetailHighlightsCitedRange(t *testing.T) {
+	// The highlight is a colour: the panel's styles only emit one when the
+	// terminal profile can show it.
+	useANSI256ColorProfile(t)
+	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), 0), 100)
+	lines := recallPlainLines(layout)
+
+	require.Equal(t, "  memory_summary.md", lines[2])
+	meta := lines[3]
+	require.Contains(t, meta, "project")
+	require.Contains(t, meta, "brought in")
+	require.Contains(t, meta, "742 tokens")
+	require.Contains(t, meta, "main")
+
+	source := lineWith(lines, "Source")
+	require.Contains(t, source, "line 2")
+	// The cited line is drawn in the accent treatment; the lines around it are
+	// not, and each carries its absolute file number.
+	var cited, plain string
+	for i, line := range layout.lines {
+		switch {
+		case strings.Contains(line, "Every inbound webhook handler"):
+			cited = line
+		case strings.Contains(line, "Retry policy: 3 attempts"):
+			plain = line
+		}
+		_ = i
+	}
+	require.Contains(t, cited, panelTitleStyle.Render("2  - Every inbound webhook handler checks the tenant-scoped dedupe table."))
+	require.NotContains(t, plain, panelTitleStyle.Render("3"))
+	require.Contains(t, plain, panelGlyphStyle.Render("3")+"  - Retry policy: 3 attempts with exponential backoff.")
+	require.Contains(t, lineWith(lines, "Cited 2×"), "Cited 2×")
+	require.Contains(t, lineWith(lines, "Used the tenant-scoped dedupe rule."), "“Used the tenant-scoped dedupe rule.”")
+	require.Contains(t, lineWith(lines, "Kept the retry policy as written."), "“Kept the retry policy as written.”")
+	require.Equal(t, "  ←/→ citation esc to go back", lines[len(lines)-1])
+}
+
+// TestMemoryRecallPanelDetailUnavailableRangeIsHonest pins the fallback: a
+// citation the collector could not vouch for says so and draws no numbered
+// line, and the record itself is still listed.
+func TestMemoryRecallPanelDetailUnavailableRangeIsHonest(t *testing.T) {
+	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), 2), 100)
+	lines := recallPlainLines(layout)
+
+	require.Contains(t, lineWith(lines, "Location not recorded"), "Location not recorded. No highlight available.")
+	require.NotContains(t, strings.Join(lines, "\n"), "Signature failures are terminal")
+	require.Contains(t, lineWith(lines, "Confirmed the retry budget."), "“Confirmed the retry budget.”")
+	// Its one citation needs no switch hint.
+	require.Equal(t, "  esc to go back", lines[len(lines)-1])
+}
+
+// TestMemoryRecallPanelUncitedEntryShowsSnapshotAndHonestLine pins the uncited
+// detail: what the model was shown, named Snapshot for a brought-in entry and
+// Result for a looked-up one, plus the one honest sentence about a memory
+// nobody cited — never a list-level verdict.
+func TestMemoryRecallPanelUncitedEntryShowsSnapshotAndHonestLine(t *testing.T) {
+	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), 1), 100)
+	lines := recallPlainLines(layout)
+	require.Contains(t, lineWith(lines, "Snapshot"), "Snapshot")
+	require.Contains(t, lineWith(lines, "Write the dedupe row in the same transaction"), "Write the dedupe row in the same transaction")
+	require.Contains(t, lineWith(lines, "Not cited."), "Not cited. It may be unused — or simply not reported.")
+	require.Equal(t, "  esc to go back", lines[len(lines)-1])
+
+	looked := recallPlainLines(recallPanelLayout(t, recallPanelFor(recallTestFixture(), 3), 100))
+	require.Contains(t, lineWith(looked, "Result"), "Result")
+	require.Contains(t, lineWith(looked, "Outcome: partial"), "Outcome: partial")
+	require.Contains(t, lineWith(looked, "Not cited."), "Not cited. It may be unused — or simply not reported.")
+}
+
+// TestMemoryRecallPanelKeyboardAndClickRouting pins the interactions: arrows
+// move the list cursor, Enter opens the entry, ←/→ switch the citation the
+// detail highlights, Esc backs out one level and closes from the list, and a
+// click on a row does what Enter does.
+func TestMemoryRecallPanelKeyboardAndClickRouting(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := newPlanDrawerScreen(t, 120, 40)
+	panel := recallPanelFor(recallTestFixture(), -1)
+	state := &streamState{panel: panel}
+	key := func(hotkey inputHotkey) bool {
+		return handleUIPanelKey(r, state, inputEvent{kind: inputEventHotkey, hotkey: hotkey})
+	}
+
+	require.Equal(t, 0, panel.cursor)
+	if !key(hotkeyOverlayDown) || panel.cursor != 1 {
+		t.Fatalf("↓ left the list cursor on %d, want 1", panel.cursor)
+	}
+	require.True(t, key(hotkeyOverlayDown))
+	require.True(t, key(hotkeyOverlayUp))
+	require.Equal(t, 1, panel.cursor, "↑ moved the cursor back to 1")
+	require.True(t, key(hotkeyOverlayUp))
+	require.Equal(t, 0, panel.cursor)
+	require.Equal(t, -1, panel.memoryRecall.detail, "moving the cursor must not open an entry")
+
+	// Enter opens the entry the cursor is on, its cursor on the first citation.
+	require.True(t, key(hotkeyPanelAccept))
+	require.Equal(t, 0, panel.memoryRecall.detail)
+	require.Equal(t, 0, panel.cursor)
+
+	// → and ← switch between the two citations of that entry, wrapping.
+	require.True(t, key(hotkeyPanelRight))
+	require.Equal(t, 1, panel.cursor)
+	lines := recallPlainLines(recallPanelLayout(t, panel, 100))
+	require.Contains(t, lineWith(lines, "Source"), "line 3")
+	require.True(t, key(hotkeyPanelRight))
+	require.Equal(t, 0, panel.cursor, "→ wraps onto the first citation")
+	require.True(t, key(hotkeyPanelLeft))
+	require.Equal(t, 1, panel.cursor)
+
+	// Esc leaves the detail for the list, the cursor on the entry it showed.
+	require.True(t, key(hotkeyEscapeInterrupt))
+	require.Equal(t, -1, panel.memoryRecall.detail)
+	require.Equal(t, 0, panel.cursor)
+	// Esc on the list closes the overlay.
+	require.False(t, key(hotkeyEscapeInterrupt))
+
+	// A click on a list row opens that entry; a click on a citation row
+	// highlights it.
+	state.applyPanelAction(r, memoryRecallClickAction(memoryRecallEntryAction, 2))
+	require.Equal(t, 2, panel.memoryRecall.detail)
+	require.Equal(t, 0, panel.cursor)
+	state.applyPanelAction(r, memoryRecallClickAction(memoryRecallCitationAction, 0))
+	require.Equal(t, 0, panel.cursor)
+
+	// The rows the panel marks clickable are the rows the cursor rides.
+	hits := 0
+	for _, hit := range recallPanelLayout(t, recallPanelFor(recallTestFixture(), -1), 100).hits {
+		if strings.HasPrefix(hit.action, memoryRecallEntryAction) {
+			hits++
+		}
+	}
+	require.Equal(t, 4, hits, "one clickable region per recalled memory")
+}
+
+// TestMemoryRecallPanelTrimmedEntryCountsWithoutMarker pins what a budget-cut
+// entry looks like: the collector keeps the lines the model was shown with
+// their absolute file numbers, so the row counts like any other, the list says
+// nothing about a cut, and the source block shows the jump in line numbers as
+// the jump it is rather than as a truncation marker.
+func TestMemoryRecallPanelTrimmedEntryCountsWithoutMarker(t *testing.T) {
+	recall := &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{{
+			ID: "r1", Scope: memory.RecallScopeProject, Path: "MEMORY.md",
+			Kind: memory.RecallKindFile, Source: memory.RecallSourceInjected, Tokens: 120,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T09:41:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+			Snapshot: &memory.RecallSnapshot{StartLine: 1, Lines: []memory.RecallSnapshotLine{
+				{Number: 1, Text: "head of the core file"},
+				{Number: 2, Text: "second head line"},
+				{Number: 40, Text: "tail line the model also saw"},
+				{Number: 41, Text: "last tail line"},
+			}},
+		}},
+		Cited: []memory.CitationRecord{{
+			RecalledID: "r1", Path: "MEMORY.md", LineStart: 40, LineEnd: 41,
+			Note: "Used the tail rule.", At: "2026-12-27T09:58:00Z",
+			SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+			Window: &memory.CitationWindow{StartLine: 40, EndLine: 41, Lines: []memory.RecallSnapshotLine{
+				{Number: 40, Text: "tail line the model also saw"},
+				{Number: 41, Text: "last tail line"},
+			}},
+		}},
+		Counts:   memory.RecallCounts{Recalled: 1, Cited: 1, CitedPercent: 100},
+		Sessions: []memory.SessionRef{{ID: "s-main", Role: memory.RecallRoleMain}},
+	}
+
+	useANSI256ColorProfile(t)
+	list := recallPlainLines(recallPanelLayout(t, recallPanelFor(recall, -1), 100))
+	require.Contains(t, lineWith(list, "1 cited / 1 recalled"), "100% cited")
+	for _, line := range list {
+		require.NotContains(t, line, "truncated")
+		require.NotContains(t, line, "partial")
+		require.NotContains(t, line, "…", "a cut entry carries no marker of its own")
+	}
+
+	// The source block numbers the lines as the file does — the jump from 2 to
+	// 40 is the budget cut, shown as the numbers the model was given, never as
+	// a truncation marker.
+	detail := recallPlainLines(recallPanelLayout(t, recallPanelFor(recall, 0), 100))
+	require.Contains(t, detail[2], "MEMORY.md")
+	require.Contains(t, lineWith(detail, "Source"), "lines 40-41")
+	require.Contains(t, lineWith(detail, "tail line the model also saw"), "40  tail line the model also saw")
+	require.Contains(t, lineWith(detail, "last tail line"), "41  last tail line")
+	require.NotContains(t, lineWith(detail, "head of the core file"), "head of the core file")
+	for _, line := range detail {
+		require.NotContains(t, line, "truncated")
+	}
+}
+
+// TestMemoryRecallPanelOffersNoManagementActions pins the surface's boundary:
+// the overlay is read-only, so no row, hint or line offers to edit, delete,
+// reset or otherwise manage memory, and /memories is not linked from it.
+func TestMemoryRecallPanelOffersNoManagementActions(t *testing.T) {
+	panels := []*uiPanel{
+		recallPanelFor(recallTestFixture(), -1),
+		recallPanelFor(recallTestFixture(), 0),
+		recallPanelFor(recallTestFixture(), 1),
+		recallPanelFor(recallTestFixture(), 2),
+	}
+	for _, label := range []string{"Manage", "/memories", "Delete", "Reset", "Edit", "Toggle", "Clear", "Back", "Go back"} {
+		for _, panel := range panels {
+			for _, line := range recallPlainLines(recallPanelLayout(t, panel, 100)) {
+				require.NotContains(t, line, label, "the read-only recall overlay must not offer %q", label)
+			}
+		}
+	}
+}
+
+// TestMemoryRecallChatSessionReadsTheCollector drives the real ChatSession
+// implementation over a real store and a real agent workspace: the frozen
+// manifest's entries are the recalled memories, the persisted citation is the
+// cited one, and the footer the refresh paints states those figures.
+func TestMemoryRecallChatSessionReadsTheCollector(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	cwd := t.TempDir()
+	projectKey, ok := memory.ProjectKey(cwd), true
+	_ = ok
+	runner := &run.Runner{Deps: &run.Deps{Home: home, WorkspaceRoot: filepath.Join(home, "workspace"), ProjectKey: projectKey}}
+	session := sessionEnv{Home: home, SQL: db, SessStore: store, Runner: runner}.session()
+
+	roots, err := memory.ResolveRootsForAgent(strings.TrimSpace(runner.StateRoot()))
+	require.NoError(t, err)
+	scope, ok := memory.ProjectScope(projectKey)
+	require.True(t, ok, "the fixture project key must resolve")
+	require.NoError(t, os.MkdirAll(roots.Scope(scope).MemoryRoot, 0o755))
+	require.NoError(t, store.EnsureAt(ctx, "s-main", "Main", state.SessionBirth{Cwd: cwd}))
+
+	manifest := memory.InstructionManifest{Entries: []memory.ManifestEntry{
+		{
+			Scope: memory.RecallScopeProject, Path: "memory_summary.md",
+			Kind: memory.RecallKindSummary, Source: memory.RecallSourceInjected,
+			Snapshot: &memory.RecallSnapshot{StartLine: 1, Lines: []memory.RecallSnapshotLine{
+				{Number: 1, Text: "line one"}, {Number: 2, Text: "line two"},
+			}},
+		},
+		{
+			Scope: memory.RecallScopeProject, Path: "MEMORY.md",
+			Kind: memory.RecallKindFile, Source: memory.RecallSourceInjected,
+			Snapshot: &memory.RecallSnapshot{StartLine: 1, Lines: []memory.RecallSnapshotLine{
+				{Number: 1, Text: "core line"},
+			}},
+		},
+	}}
+	encoded, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	key := memory.MemoryInstructionStateKey + "|rc0|" + projectKey
+	_, frozen, err := store.FreezeSessionPromptStateWithManifest(ctx, "s-main", key, "instruction", key+memory.MemoryInstructionManifestSuffix, string(encoded))
+	require.NoError(t, err)
+	require.True(t, frozen)
+
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	msg.MemoryCitation = &llm.MemoryCitation{Entries: []llm.MemoryCitationEntry{
+		{Path: "memory_summary.md", LineStart: 1, LineEnd: 1, Note: "used line one"},
+	}}
+	parts := state.MessagePartsJSON(msg, msg.TextContent())
+	_, err = store.AppendStructuredMessageForRun(ctx, "s-main", "", strings.TrimSpace(msg.Role), msg.TextContent(), "", parts, "", "", "", "", state.MessageExecTiming{})
+	require.NoError(t, err)
+
+	recall, err := session.MemoryRecall(ctx, "s-main")
+	require.NoError(t, err)
+	require.Equal(t, 2, recall.Counts.Recalled)
+	require.Equal(t, 1, recall.Counts.Cited)
+	require.Equal(t, 50, recall.Counts.CitedPercent)
+
+	renderer := newPlanDrawerScreen(t, 140, 40)
+	renderer.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	refreshMemoryRecallFooter(renderer, session, "s-main")
+	repaintPeerPanelScreen(renderer)
+	require.Contains(t, stripANSI(renderer.composerFooterText(140)), "memories 1/2")
+	require.GreaterOrEqual(t, renderer.vpMemoriesSpan.row, 0)
+}

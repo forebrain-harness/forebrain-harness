@@ -747,9 +747,13 @@ type fakeSession struct {
 	// memRoots, when set, backs the MemoryLibrary methods on a real temporary
 	// library through the shared memory.FileService; memProjectKey is the
 	// project scope's key and memResets records every ResetMemories scope.
-	memRoots           *memory.Roots
-	memProjectKey      string
-	memResets          []string
+	memRoots      *memory.Roots
+	memProjectKey string
+	memResets     []string
+	// memoryRecall is the recall view MemoryRecall answers with, and
+	// memoryRecallCalls counts the reads (plan 585).
+	memoryRecall       *memory.MemoryRecall
+	memoryRecallCalls  int
 	browseState        RendererBrowseState
 	browseFound        bool
 	savedBrowseSession string
@@ -1534,6 +1538,13 @@ func (f *fakeSession) NewMemoryNoteRelPath(scope, title string) (string, error) 
 		return "", err
 	}
 	return memory.FileService{}.NewNoteRelPath(fileScope, title, time.Now())
+}
+
+// MemoryRecall answers the footer's and the overlay's recall read with the
+// fixture the test set, recording that it was asked.
+func (f *fakeSession) MemoryRecall(_ context.Context, _ string) (*memory.MemoryRecall, error) {
+	f.memoryRecallCalls++
+	return f.memoryRecall, nil
 }
 
 func (f *fakeSession) ResetMemories(_ context.Context, scope string) error {

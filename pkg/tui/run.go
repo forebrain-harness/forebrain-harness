@@ -150,6 +150,9 @@ func Run(ctx context.Context, opts Options) error {
 		ModelRowID:      opts.Session.CurrentModelRowID(),
 	})
 	renderer.SetComposerTokenStats("", measuredComposerTokenStats(opts.Session, initialSessionID))
+	// A resumed conversation's footer shows the memory recall counts of the
+	// session it opened, read before the first paint (plan 585).
+	refreshMemoryRecallFooter(renderer, opts.Session, initialSessionID)
 	// features.copy_on_select is a renderer flag the session's composed
 	// configuration seeds once here; later changes arrive through
 	// CopyOnSelectMsg at the turn boundaries. The optional assertion keeps a
@@ -3016,6 +3019,12 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 		openPeerTreePanel(renderer, s)
 		return
 	}
+	if s != nil && click.memoryRecall {
+		// The footer's read-only memories entry opens the recall overlay the
+		// same way (plan 585).
+		openMemoryRecallPanel(renderer, s)
+		return
+	}
 	if s != nil && renderer.ActiveView() != before {
 		renderComposerWithState(renderer, s)
 	}
@@ -3027,6 +3036,13 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 // clicked row's anchor and closes (plan 549).
 func (s *streamState) applyPanelAction(renderer *Renderer, action string) {
 	if s == nil || s.panel == nil {
+		return
+	}
+	if s.panel.kind == memoryRecallPanelKind {
+		// A click on a row is that row's: a list row opens its detail the way
+		// Enter does, a citation row highlights the window it names.
+		applyMemoryRecallClick(s.panel, action)
+		drawUIPanel(renderer, s)
 		return
 	}
 	if s.panel.kind == "anchors" {
@@ -6501,6 +6517,10 @@ func refreshSessionFooter(renderer *Renderer, session Session, sessionID string)
 		Directory:       footer.Directory,
 		ModelRowID:      row,
 	})
+	// The footer's memories entry is read from this session tree's persisted
+	// rows, so it moves with them: a session load and the two ends of a turn
+	// are exactly when those rows can have changed (plan 585).
+	refreshMemoryRecallFooter(renderer, session, sessionID)
 	if !modelMoved {
 		return
 	}
@@ -7047,7 +7067,7 @@ const uiPanelPageRows = 10
 // notifications keep flowing (so the transcript above keeps streaming), and
 // the panel yields the moment an approval or question needs the composer area.
 type uiPanel struct {
-	kind string // "status" | "mcp" | "lsp" | "peers" | "processes" | "anchors" | "shortcut"
+	kind string // "status" | "mcp" | "lsp" | "peers" | "processes" | "anchors" | "shortcut" | "memory-recall"
 	tab  int    // status: 0 = Status, 1 = Usage; shortcut: the group shown
 	// tabCount is the number of tabs switchTab cycles; 0 means the status
 	// default of 2. The /shortcut panel sets it to len(shortcutGroups).
@@ -7107,6 +7127,10 @@ type uiPanel struct {
 	// one, so a mismatched list closes without jumping.
 	anchors     []anchorEntry
 	anchorsView string
+	// memoryRecall is the read-only memory recall overlay's own state (plan
+	// 585): the collector's answer, the list order and the open entry. Nil on
+	// every other panel.
+	memoryRecall *memoryRecallPanelState
 }
 
 // panelAuthFlow is one OAuth flow started from the panel.
@@ -7405,6 +7429,11 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 			panel.btw.step(panel, 1)
 			return true
 		}
+		if panel.kind == memoryRecallPanelKind {
+			// ← is the previous citation of the open entry (plan 585).
+			panel.memoryRecall.stepCitation(panel, -1)
+			return true
+		}
 		if panel.kind == "status" || panel.kind == "shortcut" {
 			panel.switchTab(-1)
 			return true
@@ -7412,6 +7441,13 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		panel.back()
 		return true
 	case hotkeyPanelRight, hotkeyPanelTab:
+		if panel.kind == memoryRecallPanelKind {
+			// → is the next citation; Tab does nothing here.
+			if ev.hotkey == hotkeyPanelRight {
+				panel.memoryRecall.stepCitation(panel, 1)
+			}
+			return true
+		}
 		if panel.kind == "btw" {
 			if ev.hotkey == hotkeyPanelTab {
 				panel.btw.toggleActions(panel)
@@ -7468,6 +7504,10 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 func (panel *uiPanel) back() bool {
 	if panel.kind == "btw" {
 		return panel.btwBack()
+	}
+	if panel.kind == memoryRecallPanelKind {
+		// Esc leaves the detail for the list; on the list it closes.
+		return panel.memoryRecall.back(panel)
 	}
 	if panel.kind == "processes" {
 		switch panel.page {
@@ -7557,6 +7597,12 @@ func clampInt(v, lo, hi int) int {
 // panelAccept runs the highlighted row's action on the mcp, lsp or processes
 // panel.
 func panelAccept(panel *uiPanel) {
+	if panel.kind == memoryRecallPanelKind {
+		// Enter on a citation row is the citation switch itself: nothing else
+		// to open from the detail.
+		panel.memoryRecall.accept(panel)
+		return
+	}
 	if panel.kind == "lsp" {
 		panelAcceptLSP(panel)
 		return
@@ -7849,6 +7895,9 @@ func panelSelectableRows(panel *uiPanel) []panelRow {
 	}
 	if panel.kind == "anchors" {
 		return anchorsPanelRows(panel)
+	}
+	if panel.kind == memoryRecallPanelKind {
+		return memoryRecallRows(panel)
 	}
 	if panel.inv == nil {
 		return nil

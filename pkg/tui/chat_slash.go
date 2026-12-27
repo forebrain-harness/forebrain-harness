@@ -1437,6 +1437,29 @@ func (s *ChatSession) HandleMemoriesSlash(ctx context.Context, sessionID, channe
 	return "Open memory settings to switch memory on or off.", true
 }
 
+// MemoryRecall is this session tree's memory recall view — what entered the
+// model context and what the model cited — collected from the persisted rows
+// by the shared collector the gateway also runs, so the TUI's numbers and the
+// API's cannot drift. It reads nothing live: every snapshot comes from what
+// the model was shown. Read-only: no memory file is opened for writing here.
+func (s *ChatSession) MemoryRecall(ctx context.Context, sessionID string) (*memory.MemoryRecall, error) {
+	if s == nil || s.sessStore() == nil || s.runner() == nil {
+		return nil, fmt.Errorf("memory recall unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	roots, err := memory.ResolveRootsForAgent(strings.TrimSpace(s.runner().StateRoot()))
+	if err != nil {
+		return nil, err
+	}
+	collector, err := memory.NewRecallCollector(s.sessStore(), roots)
+	if err != nil {
+		return nil, err
+	}
+	return collector.Collect(ctx, strings.TrimSpace(sessionID))
+}
+
 // The session's MemoryLibrary implementation backs the /memories panel with
 // the shared memory.FileService, so the panel and the gateway's file
 // endpoints state the safety rules once. scope is "project" or "global":

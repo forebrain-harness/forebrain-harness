@@ -4391,6 +4391,11 @@ type composerBlock struct {
 	hasPeer            bool
 	peerRow            int
 	peerStart, peerEnd int
+	// hasMemories says the same for the footer's read-only `memories M/N`
+	// entry: memRow is its row, memStart/memEnd its display columns.
+	hasMemories      bool
+	memRow           int
+	memStart, memEnd int
 }
 
 // progressScreenSpan maps the progress token to the screen cell it was painted
@@ -4420,6 +4425,19 @@ func (b composerBlock) peerScreenSpan(bodyHeight int) screenSpan {
 		return screenSpan{row: -1}
 	}
 	return screenSpan{row: bodyHeight + visible, startCol: b.peerStart, endCol: b.peerEnd}
+}
+
+// memoriesScreenSpan maps the footer's read-only `memories M/N` entry to the
+// screen cell it was painted on, the way peerScreenSpan does for the ⇄ count.
+func (b composerBlock) memoriesScreenSpan(bodyHeight int) screenSpan {
+	if !b.hasMemories {
+		return screenSpan{row: -1}
+	}
+	visible := b.memRow - b.scrollOffset
+	if visible < 0 || visible >= len(b.lines) {
+		return screenSpan{row: -1}
+	}
+	return screenSpan{row: bodyHeight + visible, startCol: b.memStart, endCol: b.memEnd}
 }
 
 // composerTextArea records where a composerBlock renders the composer buffer.
@@ -4587,17 +4605,17 @@ func (r *Renderer) buildComposerBlock(cs ComposerRenderState, termWidth int) com
 	composerText := composerDisplayText(cs.Text)
 	statusText := strings.TrimSpace(r.transientStatusTextLocked())
 
-	footerText, peerStart, peerEnd, peerShown := r.composerFooterLine(termWidth)
+	footerText, footerToks := r.composerFooterLine(termWidth)
 	if cs.ReadOnly {
-		return r.buildReadOnlyComposerBlock(cs, statusText, footerText, peerStart, peerEnd, peerShown, termWidth)
+		return r.buildReadOnlyComposerBlock(cs, statusText, footerText, footerToks, termWidth)
 	}
 	previewLines := formatComposerPendingInputPreview(cs.PendingInput, termWidth)
 
 	slashMode := strings.HasPrefix(composerText, "/")
 	if slashMode {
-		return r.buildSlashComposerBlock(cs, composerText, statusText, footerText, peerStart, peerEnd, peerShown, previewLines, cs.OverlayRows, termWidth)
+		return r.buildSlashComposerBlock(cs, composerText, statusText, footerText, footerToks, previewLines, cs.OverlayRows, termWidth)
 	}
-	return r.buildNormalComposerBlock(cs, composerText, statusText, footerText, peerStart, peerEnd, peerShown, previewLines, cs.OverlayRows, cs.AgentRoster, termWidth)
+	return r.buildNormalComposerBlock(cs, composerText, statusText, footerText, footerToks, previewLines, cs.OverlayRows, cs.AgentRoster, termWidth)
 }
 
 // buildReadOnlyComposerBlock lays out a composer that takes no input: the status
@@ -4608,7 +4626,7 @@ func (r *Renderer) buildComposerBlock(cs ComposerRenderState, termWidth int) com
 // subagent's view is read-only exactly while that subagent is idle (owner,
 // 2026-10-26): an idle subagent belongs to the agent that dispatched it, and the
 // view still has to say which one it shows and how to leave.
-func (r *Renderer) buildReadOnlyComposerBlock(cs ComposerRenderState, statusText, footerText string, peerStart, peerEnd int, peerShown bool, termWidth int) composerBlock {
+func (r *Renderer) buildReadOnlyComposerBlock(cs ComposerRenderState, statusText, footerText string, toks footerTokens, termWidth int) composerBlock {
 	lines := make([]string, 0, 4)
 	hasProgress, progressRow, progressStart, progressEnd := false, -1, 0, 0
 	if statusText != "" {
@@ -4630,10 +4648,14 @@ func (r *Renderer) buildReadOnlyComposerBlock(cs ComposerRenderState, statusText
 		lines = append(lines, hint...)
 	}
 	hasPeer, peerRow := false, 0
+	hasMemories, memRow := false, 0
 	if len(cs.OverlayRows) == 0 {
 		lines = append(lines, sharedBlockFooterStyle+footerText+sharedBlockReset)
-		if peerShown {
+		if toks.peerShown {
 			hasPeer, peerRow = true, len(lines)-1
+		}
+		if toks.memoriesShown {
+			hasMemories, memRow = true, len(lines)-1
 		}
 	}
 	if len(cs.OverlayRows) > 0 {
@@ -4644,20 +4666,33 @@ func (r *Renderer) buildReadOnlyComposerBlock(cs ComposerRenderState, statusText
 	}
 	// No caret: there is no text to place it in.
 	return composerBlock{lines: lines, cursorRow: -1, hasProgress: hasProgress, progressRow: progressRow, progressStart: progressStart, progressEnd: progressEnd,
-		hasPeer: hasPeer, peerRow: peerRow, peerStart: peerStart, peerEnd: peerEnd}
+		hasPeer: hasPeer, peerRow: peerRow, peerStart: toks.peerStart, peerEnd: toks.peerEnd,
+		hasMemories: hasMemories, memRow: memRow, memStart: toks.memoriesStart, memEnd: toks.memoriesEnd}
 }
 
 // composerFooterText is the footer line as it is drawn, without the geometry of
 // the ⇄ N entry on it: every reader that only wants the words (the footer's own
 // tests, the subagent view's footer) says so here.
 func (r *Renderer) composerFooterText(termWidth int) string {
-	text, _, _, _ := r.composerFooterLine(termWidth)
+	text, _ := r.composerFooterLine(termWidth)
 	return text
 }
 
-// composerFooterLine is the footer line plus where its ⇄ N entry landed on it:
-// the token's display columns, and whether it is there at all.
-func (r *Renderer) composerFooterLine(termWidth int) (text string, peerStart, peerEnd int, peerShown bool) {
+// footerTokens locates the footer's two clickable entries on the final
+// rendered line: the ⇄ N peer count and the read-only `memories M/N` recall
+// entry, each as a display-column span. An entry that is not on the line —
+// nothing to count, or the terminal width cut it — is not shown.
+type footerTokens struct {
+	peerStart, peerEnd         int
+	peerShown                  bool
+	memoriesStart, memoriesEnd int
+	memoriesShown              bool
+}
+
+// composerFooterLine is the footer line plus where its clickable entries landed
+// on it: the ⇄ N token's display columns and whether it is there at all, and
+// the same for the read-only memories entry.
+func (r *Renderer) composerFooterLine(termWidth int) (text string, tokens footerTokens) {
 	left, right := r.composerFooterSidesLocked()
 	if r.ctrlCExitHint {
 		left = ctrlCExitHintText
@@ -4672,8 +4707,46 @@ func (r *Renderer) composerFooterLine(termWidth int) (text string, peerStart, pe
 		}
 		left = layoutComposerFooter(left, right, footerMaxWidth)
 	}
-	peerStart, peerEnd, peerShown = footerPeerToken(left)
-	return left, peerStart, peerEnd, peerShown
+	tokens.peerStart, tokens.peerEnd, tokens.peerShown = footerPeerToken(left)
+	tokens.memoriesStart, tokens.memoriesEnd, tokens.memoriesShown = footerMemoriesToken(left)
+	return left, tokens
+}
+
+// memoriesFooterToken is the footer segment's own leading words
+// (memoryRecallFooterSegment); nothing else on the line carries them.
+const memoriesFooterToken = "memories "
+
+// footerMemoriesToken locates the read-only `memories M/N` entry in a rendered
+// footer line's plain text and returns its display-column span, measured on the
+// FINAL line the way footerPeerToken measures the ⇄ count: an entry the width
+// cut in half is not an entry, so a click can only land on a count the reader
+// can read.
+func footerMemoriesToken(text string) (startCol, endCol int, ok bool) {
+	idx := strings.LastIndex(text, memoriesFooterToken)
+	if idx < 0 {
+		return 0, 0, false
+	}
+	end := idx + len(memoriesFooterToken)
+	from := end
+	for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+		end++
+	}
+	if end == from || end >= len(text) || text[end] != '/' {
+		return 0, 0, false
+	}
+	end++
+	from = end
+	for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+		end++
+	}
+	if end == from {
+		return 0, 0, false // no recalled count: nothing to open
+	}
+	if strings.HasPrefix(text[end:], "…") {
+		return 0, 0, false
+	}
+	startCol = runewidth.StringWidth(text[:idx])
+	return startCol, startCol + runewidth.StringWidth(text[idx:end]), true
 }
 
 // footerPeerToken locates the ⇄ N segment in a rendered footer line's plain
@@ -4732,8 +4805,20 @@ func (r *Renderer) composerFooterSidesLocked() (string, string) {
 	} else if r.fullAccess {
 		lead = fullAccessFooterLabel
 	}
-	return joinFooterSegments(lead, r.footer.Model, effortFooterLabel(r.footer.ReasoningEffort), peerTreeFooterSegment(r.peerCount)),
+	return joinFooterSegments(lead, r.footer.Model, effortFooterLabel(r.footer.ReasoningEffort),
+			memoryRecallFooterSegment(r.memoryRecall), peerTreeFooterSegment(r.peerCount)),
 		formatComposerTokenStats(r.composerTokens.get(""))
+}
+
+// memoryRecallFooterSegment is the footer's read-only memories entry: how many
+// of the memories that entered this session's context the model cited, over
+// how many entered at all (plan 585). Nothing when nothing was recalled — an
+// empty count would be a line about nothing, and an entry nobody can open.
+func memoryRecallFooterSegment(counts memoryRecallCounts) string {
+	if counts.Recalled < 1 {
+		return ""
+	}
+	return "memories " + strconv.Itoa(counts.Cited) + "/" + strconv.Itoa(counts.Recalled)
 }
 
 // effortFooterLabel is the footer's thinking-level segment: the level's wire
@@ -4794,7 +4879,7 @@ func joinFooterSegments(segments ...string) string {
 	return strings.Join(kept, " ")
 }
 
-func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText, statusText, footerText string, peerStart, peerEnd int, peerShown bool, previewLines []string, overlayRows []OverlayRow, roster AgentRosterSnapshot, termWidth int) composerBlock {
+func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText, statusText, footerText string, toks footerTokens, previewLines []string, overlayRows []OverlayRow, roster AgentRosterSnapshot, termWidth int) composerBlock {
 	displayText := composerText
 	if cs.ArgumentHint != "" {
 		displayText = composerText + "\x1b[38;5;245m " + cs.ArgumentHint + sharedBlockReset
@@ -4817,6 +4902,7 @@ func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText
 	lines := make([]string, 0, len(layout.lines)+len(previewLines)+len(rosterLines)+8)
 	hasProgress, progressRow, progressStart, progressEnd := false, -1, 0, 0
 	hasPeer, peerRow := false, 0
+	hasMemories, memRow := false, 0
 	if statusText != "" {
 		// Keep the live status visually separate from the transcript's last
 		// retained row. The composer block is painted immediately after the
@@ -4868,8 +4954,11 @@ func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText
 		// through it (macOS Terminal.app). No EL: the paint loop pre-clears
 		// each row with \x1b[2K, so there is nothing left for it to do.
 		lines = append(lines, sharedBlockFooterStyle+footerText+sharedBlockReset)
-		if peerShown {
+		if toks.peerShown {
 			hasPeer, peerRow = true, len(lines)-1
+		}
+		if toks.memoriesShown {
+			hasMemories, memRow = true, len(lines)-1
 		}
 	}
 	if rosterVisible {
@@ -4894,10 +4983,11 @@ func (r *Renderer) buildNormalComposerBlock(cs ComposerRenderState, composerText
 		cursorRow = -1
 	}
 	return composerBlock{lines: lines, cursorRow: cursorRow, cursorCol: cursorCol, text: textArea, hasProgress: hasProgress, progressRow: progressRow, progressStart: progressStart, progressEnd: progressEnd,
-		hasPeer: hasPeer, peerRow: peerRow, peerStart: peerStart, peerEnd: peerEnd}
+		hasPeer: hasPeer, peerRow: peerRow, peerStart: toks.peerStart, peerEnd: toks.peerEnd,
+		hasMemories: hasMemories, memRow: memRow, memStart: toks.memoriesStart, memEnd: toks.memoriesEnd}
 }
 
-func (r *Renderer) buildSlashComposerBlock(cs ComposerRenderState, composerText, statusText, footerText string, peerStart, peerEnd int, peerShown bool, previewLines []string, overlayRows []OverlayRow, termWidth int) composerBlock {
+func (r *Renderer) buildSlashComposerBlock(cs ComposerRenderState, composerText, statusText, footerText string, toks footerTokens, previewLines []string, overlayRows []OverlayRow, termWidth int) composerBlock {
 	displayText := composerText
 	if cs.ArgumentHint != "" {
 		displayText = composerText + "\x1b[38;5;245m " + cs.ArgumentHint + sharedBlockReset
@@ -4912,6 +5002,7 @@ func (r *Renderer) buildSlashComposerBlock(cs ComposerRenderState, composerText,
 	lines := make([]string, 0, len(previewLines)+len(overlayRows)+len(layout.lines)+4)
 	hasProgress, progressRow, progressStart, progressEnd := false, -1, 0, 0
 	hasPeer, peerRow := false, 0
+	hasMemories, memRow := false, 0
 	if statusText != "" {
 		// Match the normal composer: the live status starts one row below the
 		// transcript rather than touching its final retained row.
@@ -4964,15 +5055,19 @@ func (r *Renderer) buildSlashComposerBlock(cs ComposerRenderState, composerText,
 		// Same no-trailing-EL rule as the normal footer above: the row spans
 		// the full terminal width and must not end in an erase.
 		lines = append(lines, sharedBlockFooterStyle+footerText+sharedBlockReset)
-		if peerShown {
+		if toks.peerShown {
 			hasPeer, peerRow = true, len(lines)-1
+		}
+		if toks.memoriesShown {
+			hasMemories, memRow = true, len(lines)-1
 		}
 	}
 	for i := range lines {
 		lines[i] = stripTerminalBells(lines[i])
 	}
 	return composerBlock{lines: lines, cursorRow: cursorRow, cursorCol: layout.cursorCol, text: textArea, hasProgress: hasProgress, progressRow: progressRow, progressStart: progressStart, progressEnd: progressEnd,
-		hasPeer: hasPeer, peerRow: peerRow, peerStart: peerStart, peerEnd: peerEnd}
+		hasPeer: hasPeer, peerRow: peerRow, peerStart: toks.peerStart, peerEnd: toks.peerEnd,
+		hasMemories: hasMemories, memRow: memRow, memStart: toks.memoriesStart, memEnd: toks.memoriesEnd}
 }
 
 // EnableViewportMode switches the renderer into the alt-screen virtual viewport.
@@ -5762,11 +5857,15 @@ func (r *Renderer) paintViewportLocked() {
 				progressStart: fullComposer.progressStart,
 				progressEnd:   fullComposer.progressEnd,
 				// The footer's ⇄ N moves with its row exactly as the plan
-				// token does.
-				hasPeer:   fullComposer.hasPeer,
-				peerRow:   fullComposer.peerRow,
-				peerStart: fullComposer.peerStart,
-				peerEnd:   fullComposer.peerEnd,
+				// token does, and so does the memories entry beside it.
+				hasPeer:     fullComposer.hasPeer,
+				peerRow:     fullComposer.peerRow,
+				peerStart:   fullComposer.peerStart,
+				peerEnd:     fullComposer.peerEnd,
+				hasMemories: fullComposer.hasMemories,
+				memRow:      fullComposer.memRow,
+				memStart:    fullComposer.memStart,
+				memEnd:      fullComposer.memEnd,
 			}
 		} else {
 			r.composerScrollOffset = 0
@@ -6027,6 +6126,7 @@ func (r *Renderer) paintViewportLocked() {
 	}
 	r.vpProgressSpan = composer.progressScreenSpan(bodyHeight)
 	r.vpPeerSpan = composer.peerScreenSpan(bodyHeight)
+	r.vpMemoriesSpan = composer.memoriesScreenSpan(bodyHeight)
 	if r.vpControlHover == hoverTargetProgress && r.vpProgressSpan.row >= 0 && r.vpProgressSpan.row < len(rows) {
 		// Only the token's own cells take the hover background. The working
 		// line is faint (\x1b[2m), and terminals dim a faint cell's background
@@ -7363,8 +7463,8 @@ func (r *Renderer) HandleMouse(ev inputEvent) viewportClick {
 	}
 	switch ev.kind {
 	case inputEventMouseClick:
-		_, peer := r.viewportClickToggleAt(ev.mouseCol, ev.mouseRow, ev.at)
-		return viewportClick{peerCount: peer}
+		_, peer, recall := r.viewportClickToggleAt(ev.mouseCol, ev.mouseRow, ev.at)
+		return viewportClick{peerCount: peer, memoryRecall: recall}
 	case inputEventMousePress:
 		r.mu.Lock()
 		r.viewportPressLocked(ev.mouseCol, ev.mouseRow, ev.at)
@@ -7390,24 +7490,25 @@ func (r *Renderer) HandleMouse(ev inputEvent) viewportClick {
 // control jumps, and a transcript row does what a plain click on it does
 // (transcriptClickLocked). It reports whether the click changed the view.
 func (r *Renderer) ViewportClickToggle(col, row int) bool {
-	changed, _ := r.viewportClickToggleAt(col, row, time.Time{})
+	changed, _, _ := r.viewportClickToggleAt(col, row, time.Time{})
 	return changed
 }
 
 // viewportClickToggleAt resolves a click reported as one event: it reports
-// whether the click changed the view, and whether it landed on the footer's ⇄ N
-// entry instead of on anything the renderer acts on by itself.
-func (r *Renderer) viewportClickToggleAt(col, row int, at time.Time) (bool, bool) {
+// whether the click changed the view, and whether it landed on one of the
+// footer's entries — the ⇄ N count or the read-only memories count — instead of
+// on anything the renderer acts on by itself.
+func (r *Renderer) viewportClickToggleAt(col, row int, at time.Time) (bool, bool, bool) {
 	if r == nil {
-		return false, false
+		return false, false, false
 	}
 	r.mu.Lock()
 	if !r.viewportMode {
 		r.mu.Unlock()
-		return false, false
+		return false, false, false
 	}
 	s := r.screenAtLocked(at)
-	if s.peerCount.contains(col, row) {
+	if s.peerCount.contains(col, row) || s.memories.contains(col, row) {
 		// The entry is the run loop's to open: the renderer only says the
 		// click was there, so no text is selected, no card folds and no
 		// caret moves. It also ends any multi-click sequence: two clicks on
@@ -7415,12 +7516,13 @@ func (r *Renderer) viewportClickToggleAt(col, row int, at time.Time) (bool, bool
 		r.lastClickTime = time.Time{}
 		r.lastClickCol, r.lastClickRow = -1, -1
 		r.clickCount = 0
+		peer := s.peerCount.contains(col, row)
 		r.mu.Unlock()
-		return false, true
+		return false, peer, !peer
 	}
 	if handled, changed := r.planDrawerClickLocked(s, col, row); handled {
 		r.mu.Unlock()
-		return changed, false
+		return changed, false, false
 	}
 	if s.view == r.activeView {
 		if idx := s.anchorAt(col, row); idx >= 0 {
@@ -7431,19 +7533,19 @@ func (r *Renderer) viewportClickToggleAt(col, row int, at time.Time) (bool, bool
 			r.clickCount = 0
 			r.jumpToAnchorLocked(idx)
 			r.mu.Unlock()
-			return true, false
+			return true, false, false
 		}
 	}
 	if s.jumpButton.contains(col, row) {
 		r.jumpToBottomLocked()
 		r.mu.Unlock()
-		return true, false
+		return true, false, false
 	}
 	r.selectClearLocked()
 	changed, imagePath, imageLabel := r.transcriptClickLocked(s, col, row)
 	r.mu.Unlock()
 	openImagePreview(r, imagePath, imageLabel)
-	return changed, false
+	return changed, false, false
 }
 
 // transcriptClickLocked does what a plain click on screen cell col of screen row
@@ -7936,6 +8038,9 @@ type shownScreen struct {
 	// paint drew it at all: an overlay replaces the composer block, so a
 	// panel's frame has no such entry.
 	peerCount screenSpan
+	// memories is the same for the footer's read-only `memories M/N` entry
+	// (plan 585).
+	memories screenSpan
 	// historyProgress are the ☑N/M tokens the paint drew on the run-closing
 	// rows of the view it showed, in the same screen cells; a click, a press
 	// and a hover resolve against them exactly like the composer's token.
@@ -8127,6 +8232,7 @@ func (r *Renderer) liveScreenLocked() shownScreen {
 		jumpButton:      r.jumpButtonSpanLocked(),
 		progress:        r.vpProgressSpan,
 		peerCount:       r.vpPeerSpan,
+		memories:        r.vpMemoriesSpan,
 		historyProgress: r.vpHistoryProgress,
 		drawerOpen:      r.vpDrawerOpen,
 		overlayHits:     r.vpOverlayHits,
@@ -8237,6 +8343,9 @@ type viewportPress struct {
 	// it as that entry's click and nothing under it — the composer's caret, a
 	// card, a selection — sees it. Drags are swallowed for the same reason.
 	onPeerCount bool
+	// onMemoryRecall marks the same for the footer's read-only memories entry
+	// (plan 585).
+	onMemoryRecall bool
 	// onAnchorRail marks a press on a rail tick (anchorIndex names it): the
 	// release jumps there when it lands on the same tick, and drags are
 	// swallowed so they cannot select the transcript behind the rail.
@@ -8256,6 +8365,9 @@ type viewportClick struct {
 	// peerCount marks a click on the footer's ⇄ N entry: the run loop opens the
 	// same-tree agents panel for it.
 	peerCount bool
+	// memoryRecall marks a click on the footer's read-only memories entry: the
+	// run loop opens the memory recall overlay for it (plan 585).
+	memoryRecall bool
 	// panelAction names what a click on the overlay's own clickable region
 	// does. Empty when the click landed anywhere else.
 	panelAction string
@@ -8431,6 +8543,14 @@ func (r *Renderer) viewportPressLocked(col, row int, at time.Time) {
 		r.vpPress = viewportPress{armed: true, onPeerCount: true, col: col, row: row, screen: s}
 		return
 	}
+	if s.memories.contains(col, row) {
+		// The memories entry is the same kind of control as ⇄ N: the press
+		// arms it, so a drag from it cannot select the footer's text.
+		r.selectClearLocked()
+		r.selectDragging = false
+		r.vpPress = viewportPress{armed: true, onMemoryRecall: true, col: col, row: row, screen: s}
+		return
+	}
 	if s.view == r.activeView {
 		if idx := s.anchorAt(col, row); idx >= 0 {
 			r.selectClearLocked()
@@ -8522,6 +8642,10 @@ func (r *Renderer) viewportDragLocked(col, row int, at time.Time) {
 	if r.vpPress.onPeerCount {
 		// And for the footer's ⇄ N: its gesture is a click, never a selection
 		// of the footer's text.
+		return
+	}
+	if r.vpPress.onMemoryRecall {
+		// The memories entry is the same: a click, never a selection.
 		return
 	}
 	if r.vpPress.onAnchorRail {
@@ -8729,6 +8853,18 @@ func (r *Renderer) viewportRelease(col, row int, at time.Time) viewportClick {
 		r.paintViewportLocked() // the press cleared the selection; show it gone
 		r.mu.Unlock()
 		return viewportClick{peerCount: hit}
+	}
+	if press.onMemoryRecall {
+		// The gesture was the memories entry's: the caret does not move and
+		// no card folds, and the run loop opens the recall overlay when the
+		// release landed where the press did.
+		r.lastClickTime = time.Time{}
+		r.lastClickCol, r.lastClickRow = -1, -1
+		r.clickCount = 0
+		hit := press.screen.memories.contains(col, row)
+		r.paintViewportLocked() // the press cleared the selection; show it gone
+		r.mu.Unlock()
+		return viewportClick{memoryRecall: hit}
 	}
 	if press.onAnchorRail {
 		// The gesture was a rail tick's: it consumes the click outright — no

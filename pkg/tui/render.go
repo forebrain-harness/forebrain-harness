@@ -328,6 +328,11 @@ type Renderer struct {
 	// all when it is zero: nobody else working here is the ordinary case, not
 	// a fact worth a line (plan 199 §3.5).
 	peerCount int
+	// memoryRecall is this conversation's memory recall count for the footer's
+	// read-only `memories M/N` entry (plan 585): cited entries over recalled
+	// entries. Nothing recalled means no segment at all — an empty entry is
+	// not a fact worth a line, and there is nothing to open.
+	memoryRecall memoryRecallCounts
 	// composerTokens is the footer's token budget, keyed by the view it
 	// belongs to: "" is the conversation's own, a roster key is that
 	// subagent's (each subagent's view answers "how much context is left for
@@ -558,6 +563,10 @@ type Renderer struct {
 	// token on — the entry that opens the same-tree agents panel — or a span
 	// on no row.
 	vpPeerSpan screenSpan
+	// vpMemoriesSpan is the screen cells the last paint drew the footer's
+	// `memories M/N` token on — the read-only entry that opens the memory
+	// recall overlay (plan 585) — or a span on no row.
+	vpMemoriesSpan screenSpan
 	// vpHistoryProgress are the ☑N/M tokens the last paint drew on the
 	// transcript rows that closed a run ("Worked for …") of the view on
 	// screen, in screen cells. They are the drawer's second entry: a run's
@@ -4636,6 +4645,35 @@ func (r *Renderer) SetPeerCount(n int) {
 		n = 0
 	}
 	r.peerCount = n
+}
+
+// memoryRecallCounts is the footer entry's two figures: how many of this
+// session tree's recalled memories the model cited, and how many entered its
+// model context at all.
+type memoryRecallCounts struct {
+	Cited, Recalled int
+}
+
+// SetMemoryRecallCounts says what this conversation's memory recall totals
+// are, for the footer's read-only `memories M/N` entry (plan 585); nothing
+// recalled removes the entry and leaves nothing to open.
+func (r *Renderer) SetMemoryRecallCounts(cited, recalled int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if recalled < 1 {
+		r.memoryRecall = memoryRecallCounts{}
+		return
+	}
+	if cited < 0 {
+		cited = 0
+	}
+	if cited > recalled {
+		cited = recalled
+	}
+	r.memoryRecall = memoryRecallCounts{Cited: cited, Recalled: recalled}
 }
 
 // batchReadOnlyFooterLabel is the footer's segment in a batch project: nothing
@@ -8748,6 +8786,8 @@ func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 		buildAnchorsPanel(b, panel, width)
 	case "btw":
 		buildBtwPanel(b, panel, spinner, width)
+	case memoryRecallPanelKind:
+		buildMemoryRecallPanel(b, panel, width)
 	case "shortcut":
 		buildShortcutPanel(b, panel)
 	}

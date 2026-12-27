@@ -757,6 +757,16 @@ type MemoryLibrarySelector interface {
 	SelectMemoryLibrary(library MemoryLibrary) error
 }
 
+// MemoryRecallSource is the session's own recall view for the footer's
+// read-only `memories M/N` entry (plan 585): what entered this session tree's
+// model context and what the model cited, read through the shared collector
+// the gateway also runs so the two surfaces cannot disagree about the numbers.
+// It only reads: the recall overlay has no management action, and managing
+// memory is /memories' (plan 587).
+type MemoryRecallSource interface {
+	MemoryRecall(ctx context.Context, sessionID string) (*memory.MemoryRecall, error)
+}
+
 // InfoOverlaySelector shows a read-only report as a dismissable overlay. It is
 // optional for the same reason MemoryLibrarySelector is: only the raw selector
 // owns a terminal it can paint an overlay into, so callers fall back to writing
