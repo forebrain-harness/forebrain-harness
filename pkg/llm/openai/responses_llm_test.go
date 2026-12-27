@@ -2913,3 +2913,25 @@ func TestResponsesUserContentRefusesNonPDFFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesRequestClipsMaxOutputTokensToRequestBound(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\",\"sequence_number\":1}\n\n")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n")
+	}))
+	defer server.Close()
+
+	client := NewResponsesLLMWithCache("sk-test", server.URL+"/v1", "gpt-test", 384_000, []byte(`{"max_output_tokens":999999}`), false)
+	ctx := llm.WithRequestMaxTokens(context.Background(), 12_345)
+	if _, err := client.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := body["max_output_tokens"]; got != float64(12_345) {
+		t.Fatalf("wire max_output_tokens = %#v, want the 12345 request bound", got)
+	}
+}
