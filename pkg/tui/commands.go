@@ -69,7 +69,11 @@ func newCommandController(session Session, renderer *Renderer, selector Selector
 }
 
 func (c *commandController) handleResume(ctx context.Context, current string) (string, bool) {
-	selected, listed := promptRecentSession(ctx, c.session, c.selector, c.readLine, current)
+	selected, listed, err := promptRecentSession(ctx, c.session, c.selector, c.readLine, current)
+	if err != nil {
+		c.renderer.PrintError(err)
+		return "", false
+	}
 	if !listed {
 		c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "resume", Content: "There is no other conversation to resume.", Final: true})
 		return "", false
@@ -3289,6 +3293,12 @@ type rewindSession interface {
 	RewindEngine() *turn.RewindStore
 }
 
+// rewindMessageStore is the store read pickRewindAnchor needs, on the consumer
+// so tests can substitute an erroring reader without a database.
+type rewindMessageStore interface {
+	ListVisibleUserMessagesPage(ctx context.Context, sessionID, query string, limit, offset int) ([]state.UserMessageRef, error)
+}
+
 // handleRewind drives /rewind: pick a message (or undo the last rewind), pick
 // how much to restore, review the files, then run the shared engine. It
 // returns the anchor text so the caller can put it back in the composer.
@@ -3323,7 +3333,83 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 		c.renderer.PrintError(err)
 		return "", false
 	}
-	msgs, err := eng.Store.ListVisibleUserMessages(ctx, sid, 200)
+	value, ok := c.pickRewindAnchor(ctx, eng.Store, sid, hasPending)
+	if !ok {
+		return "", false
+	}
+	return c.applyRewindChoice(ctx, eng, sid, value)
+}
+
+const rewindPickerPageSize = 20
+
+// pickRewindAnchor lets the person choose a rewind anchor row id, or "" for
+// "Undo the last rewind" (ok true). On a query-backed selector the filter
+// searches full stored message content in SQL across the whole conversation,
+// not just the newest 200 or the row's 72-column label.
+func (c *commandController) pickRewindAnchor(ctx context.Context, store rewindMessageStore, sid string, hasPending bool) (value string, ok bool) {
+	label := "Rewind\nRestore code and/or the conversation to before a message"
+	undoItem := SelectItem{Label: "Undo the last rewind", Description: "put the files and the conversation back"}
+	if searchSel, isSearch := c.selector.(RichSearchSelector); isSearch {
+		var values []string
+		fetchPage := func(query string, offset int) ([]SelectItem, bool, error) {
+			q := strings.TrimSpace(query)
+			undoCount := 0
+			if hasPending && (q == "" || pickerMatchRank(undoItem.Label, undoItem.Description, strings.ToLower(q)) >= 0) {
+				undoCount = 1
+			}
+			var out []SelectItem
+			var vals []string
+			if offset == 0 && undoCount > 0 {
+				// Undo belongs to the head of the list once; later pages start
+				// straight at msgOffset = offset - 1 (for the single undo row).
+				out = append(out, undoItem)
+				vals = append(vals, "")
+			}
+			msgOffset := max(0, offset-undoCount)
+			slots := max(1, rewindPickerPageSize-len(out))
+			rows, err := store.ListVisibleUserMessagesPage(ctx, sid, q, slots+1, msgOffset)
+			if err != nil {
+				return nil, false, err
+			}
+			hasMore := len(rows) > slots
+			if hasMore {
+				rows = rows[:slots]
+			}
+			for _, m := range rows {
+				out = append(out, SelectItem{
+					Label:       truncate(strings.TrimSpace(firstLine(m.Content)), 72),
+					Description: "message " + strconv.FormatInt(m.RowID, 10),
+				})
+				vals = append(vals, strconv.FormatInt(m.RowID, 10))
+			}
+			if offset == 0 {
+				values = append(values[:0], vals...)
+			} else {
+				values = append(values, vals...)
+			}
+			return out, hasMore, nil
+		}
+		initial, hasMore, err := fetchPage("", 0)
+		if err != nil {
+			c.renderer.PrintError(err)
+			return "", false
+		}
+		if len(initial) == 0 {
+			c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "rewind", Content: "rewind: no messages to rewind to", Final: true})
+			return "", false
+		}
+		idx, okSel, selErr := searchSel.SelectRichSearch(label, initial, hasMore, 0, fetchPage)
+		if selErr != nil {
+			c.renderer.PrintError(selErr)
+			return "", false
+		}
+		if !okSel || idx < 0 || idx >= len(values) {
+			return "", false
+		}
+		return values[idx], true
+	}
+
+	msgs, err := store.ListVisibleUserMessagesPage(ctx, sid, "", 200, 0)
 	if err != nil {
 		c.renderer.PrintError(err)
 		return "", false
@@ -3337,7 +3423,7 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 		values []string
 	)
 	if hasPending {
-		items = append(items, SelectItem{Label: "Undo the last rewind", Description: "put the files and the conversation back"})
+		items = append(items, undoItem)
 		values = append(values, "")
 	}
 	for _, m := range msgs {
@@ -3347,16 +3433,19 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 		})
 		values = append(values, strconv.FormatInt(m.RowID, 10))
 	}
-	idx, okSel, selErr := c.selector.SelectRich(
-		"Rewind\nRestore code and/or the conversation to before a message", items, 0)
+	idx, okSel, selErr := c.selector.SelectRich(label, items, 0)
 	if selErr != nil {
 		c.renderer.PrintError(selErr)
 		return "", false
 	}
-	if !okSel || idx < 0 || idx >= len(items) {
+	if !okSel || idx < 0 || idx >= len(values) {
 		return "", false
 	}
-	if values[idx] == "" {
+	return values[idx], true
+}
+
+func (c *commandController) applyRewindChoice(ctx context.Context, eng *turn.RewindStore, sid, value string) (string, bool) {
+	if value == "" {
 		if err := turn.UndoRewind(ctx, eng, sid); err != nil {
 			c.renderer.PrintError(err)
 			return "", false
@@ -3365,7 +3454,7 @@ func (c *commandController) handleRewind(ctx context.Context, sessionID string) 
 		c.renderer.RenderFrame(Frame{Kind: FrameStatus, Title: "rewind", Content: "Rewind undone.", Final: true})
 		return "", true
 	}
-	anchorRow, parseErr := strconv.ParseInt(values[idx], 10, 64)
+	anchorRow, parseErr := strconv.ParseInt(value, 10, 64)
 	if parseErr != nil {
 		return "", false
 	}

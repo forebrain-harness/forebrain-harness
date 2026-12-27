@@ -2391,6 +2391,60 @@ func containsRun(haystack, needle []string) bool {
 	return false
 }
 
+// A query-backed picker asks its search callback for every filter change and
+// for later pages of that query, keeps an empty result open for more typing,
+// and returns an index aligned with the rows search produced for the query.
+func TestSelectRichSearchFiltersQueriesBackendAndPagesResults(t *testing.T) {
+	all := make([]SelectItem, 0, 45)
+	for i := 0; i < 45; i++ {
+		label := fmt.Sprintf("topic %02d", i)
+		if i == 27 {
+			label = "zebra-only-topic"
+		}
+		all = append(all, SelectItem{Label: label})
+	}
+	var queries []string
+	var served []SelectItem
+	search := func(query string, offset int) ([]SelectItem, bool, error) {
+		queries = append(queries, fmt.Sprintf("%s@%d", query, offset))
+		var matches []SelectItem
+		for _, item := range all {
+			if strings.Contains(strings.ToLower(item.Label), strings.ToLower(query)) {
+				matches = append(matches, item)
+			}
+		}
+		if offset >= len(matches) {
+			served = append(served[:0], matches[:0]...)
+			return nil, false, nil
+		}
+		end := min(offset+10, len(matches))
+		page := matches[offset:end]
+		served = append(served[:0], matches[:end]...)
+		return page, end < len(matches), nil
+	}
+	// Page size 10: after "topic" matches 44 rows, 20 ↓ steps walk past the
+	// first 10 loaded rows and fetch page 2 of that query.
+	keys := "topic" + keyDown + strings.Repeat(keyDown, 12) + keyEnter
+	sel := pickerKeys(t, keys)
+	initial := all[:10]
+	idx, ok, err := sel.SelectRichSearch("pick", initial, true, 0, search)
+	if err != nil || !ok || idx < 0 || idx >= len(served) || served[idx].Label != "topic 12" {
+		t.Fatalf("SelectRichSearch paged result = (%d, %v, %v, served[%d]=%+v), want topic 12", idx, ok, err, idx, served)
+	}
+	if !slices.Contains(queries, "topic@10") {
+		t.Fatalf("paging past the first 10 rows of query 'topic' did not query offset 10: %v", queries)
+	}
+
+	// A query with zero matches keeps the picker open; clearing it via
+	// backspace fetches the unfiltered first page again and Enter works.
+	served = nil
+	sel2 := pickerKeys(t, "zzz\x7f\x7f\x7f"+keyEnter)
+	idx2, ok2, err2 := sel2.SelectRichSearch("pick", initial, true, 0, search)
+	if err2 != nil || !ok2 || idx2 != 0 || served[idx2].Label != "topic 00" {
+		t.Fatalf("empty-then-cleared search = (%d, %v, %v), want topic 00", idx2, ok2, err2)
+	}
+}
+
 // An item without a description (/resume labels its rows whole) keeps the
 // rows it had before the two-column layout: exactly what a plain selectable
 // row of the same label produces.

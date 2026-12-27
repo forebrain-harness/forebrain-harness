@@ -6953,34 +6953,21 @@ func streamTimeAgo(ts int64) string {
 const resumeSessionPageSize = 20
 
 // promptRecentSession is /resume's picker over the other sessions, newest
-// first; current, the one this chat is in, is not listed, since resuming it
-// would change nothing. listed is false when there was nothing else to pick.
-func promptRecentSession(ctx context.Context, session Session, selector Selector, readLine func(context.Context) (string, error), current string) (sid string, listed bool) {
+// first; current, the one this chat is in, is not listed (and is excluded in
+// SQL on query-backed surfaces), since resuming it would change nothing.
+// listed is false when there was nothing else to pick. Store errors are
+// returned rather than reported as an empty conversation history.
+func promptRecentSession(ctx context.Context, session Session, selector Selector, readLine func(context.Context) (string, error), current string) (sid string, listed bool, err error) {
 	if session == nil || readLine == nil {
-		return "", false
-	}
-	// Surfaces with a real session store page through it; anything else keeps
-	// the single-shot recent list.
-	pagedLister, canPage := session.(interface {
-		ListSessionsRecentPaged(ctx context.Context, limit, offset int) ([]SessionSummary, error)
-	})
-	var list []SessionSummary
-	var err error
-	if canPage {
-		list, err = pagedLister.ListSessionsRecentPaged(ctx, resumeSessionPageSize, 0)
-	} else {
-		list, err = session.ListSessionsRecent(ctx, resumeSessionPageSize)
-	}
-	if err != nil {
-		return "", false
+		return "", false, nil
 	}
 	current = strings.TrimSpace(current)
-	var (
-		options    []SelectItem
-		sessionIDs []string
-	)
-	appendPage := func(page []SessionSummary) {
+	toItems := func(page []SessionSummary) ([]SelectItem, []string) {
+		options := make([]SelectItem, 0, len(page))
+		ids := make([]string, 0, len(page))
 		for _, item := range page {
+			// current is already excluded in SQL on the query-backed path; the
+			// fallback's unfiltered ListSessionsRecent still needs this skip.
 			if strings.TrimSpace(item.ID) == current {
 				continue
 			}
@@ -6990,48 +6977,78 @@ func promptRecentSession(ctx context.Context, session Session, selector Selector
 			if title == "" || title == strings.TrimSpace(item.ID) {
 				title = "New conversation"
 			}
-			sessionIDs = append(sessionIDs, strings.TrimSpace(item.ID))
+			ids = append(ids, strings.TrimSpace(item.ID))
 			// Fixed-width time column ("just now" is the widest label) keeps
 			// rows aligned across pages appended at different times.
 			options = append(options, SelectItem{
 				Label: fmt.Sprintf("%-8s %s", streamTimeAgo(item.UpdatedAt), title),
 			})
 		}
+		return options, ids
 	}
-	appendPage(list)
-	if len(options) == 0 {
-		return "", false
-	}
-	var idx int
-	var ok bool
-	if pagedSelector, canScroll := selector.(PagedRichSelector); canScroll && canPage {
-		offset := len(list)
-		exhausted := len(list) < resumeSessionPageSize
-		fetchMore := func() []SelectItem {
-			if exhausted {
-				return nil
+
+	// A query-backed surface + interactive selector searches and pages in the
+	// store: the filter box asks the database, never just the loaded pages.
+	if lister, ok := session.(interface {
+		ListResumeSessionsPage(ctx context.Context, query, excludeID string, limit, offset int) ([]SessionSummary, error)
+	}); ok {
+		if searchSel, ok := selector.(RichSearchSelector); ok {
+			var ids []string
+			search := func(query string, offset int) ([]SelectItem, bool, error) {
+				// Fetch one extra row for the lookahead instead of running a
+				// COUNT over every matching session on each keystroke.
+				rows, err := lister.ListResumeSessionsPage(ctx, query, current, resumeSessionPageSize+1, offset)
+				if err != nil {
+					return nil, false, err
+				}
+				hasMore := len(rows) > resumeSessionPageSize
+				if hasMore {
+					rows = rows[:resumeSessionPageSize]
+				}
+				page, pageIDs := toItems(rows)
+				if offset == 0 {
+					ids = pageIDs
+				} else {
+					ids = append(ids, pageIDs...)
+				}
+				return page, hasMore, nil
 			}
-			page, pageErr := pagedLister.ListSessionsRecentPaged(ctx, resumeSessionPageSize, offset)
-			if pageErr != nil || len(page) == 0 {
-				exhausted = true
-				return nil
+			initial, hasMore, err := search("", 0)
+			if err != nil {
+				return "", false, err
 			}
-			first := len(options)
-			appendPage(page)
-			offset += len(page)
-			if len(page) < resumeSessionPageSize {
-				exhausted = true
+			if len(initial) == 0 {
+				return "", false, nil
 			}
-			return options[first:]
+			idx, okPick, err := searchSel.SelectRichSearch("Resume\nPick a conversation to continue", initial, hasMore, -1, search)
+			if err != nil {
+				return "", true, err
+			}
+			if !okPick || idx < 0 || idx >= len(ids) {
+				return "", true, nil
+			}
+			return ids[idx], true, nil
 		}
-		idx, ok, err = pagedSelector.SelectRichPaged("Resume\nPick a conversation to continue", options, -1, fetchMore)
-	} else {
-		idx, ok, err = selector.SelectRich("Resume\nPick a conversation to continue", options, -1)
 	}
-	if err != nil || !ok || idx < 0 || idx >= len(sessionIDs) {
-		return "", true
+
+	// Line-based and scripted selectors have no filter box to back with SQL:
+	// keep the single-page recent list for them.
+	list, err := session.ListSessionsRecent(ctx, resumeSessionPageSize)
+	if err != nil {
+		return "", false, err
 	}
-	return sessionIDs[idx], true
+	options, sessionIDs := toItems(list)
+	if len(options) == 0 {
+		return "", false, nil
+	}
+	idx, okPick, err := selector.SelectRich("Resume\nPick a conversation to continue", options, -1)
+	if err != nil {
+		return "", true, err
+	}
+	if !okPick || idx < 0 || idx >= len(sessionIDs) {
+		return "", true, nil
+	}
+	return sessionIDs[idx], true, nil
 }
 
 func (s *ChatSession) hydrateRunUsage(runUsage *runUsageCarrier) {

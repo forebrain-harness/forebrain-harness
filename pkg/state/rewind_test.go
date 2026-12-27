@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -372,4 +373,69 @@ func TestLatestUserMessageRowIDSeesPastALongRunOfMetaRows(t *testing.T) {
 	got, err := store.LatestUserMessageRowID(ctx, "s1")
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+}
+
+func TestListVisibleUserMessagesPageSearchesFullContentAndPagesNonMeta(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	store := NewSessionStore(db, "main")
+	require.NoError(t, store.Ensure(ctx, "s1", "s1"))
+
+	var humanIDs []int64
+	for i := 0; i < 30; i++ {
+		text := fmt.Sprintf("ordinary prompt %02d", i)
+		if i == 2 {
+			text = strings.Repeat("preamble ", 12) + " tailneedle beyond label"
+		}
+		if i == 4 {
+			text = "first line\nsecond-line-needle here"
+		}
+		humanIDs = append(humanIDs, appendUserRow(t, db, store, "s1", text, false, 0))
+		// Injected reminders carry matching words too and must never appear.
+		appendUserRow(t, db, store, "s1", "tailneedle injected system reminder", true, 0)
+	}
+	appendUserRow(t, db, store, "s1", "discount 100% off", false, 0)
+	appendUserRow(t, db, store, "s1", "discount 100X off", false, 0)
+	allHuman := append([]int64(nil), humanIDs...)
+	var lastID int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT MAX(id) FROM fb_messages`).Scan(&lastID))
+	allHuman = append(allHuman, lastID-1, lastID)
+
+	// Page the whole non-meta list newest-first and check exact tiling.
+	var gotIDs []int64
+	for offset := 0; ; offset += 7 {
+		page, err := store.ListVisibleUserMessagesPage(ctx, "s1", "", 7, offset)
+		require.NoError(t, err)
+		for _, m := range page {
+			require.NotContains(t, m.Content, "injected system reminder", "meta rows excluded in SQL")
+			gotIDs = append(gotIDs, m.RowID)
+		}
+		if len(page) < 7 {
+			break
+		}
+	}
+	require.Len(t, gotIDs, 32)
+	for i := range gotIDs {
+		require.Equal(t, allHuman[len(allHuman)-1-i], gotIDs[i], "position %d must be newest-first non-meta id", i)
+	}
+
+	byID := func(rows []UserMessageRef) []int64 {
+		ids := make([]int64, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.RowID)
+		}
+		return ids
+	}
+	deep, err := store.ListVisibleUserMessagesPage(ctx, "s1", "tailneedle", 20, 0)
+	require.NoError(t, err)
+	require.Equal(t, []int64{humanIDs[2]}, byID(deep), "matches text past 72 columns without matching meta rows")
+
+	multiLine, err := store.ListVisibleUserMessagesPage(ctx, "s1", "second-line-needle", 20, 0)
+	require.NoError(t, err)
+	require.Equal(t, []int64{humanIDs[4]}, byID(multiLine), "matches content past firstLine")
+
+	literal, err := store.ListVisibleUserMessagesPage(ctx, "s1", "100%", 20, 0)
+	require.NoError(t, err)
+	require.Len(t, literal, 1)
+	require.Equal(t, "discount 100% off", literal[0].Content)
 }

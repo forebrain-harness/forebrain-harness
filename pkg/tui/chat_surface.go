@@ -693,6 +693,27 @@ func (s *ChatSession) ListSessionsRecentPaged(ctx context.Context, limit, offset
 	return s.withExecutionStatuses(ctx, rows), nil
 }
 
+// ListResumeSessionsPage backs /resume's query-backed picker: one store page
+// matching query with excludeID left out in SQL, scoped to the session's own
+// project when it has one and carrying batch execution status suffixes on the
+// displayed title (the store query's ExecutionStatus flag matches that suffix).
+func (s *ChatSession) ListResumeSessionsPage(ctx context.Context, query, excludeID string, limit, offset int) ([]state.SessionSummary, error) {
+	if s == nil || s.sessStore() == nil {
+		return nil, nil
+	}
+	batch := s.BatchProject(ctx)
+	rows, err := s.sessStore().ListResumeSessionsPage(ctx, state.ResumeSessionsQuery{
+		ProjectID:       strings.TrimSpace(s.ProjectID),
+		Search:          query,
+		ExcludeID:       excludeID,
+		ExecutionStatus: batch,
+	}, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	return s.withExecutionStatuses(ctx, rows), nil
+}
+
 // withExecutionStatuses appends how each batch execution among rows ended
 // (` running` and the like), so /resume in a batch project reads as a task
 // history rather than a list of identical titles. Everything else — an

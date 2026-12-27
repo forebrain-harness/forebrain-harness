@@ -699,15 +699,21 @@ type Selector interface {
 	Review(label string, facts []turn.StatusFact, actions []string, defaultIdx int) (int, bool, error)
 }
 
-// PagedRichSelector is an optional Selector capability for pickers backed by a
-// paginated store. When the cursor reaches the last loaded item, the picker
-// calls fetchMore for the next page (nil or empty means exhausted) and appends
-// the returned rows, so the whole history is browsable with ↓ while memory
-// stays bounded by the pages actually visited. Implemented by Forebrain Harness's
-// interactive selector without widening the general Selector interface used by
-// callers; line-based selectors keep the plain SelectRich single-page behavior.
-type PagedRichSelector interface {
-	SelectRichPaged(label string, items []SelectItem, defaultIdx int, fetchMore func() []SelectItem) (int, bool, error)
+// RichSearchSelector is an optional Selector capability for pickers whose
+// filter searches the backing list itself rather than only the rows already
+// loaded into memory. The picker opens on initial (with hasMore saying whether
+// the empty query has more rows than initial holds) and calls search with the
+// current filter text whenever the query changes (offset 0, replacing the
+// rows) or the cursor steps past the last loaded row (offset = rows loaded so
+// far, appending). search returns one page already in display order and whether
+// more rows of that query follow; the picker never re-filters or re-sorts those
+// rows locally. The returned index addresses the concatenated rows handed out
+// by search for the active query (initial followed by its appended pages), so
+// the caller's parallel value slice stays aligned across queries and pages.
+// Implemented by the interactive selector without widening Selector;
+// line-based selectors keep the plain SelectRich single-page behavior.
+type RichSearchSelector interface {
+	SelectRichSearch(label string, initial []SelectItem, hasMore bool, defaultIdx int, search func(query string, offset int) ([]SelectItem, bool, error)) (int, bool, error)
 }
 
 // TabbedSelectOptions shapes a tabbed picker.

@@ -475,6 +475,20 @@ func TestResumeListShowsExecutionStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plainRows, 1)
 	require.NotContains(t, plainRows[0].Title, " · ")
+
+	// The query-backed /resume page finds the same row by its displayed status
+	// suffix as well as its title, honors SQL-side exclusion of current, and
+	// keeps the project scope when searching.
+	byStatus, err := s.ListResumeSessionsPage(ctx, "stopped", "", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, byStatus, 1)
+	require.Equal(t, "monthly report stopped", byStatus[0].Title)
+	otherProjectOnly, err := s.ListResumeSessionsPage(ctx, "monthly report", sessionID, 10, 0)
+	require.NoError(t, err)
+	require.Empty(t, otherProjectOnly, "ExcludeID removes the current execution in SQL")
+	unmatched, err := s.ListResumeSessionsPage(ctx, "no-such-status-suffix", "", 10, 0)
+	require.NoError(t, err)
+	require.Empty(t, unmatched)
 }
 
 func TestDispatchSurfaceTurnNewRequestsSessionSwitch(t *testing.T) {

@@ -6850,6 +6850,18 @@ type richPickerState struct {
 	// accent protocol tag, faint request URL) with category headings and never
 	// stacks them into two-line pairs. Only SelectEndpointPage sets it.
 	endpoint bool
+	// search, when non-nil, makes the filter box query the backing list and
+	// loads further pages of the current query instead of filtering p.items
+	// locally. Only SelectRichSearch sets it.
+	search *richSearchState
+}
+
+// richSearchState is the query-backed mode of richPickerState: search answers
+// one page for (query, offset) and hasMore tracks whether the current query has
+// another page after p.items.
+type richSearchState struct {
+	search  func(query string, offset int) ([]SelectItem, bool, error)
+	hasMore bool
 }
 
 // checkedIndices is the checked set in row order — the order the page lists
@@ -6866,6 +6878,19 @@ func (p *richPickerState) checkedIndices() []int {
 }
 
 func (p *richPickerState) rebuildSelectable() {
+	if p.search != nil {
+		// The backing list already matched and ordered these rows for the
+		// query (its label carries decorations such as "2h ago" or a batch
+		// status that are not store columns). Keep that order verbatim.
+		p.selectable = p.selectable[:0]
+		for i, item := range p.items {
+			if !item.Disabled {
+				p.selectable = append(p.selectable, i)
+			}
+		}
+		p.cursor = 0
+		return
+	}
 	query := strings.ToLower(strings.TrimSpace(p.filter.text))
 	p.selectable = p.selectable[:0]
 	ranks := make(map[int]int, len(p.items))
@@ -6914,6 +6939,25 @@ func (p *richPickerState) rebuildSelectable() {
 	// cursor stays at its old (possibly off-list) index and is merely
 	// clamped, leaving the arrow on a non-first option.
 	p.cursor = 0
+}
+
+// refreshFilter applies a filter edit: locally for an ordinary picker, or by
+// fetching the new query's first page from the backing source for a
+// SelectRichSearch picker. An empty first page is kept (the panel draws
+// "No matches" and stays open for further editing) rather than closing.
+func (p *richPickerState) refreshFilter() error {
+	if p.search == nil {
+		p.rebuildSelectable()
+		return nil
+	}
+	items, hasMore, err := p.search.search(strings.TrimSpace(p.filter.text), 0)
+	if err != nil {
+		return err
+	}
+	p.items = items
+	p.search.hasMore = hasMore
+	p.rebuildSelectable()
+	return nil
 }
 
 func (p *richPickerState) absoluteRow() int {
@@ -7267,19 +7311,41 @@ type ActionRichSelector interface {
 var _ ActionRichSelector = (*rawSelector)(nil)
 
 func (s *rawSelector) SelectRich(label string, items []SelectItem, defaultIdx int) (int, bool, error) {
-	return s.selectRichPaged(label, items, defaultIdx, nil)
+	return s.selectRich(label, items, defaultIdx)
 }
 
-// SelectRichPaged behaves like SelectRich but grows the item list lazily:
-// pressing ↓ on the last loaded row asks fetchMore for the next page and
-// appends it, so a store-backed picker can browse an arbitrarily long list
-// while holding only the pages the user actually visited. An empty page from
-// fetchMore marks the source exhausted and stops further calls.
-func (s *rawSelector) SelectRichPaged(label string, items []SelectItem, defaultIdx int, fetchMore func() []SelectItem) (int, bool, error) {
-	if fetchMore == nil {
-		return s.SelectRich(label, items, defaultIdx)
+var _ RichSearchSelector = (*rawSelector)(nil)
+
+// SelectRichSearch opens a query-backed picker on initial and pages through
+// search as the cursor walks down or the filter text changes. Unlike SelectRich
+// it always shows its filter box and stays open when a query matches nothing,
+// because rows that do not match the current query are simply absent from
+// p.items until the query changes. Returned Row indexes the concatenated items
+// search returned for the active query, exactly as SelectRich's Row indexes its
+// items slice.
+
+func (s *rawSelector) SelectRichSearch(label string, initial []SelectItem, hasMore bool, defaultIdx int, search func(query string, offset int) ([]SelectItem, bool, error)) (int, bool, error) {
+	if search == nil {
+		return -1, false, nil
 	}
-	return s.selectRichPaged(label, items, defaultIdx, fetchMore)
+	p := &richPickerState{
+		items:      initial,
+		selectable: make([]int, 0, len(initial)),
+		esc:        s.escHint(),
+		search:     &richSearchState{search: search, hasMore: hasMore},
+	}
+	p.rebuildSelectable()
+	// A query-backed picker cannot judge its filter by the loaded row count:
+	// five matches of a thousand rows still need a box to type another query.
+	p.noFilter = false
+	for ci, idx := range p.selectable {
+		if idx == defaultIdx {
+			p.cursor = ci
+			break
+		}
+	}
+	res, err := s.richKeyLoopResult(p, label)
+	return res.Row, res.OK, err
 }
 
 // SelectRichPage is SelectRich as one of the /config panel's list pages draws
@@ -7305,7 +7371,7 @@ func (s *rawSelector) SelectRichPage(label string, items []SelectItem, defaultId
 			break
 		}
 	}
-	res, err := s.richKeyLoopResult(p, label, nil)
+	res, err := s.richKeyLoopResult(p, label)
 	return res.Row, res.OK, err
 }
 
@@ -7332,7 +7398,7 @@ func (s *rawSelector) SelectEndpointPage(label string, items []SelectItem, defau
 			break
 		}
 	}
-	res, err := s.richKeyLoopResult(p, label, nil)
+	res, err := s.richKeyLoopResult(p, label)
 	return res.Row, res.OK, err
 }
 
@@ -7365,7 +7431,7 @@ func (s *rawSelector) SelectConfigPage(label string, items []SelectItem, default
 			break
 		}
 	}
-	return s.richKeyLoopResult(p, label, nil)
+	return s.richKeyLoopResult(p, label)
 }
 
 // SelectConfigMultiPage is one /config page drawn as a chooser over a set
@@ -7399,7 +7465,7 @@ func (s *rawSelector) SelectConfigMultiPage(label string, items []SelectItem, op
 	// narrows it below the picker's own row threshold, the way the model
 	// picker's does (owner 2026-11-22).
 	p.noFilter = !pickerShowsFilter(len(p.selectable))
-	return s.richKeyLoopResult(p, label, nil)
+	return s.richKeyLoopResult(p, label)
 }
 
 // SelectRichActions is SelectRich with footer actions (plan 326 D1), or as
@@ -7438,10 +7504,10 @@ func (s *rawSelector) SelectRichActions(label string, items []SelectItem, defaul
 			break
 		}
 	}
-	return s.richKeyLoopResult(p, label, nil)
+	return s.richKeyLoopResult(p, label)
 }
 
-func (s *rawSelector) selectRichPaged(label string, items []SelectItem, defaultIdx int, fetchMore func() []SelectItem) (int, bool, error) {
+func (s *rawSelector) selectRich(label string, items []SelectItem, defaultIdx int) (int, bool, error) {
 	if len(items) == 0 {
 		return -1, false, nil
 	}
@@ -7451,9 +7517,7 @@ func (s *rawSelector) selectRichPaged(label string, items []SelectItem, defaultI
 		esc:        s.escHint(),
 	}
 	p.rebuildSelectable()
-	// A picker that loads more rows as the user walks down has no count to
-	// judge by, so it always shows its filter.
-	p.noFilter = fetchMore == nil && !pickerShowsFilter(len(p.selectable))
+	p.noFilter = !pickerShowsFilter(len(p.selectable))
 	// The picker opens on the row the caller names — the setting in force,
 	// or the answer given before on a page shown again — and on the first
 	// row when it names none.
@@ -7463,7 +7527,7 @@ func (s *rawSelector) selectRichPaged(label string, items []SelectItem, defaultI
 			break
 		}
 	}
-	res, err := s.richKeyLoopResult(p, label, fetchMore)
+	res, err := s.richKeyLoopResult(p, label)
 	return res.Row, res.OK, err
 }
 
@@ -7471,7 +7535,7 @@ func (s *rawSelector) selectRichPaged(label string, items []SelectItem, defaultI
 // the state's panel and reads keys until the user confirms, cancels, or fires a
 // footer action — a footer action's key ends the picker with the action it
 // fires instead of a row, before any key the filter could take.
-func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchMore func() []SelectItem) (ActionResult, error) {
+func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string) (ActionResult, error) {
 	release, err := s.acquireComposerInput()
 	if err != nil {
 		return ActionResult{}, err
@@ -7513,21 +7577,23 @@ func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchM
 		case rawKeyDown:
 			if p.inFilter || p.cursor < len(p.selectable)-1 {
 				navigatePicker(&p.inFilter, &p.cursor, len(p.selectable), 1, !p.noFilter)
-			} else if fetchMore != nil {
-				more := fetchMore()
+			} else if p.search != nil && p.search.hasMore && len(p.selectable) > 0 {
+				more, hasMore, err := p.search.search(strings.TrimSpace(p.filter.text), len(p.items))
+				if err != nil {
+					return ActionResult{}, err
+				}
+				// Appended rows keep every existing index in p.items and
+				// rebuildSelectable in search mode preserves that order, so
+				// the cursor simply steps onto the first new row (or stays
+				// put when a concurrent delete left the page empty).
+				cur := p.cursor
+				p.items = append(p.items, more...)
+				p.search.hasMore = hasMore
+				p.rebuildSelectable()
 				if len(more) > 0 {
-					// rebuildSelectable resets the cursor (wanted after a
-					// filter edit, wrong here): restore it onto the row the
-					// user is on, then step onto the first newly loaded row.
-					cur := p.cursor
-					p.items = append(p.items, more...)
-					p.rebuildSelectable()
-					if cur < len(p.selectable) {
-						p.cursor = cur
-						if p.cursor < len(p.selectable)-1 {
-							p.cursor++
-						}
-					}
+					p.cursor = min(cur+1, max(0, len(p.selectable)-1))
+				} else {
+					p.cursor = min(cur, max(0, len(p.selectable)-1))
 				}
 			}
 		case rawKeyEnter:
@@ -7551,7 +7617,9 @@ func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchM
 			}
 			p.inFilter = true
 			if p.filter.backspace() {
-				p.rebuildSelectable()
+				if err := p.refreshFilter(); err != nil {
+					return ActionResult{}, err
+				}
 			}
 		case rawKeyDelete:
 			if !p.inFilter && p.filter.text == "" {
@@ -7559,7 +7627,9 @@ func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchM
 			}
 			p.inFilter = true
 			if p.filter.deleteForward() {
-				p.rebuildSelectable()
+				if err := p.refreshFilter(); err != nil {
+					return ActionResult{}, err
+				}
 			}
 		case rawKeyLeft:
 			if !p.inFilter {
@@ -7592,11 +7662,15 @@ func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchM
 		case rawKeyPaste:
 			p.inFilter = true
 			p.filter.insert(strings.ReplaceAll(key.text, "\n", " "))
-			p.rebuildSelectable()
+			if err := p.refreshFilter(); err != nil {
+				return ActionResult{}, err
+			}
 		case rawKeyRune:
 			p.inFilter = true
 			p.filter.insert(string(key.r))
-			p.rebuildSelectable()
+			if err := p.refreshFilter(); err != nil {
+				return ActionResult{}, err
+			}
 		case rawKeySpace:
 			switch {
 			case p.multi && !p.inFilter:
@@ -7615,7 +7689,9 @@ func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchM
 			default:
 				p.inFilter = true
 				p.filter.insert(" ")
-				p.rebuildSelectable()
+				if err := p.refreshFilter(); err != nil {
+					return ActionResult{}, err
+				}
 			}
 		}
 		s.renderRichPicker(p, label)

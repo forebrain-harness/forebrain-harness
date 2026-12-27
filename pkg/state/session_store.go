@@ -185,46 +185,6 @@ SELECT CASE WHEN EXISTS(
 	 ORDER BY updated_at DESC, id ASC
 	 LIMIT $3`,
 	}
-	listSessionsForProjectSQL = dbx.SQL{
-		SQLite: `SELECT id, title, updated_at, project_id
-	 FROM fb_sessions
-	 WHERE agent_id = ? AND project_id = ? AND source = ?
-	   AND ` + conversationHoldsAMessage + `
-	 ORDER BY updated_at DESC, id
-	 LIMIT ? OFFSET ?`,
-		MySQL: `SELECT id, title, updated_at, project_id
-	 FROM fb_sessions
-	 WHERE agent_id = ? AND project_id = ? AND source = ?
-	   AND ` + conversationHoldsAMessage + `
-	 ORDER BY updated_at DESC, id
-	 LIMIT ? OFFSET ?`,
-		Postgres: `SELECT id, title, updated_at, project_id
-	 FROM fb_sessions
-	 WHERE agent_id = $1 AND project_id = $2 AND source = $3
-	   AND ` + conversationHoldsAMessage + `
-	 ORDER BY updated_at DESC, id
-	 LIMIT $4 OFFSET $5`,
-	}
-	listSessionsRecentPagedSQL = dbx.SQL{
-		SQLite: `SELECT id, title, updated_at, source
-	 FROM fb_sessions
-	 WHERE agent_id = ? AND source NOT IN (?, ?)
-	   AND ` + conversationHoldsAMessage + `
-	 ORDER BY updated_at DESC, id ASC
-	 LIMIT ? OFFSET ?`,
-		MySQL: `SELECT id, title, updated_at, source
-	 FROM fb_sessions
-	 WHERE agent_id = ? AND source NOT IN (?, ?)
-	   AND ` + conversationHoldsAMessage + `
-	 ORDER BY updated_at DESC, id ASC
-	 LIMIT ? OFFSET ?`,
-		Postgres: `SELECT id, title, updated_at, source
-	 FROM fb_sessions
-	 WHERE agent_id = $1 AND source NOT IN ($2, $3)
-	   AND ` + conversationHoldsAMessage + `
-	 ORDER BY updated_at DESC, id ASC
-	 LIMIT $4 OFFSET $5`,
-	}
 	sessionIDWithLatestMessageSQL = dbx.SQL{
 		SQLite: `SELECT s.id FROM fb_sessions s
 		 WHERE s.agent_id = ?
@@ -1778,7 +1738,7 @@ func (s *SessionStore) conversationsWhere(d dbx.Dialect, q, projectID string) (s
 // values cannot shuffle rows between pages. An offset past the end reads the
 // last page rather than an empty one — the paging contract every list
 // endpoint follows. The near-twin without the legacy exclusion is
-// ListSessionsRecentPaged, the terminal /resume picker's list; whether the
+// ListResumeSessionsPage, the terminal /resume picker's list; whether the
 // terminal should drop the legacy rows too is undecided, so the two methods
 // stay separate — that one also lists the batch executions the drawer must
 // not show. A non-empty projectID narrows the list to that project's
@@ -1835,9 +1795,6 @@ func (s *SessionStore) ListConversationsPage(ctx context.Context, q, projectID s
 // scheduled-tasks tab, and a session with no message is not a conversation
 // (see conversationHoldsAMessage).
 func (s *SessionStore) ListSessionsForProject(ctx context.Context, projectID string, limit, offset int) ([]SessionSummary, error) {
-	if s == nil || s.db == nil {
-		return nil, nil
-	}
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return []SessionSummary{}, nil
@@ -1845,27 +1802,7 @@ func (s *SessionStore) ListSessionsForProject(ctx context.Context, projectID str
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 500 {
-		limit = 500
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	rows, err := s.db.QueryContext(ctx, listSessionsForProjectSQL.For(dbx.DialectOf(s.db)),
-		s.AgentID(), projectID, SessionSourceConversation, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []SessionSummary{}
-	for rows.Next() {
-		var item SessionSummary
-		if err := rows.Scan(&item.ID, &item.Title, &item.UpdatedAt, &item.ProjectID); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return s.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: projectID}, limit, offset)
 }
 
 // ProjectChannelSessions returns a project's conversations that a project
@@ -2084,15 +2021,77 @@ func (s *SessionStore) ConversationCountsByProject(ctx context.Context, projectI
 // ListSessionsRecentPaged returns one page of the agent's sessions ordered by
 // most recently updated. Callers browsing a long history must page through
 // with limit/offset instead of requesting the whole list: the picker keeps
-// only the pages the user actually visited in memory. Ordering adds id as a
-// deterministic tie-breaker so equal updated_at values cannot shuffle rows
-// between pages. The list is what a person may want back, like
-// ListSessionsRecent: a scheduled task's fire is reached from its task's run
-// record instead (decision D3), and a session with no message is not a
-// conversation and is never listed: see conversationHoldsAMessage. The
-// conversation drawer's paged list is ListConversationsPage, which also
-// drops the project-less legacy rows; this picker keeps them.
+// only the pages the user actually visited in memory. The list is what a person
+// may want back, like ListSessionsRecent: a scheduled task's fire is reached
+// from its task's run record instead (decision D3), and a session with no
+// message is not a conversation and is never listed: see
+// conversationHoldsAMessage. The conversation drawer's paged list is
+// ListConversationsPage, which also drops the project-less legacy rows; this
+// list keeps them. Callers narrowing the list by title pass Search and
+// ExcludeID through ListResumeSessionsPage.
 func (s *SessionStore) ListSessionsRecentPaged(ctx context.Context, limit, offset int) ([]SessionSummary, error) {
+	return s.ListResumeSessionsPage(ctx, ResumeSessionsQuery{}, limit, offset)
+}
+
+// ResumeSessionsQuery is one page request from the terminal /resume picker.
+// ProjectID keeps /resume's scope rule: a session bound to a project lists only
+// that project's conversations, while an empty ProjectID lists the agent's
+// project-less and cross-project non-cron/non-subagent sessions. Search narrows
+// by title (and, when ExecutionStatus is set, by the execution status suffix
+// withExecutionStatuses appends to a batch row's label). ExcludeID keeps the
+// conversation on screen out of the SQL page itself, so LIMIT/OFFSET and the
+// page size count only rows the picker can actually offer.
+type ResumeSessionsQuery struct {
+	ProjectID       string
+	Search          string
+	ExcludeID       string
+	ExecutionStatus bool
+}
+
+func (s *SessionStore) resumeSessionsWhere(d dbx.Dialect, opts ResumeSessionsQuery) (string, []any) {
+	n := 0
+	next := func() string {
+		n++
+		return dbx.Placeholder(d, n)
+	}
+	where := `fb_sessions.agent_id = ` + next()
+	args := []any{s.AgentID()}
+	if projectID := strings.TrimSpace(opts.ProjectID); projectID != "" {
+		where += ` AND fb_sessions.project_id = ` + next() + ` AND fb_sessions.source = ` + next()
+		args = append(args, projectID, SessionSourceConversation)
+	} else {
+		where += ` AND fb_sessions.source NOT IN (` + next() + `, ` + next() + `)`
+		args = append(args, SessionSourceCron, SessionSourceSubagent)
+	}
+	where += ` AND ` + conversationHoldsAMessage
+	if excludeID := strings.TrimSpace(opts.ExcludeID); excludeID != "" {
+		where += ` AND fb_sessions.id <> ` + next()
+		args = append(args, excludeID)
+	}
+	if search := strings.TrimSpace(opts.Search); search != "" {
+		pattern := "%" + escapeLikeArg(search) + "%"
+		titleCond := titleLikeFor(d, "fb_sessions.title", next())
+		if opts.ExecutionStatus {
+			agentPh := next()
+			statusCond := titleLikeFor(d, "e.status", next())
+			where += ` AND (` + titleCond + ` OR EXISTS (SELECT 1 FROM fb_task_executions e JOIN fb_tasks t ON t.id = e.task_id WHERE e.session_id = fb_sessions.id AND t.agent_id = ` + agentPh + ` AND ` + statusCond + `))`
+			args = append(args, pattern, s.AgentID(), pattern)
+		} else {
+			where += ` AND ` + titleCond
+			args = append(args, pattern)
+		}
+	}
+	return where, args
+}
+
+// ListResumeSessionsPage returns one page of the sessions /resume may offer,
+// newest first with id as the deterministic tie-breaker so equal updated_at
+// values cannot shuffle rows between pages of the same query. Search runs in
+// SQL on the same predicate, so a filter reaches conversations far beyond the
+// pages already loaded into the picker. Callers that also need to know whether
+// another page follows fetch limit+1 rows (or compare a full page) rather than
+// running a COUNT over the whole history on every keystroke.
+func (s *SessionStore) ListResumeSessionsPage(ctx context.Context, opts ResumeSessionsQuery, limit, offset int) ([]SessionSummary, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
@@ -2105,8 +2104,14 @@ func (s *SessionStore) ListSessionsRecentPaged(ctx context.Context, limit, offse
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := s.db.QueryContext(ctx, listSessionsRecentPagedSQL.For(dbx.DialectOf(s.db)),
-		s.AgentID(), SessionSourceCron, SessionSourceSubagent, limit, offset)
+	d := dbx.DialectOf(s.db)
+	where, args := s.resumeSessionsWhere(d, opts)
+	query := `SELECT fb_sessions.id, fb_sessions.title, fb_sessions.updated_at, fb_sessions.source, COALESCE(fb_sessions.project_id, '')
+	 FROM fb_sessions
+	 WHERE ` + where + `
+	 ORDER BY fb_sessions.updated_at DESC, fb_sessions.id ASC
+	 LIMIT ` + dbx.Placeholder(d, len(args)+1) + ` OFFSET ` + dbx.Placeholder(d, len(args)+2)
+	rows, err := s.db.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -2114,7 +2119,7 @@ func (s *SessionStore) ListSessionsRecentPaged(ctx context.Context, limit, offse
 	out := make([]SessionSummary, 0, limit)
 	for rows.Next() {
 		var r SessionSummary
-		if err := rows.Scan(&r.ID, &r.Title, &r.UpdatedAt, &r.Source); err != nil {
+		if err := rows.Scan(&r.ID, &r.Title, &r.UpdatedAt, &r.Source, &r.ProjectID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

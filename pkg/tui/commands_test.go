@@ -87,16 +87,22 @@ type scriptedSelector struct {
 	reviewFacts    [][]turn.StatusFact
 	reviewActions  [][]string
 	reviewDefaults []int
-	// SelectRichPaged recordings: the initial page, what each fetchMore
-	// returned as the test drains the list, and how many rows it saw.
-	pagedSteps   []richStep
-	pagedIdx     int
-	pagedLabels  []string
-	pagedItems   [][]SelectItem
-	pagedMore    [][]SelectItem
-	pagedFetches int
-	pagedTotal   int
-	pagedDrain   bool
+	// SelectRichSearch recordings: the initial page, scripted filter queries
+	// and how many rows/pages the query drained.
+	searchSteps   []searchStep
+	searchIdx     int
+	searchLabels  []string
+	searchInitial [][]SelectItem
+	searchFetches int
+	searchTotal   int
+}
+
+type searchStep struct {
+	query string
+	drain bool
+	idx   int
+	ok    bool
+	label string
 }
 
 // A step answers by label when set — the row a user meant, wherever the menu
@@ -178,37 +184,47 @@ func (s *scriptedSelector) Review(label string, facts []turn.StatusFact, actions
 	return step.idx, step.ok, step.err
 }
 
-// SelectRichPaged records the initial page and, when pagedDrain is set, pulls
-// every remaining page through fetchMore exactly as the picker's ↓ does.
-func (s *scriptedSelector) SelectRichPaged(label string, items []SelectItem, defaultIdx int, fetchMore func() []SelectItem) (int, bool, error) {
-	s.pagedLabels = append(s.pagedLabels, label)
-	s.pagedItems = append(s.pagedItems, append([]SelectItem(nil), items...))
-	if s.pagedDrain {
-		s.pagedTotal = len(items)
-		for {
-			next := fetchMore()
+// SelectRichSearch answers one scripted query per history page opened and, when
+// drain is set, pulls every page of that query's matches through search.
+func (s *scriptedSelector) SelectRichSearch(label string, initial []SelectItem, _ bool, _ int, search func(string, int) ([]SelectItem, bool, error)) (int, bool, error) {
+	s.searchLabels = append(s.searchLabels, label)
+	s.searchInitial = append(s.searchInitial, append([]SelectItem(nil), initial...))
+	if s.searchIdx >= len(s.searchSteps) {
+		return -1, false, nil
+	}
+	step := s.searchSteps[s.searchIdx]
+	s.searchIdx++
+	first, hasMore, err := search(step.query, 0)
+	if err != nil {
+		return -1, false, err
+	}
+	rows := append([]SelectItem(nil), first...)
+	if step.drain {
+		s.searchTotal = len(first)
+		s.searchFetches = 0
+		for hasMore {
+			next, more, err := search(step.query, len(rows))
+			if err != nil {
+				return -1, false, err
+			}
 			if len(next) == 0 {
 				break
 			}
-			s.pagedMore = append(s.pagedMore, append([]SelectItem(nil), next...))
-			s.pagedFetches++
-			s.pagedTotal += len(next)
+			rows = append(rows, next...)
+			s.searchFetches++
+			s.searchTotal += len(next)
+			hasMore = more
 		}
 	}
-	if s.pagedIdx >= len(s.pagedSteps) {
-		return -1, false, nil
-	}
-	step := s.pagedSteps[s.pagedIdx]
-	s.pagedIdx++
 	if step.label != "" {
-		for i, item := range items {
+		for i, item := range rows {
 			if item.Label == step.label {
-				return i, step.ok, step.err
+				return i, step.ok, nil
 			}
 		}
 		return -1, false, nil
 	}
-	return step.idx, step.ok, step.err
+	return step.idx, step.ok, nil
 }
 
 func skillsTestSession() *fakeSession {
@@ -4886,17 +4902,36 @@ func TestSkillsVersionHistoryPages(t *testing.T) {
 		},
 	}
 	selector := &scriptedSelector{
-		richSteps:  []richStep{{label: "repo", ok: true}, {label: "Version history", ok: true}},
-		pagedSteps: []richStep{{idx: -1}},
-		pagedDrain: true,
+		richSteps:   []richStep{{label: "repo", ok: true}, {label: "Version history", ok: true}},
+		searchSteps: []searchStep{{query: "", drain: true, idx: -1}},
 	}
 	ctrl := newSkillsTestController(session, selector)
 	ctrl.handleSkills(context.Background())
 
-	require.Len(t, selector.pagedItems, 1)
-	require.Len(t, selector.pagedItems[0], 20, "the first page holds twenty versions")
-	require.Equal(t, 25, selector.pagedTotal, "draining loaded every version")
-	require.Equal(t, 1, selector.pagedFetches, "the remaining five arrived in one more page")
+	require.Len(t, selector.searchInitial, 1)
+	require.Len(t, selector.searchInitial[0], 20, "the first page holds twenty versions")
+	require.Equal(t, 25, selector.searchTotal, "draining loaded every version")
+	require.Equal(t, 1, selector.searchFetches, "the remaining five arrived in one more page")
+}
+
+// Filtering the version history reaches a version beyond the first 20 loaded
+// rows (v3 sits at position 22 of v25..v1) and returns that version's submenu.
+func TestSkillsVersionHistoryFilterReachesUnloadedVersions(t *testing.T) {
+	session := &fakeSession{
+		skillToggleOpts: []skill.Entry{{Name: "repo", Origin: skill.OriginProject, Path: "/skills/repo", Enabled: true}},
+		skillVersionStates: map[string]skill.SkillVersionState{
+			"/skills/repo": {Name: "repo", Current: 25, Versions: versionRecordsFor(25)},
+		},
+	}
+	selector := &scriptedSelector{
+		richSteps:   []richStep{{label: "repo", ok: true}, {label: "Version history", ok: true}},
+		searchSteps: []searchStep{{query: "v3", label: "v3", ok: true}},
+	}
+	ctrl := newSkillsTestController(session, selector)
+	ctrl.handleSkills(context.Background())
+
+	require.Contains(t, selector.richLabels, "repo v3",
+		"the query 'v3' must open v3's version submenu, not miss an unloaded version or map to the wrong index")
 }
 
 // The restore confirm page warns about replacing the current draft only when

@@ -3669,3 +3669,175 @@ func TestMemoryRecallSessionTreeQueries(t *testing.T) {
 		t.Fatalf("another agent's session row is not readable: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestListResumeSessionsPageSearchesBeyondFirstPageAndExcludesInSQL(t *testing.T) {
+	db := openStateDB(t)
+	store := NewSessionStore(db, "acme")
+	otherAgent := NewSessionStore(db, "globex")
+	projects := NewProjectStore(db, "acme")
+	ctx := context.Background()
+
+	p, err := projects.Create(ctx, CreateProjectInput{Name: "proj", Root: "/tmp/resume-search-proj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherP, err := projects.Create(ctx, CreateProjectInput{Name: "other", Root: "/tmp/resume-search-other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const total = 45
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("s-%02d", i)
+		title := fmt.Sprintf("shared topic %02d", i)
+		if i == 30 {
+			title = "Zebra-Needle architecture review"
+		}
+		if err := store.EnsureAt(ctx, id, title, SessionBirth{ProjectID: p.ID, Source: SessionSourceConversation}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Append(ctx, id, "user", "hello "+id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db), "UPDATE fb_sessions SET updated_at = ? WHERE id = ?"), int64(20_000-i), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Rows that must never be listed regardless of matching title: no message,
+	// cron/subagent sources, another project and another agent's sessions.
+	for _, tc := range []struct {
+		id    string
+		title string
+		birth SessionBirth
+		msg   bool
+	}{
+		{"empty-zebra", "zebra empty", SessionBirth{ProjectID: p.ID, Source: SessionSourceConversation}, false},
+		{"cron-zebra", "zebra cron", SessionBirth{ProjectID: p.ID, Source: SessionSourceCron}, true},
+		{"sub-zebra", "zebra subagent", SessionBirth{ProjectID: p.ID, Source: SessionSourceSubagent}, true},
+		{"other-proj-zebra", "zebra elsewhere", SessionBirth{ProjectID: otherP.ID, Source: SessionSourceConversation}, true},
+	} {
+		if err := store.EnsureAt(ctx, tc.id, tc.title, tc.birth); err != nil {
+			t.Fatal(err)
+		}
+		if tc.msg {
+			if _, err := store.Append(ctx, tc.id, "user", "hello"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := otherAgent.EnsureAt(ctx, "globex-zebra", "zebra other agent", SessionBirth{ProjectID: p.ID, Source: SessionSourceConversation}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otherAgent.Append(ctx, "globex-zebra", "user", "hello"); err != nil {
+		t.Fatal(err)
+	}
+
+	found, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: p.ID, Search: "zebra-needle", ExcludeID: "s-00"}, 20, 0)
+	if err != nil || len(found) != 1 || found[0].ID != "s-30" {
+		t.Fatalf("unloaded-page search = %+v (err=%v), want only s-30", found, err)
+	}
+
+	// Excluding a match in SQL means paging the remaining matches tiles them
+	// exactly as if that session did not exist, with no duplicate or gap at
+	// page boundaries.
+	allShared, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: p.ID, Search: "shared topic"}, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludeID := allShared[0].ID
+	var paged []string
+	for offset := 0; ; offset += 7 {
+		page, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: p.ID, Search: "shared topic", ExcludeID: excludeID}, 7, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range page {
+			if row.ID == excludeID {
+				t.Fatalf("excluded session %s appeared in a page", excludeID)
+			}
+			paged = append(paged, row.ID)
+		}
+		if len(page) < 7 {
+			break
+		}
+	}
+	var want []string
+	for _, row := range allShared {
+		if row.ID != excludeID {
+			want = append(want, row.ID)
+		}
+	}
+	if !reflect.DeepEqual(paged, want) {
+		t.Fatalf("paged search with exclusion = %v, want %v", paged, want)
+	}
+
+	// Unscoped (project-less surface) lists project conversations too, but
+	// still drops cron and subagent rows.
+	unscoped, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{Search: "zebra"}, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unscopedIDs []string
+	for _, row := range unscoped {
+		unscopedIDs = append(unscopedIDs, row.ID)
+	}
+	if !slices.Contains(unscopedIDs, "s-30") || !slices.Contains(unscopedIDs, "other-proj-zebra") {
+		t.Fatalf("unscoped search lost conversations: %v", unscopedIDs)
+	}
+	for _, bad := range []string{"empty-zebra", "cron-zebra", "sub-zebra", "globex-zebra"} {
+		if slices.Contains(unscopedIDs, bad) {
+			t.Fatalf("unscoped search returned %q: %v", bad, unscopedIDs)
+		}
+	}
+}
+
+func TestListResumeSessionsPageEscapesLikeAndMatchesBatchStatus(t *testing.T) {
+	db := openStateDB(t)
+	store := NewSessionStore(db, "main")
+	projects := NewProjectStore(db, "main")
+	ctx := context.Background()
+
+	p, err := projects.Create(ctx, CreateProjectInput{Name: "batch", Root: "/tmp/resume-batch", ProjectType: ProjectTypeBatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(id, title string) {
+		if err := store.EnsureAt(ctx, id, title, SessionBirth{ProjectID: p.ID, Source: SessionSourceConversation}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Append(ctx, id, "user", "work"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("pct-1", "coverage 100%_! done")
+	seed("pct-2", "coverage 100X_done done")
+
+	literal, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: p.ID, Search: "100%_!"}, 10, 0)
+	if err != nil || len(literal) != 1 || literal[0].ID != "pct-1" {
+		t.Fatalf("literal LIKE search = %+v (err=%v), want only pct-1", literal, err)
+	}
+
+	task, err := projects.CreateTask(ctx, Task{ProjectID: p.ID, Title: "monthly report"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed("exec-1", "monthly report")
+	if _, err := projects.AddTaskExecution(ctx, task.ID, "exec-1", "/tmp/resume-batch"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projects.StartTaskExecution(ctx, "exec-1", TaskStatusPending, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.MarkExecutionEnded(ctx, "exec-1", TaskStatusStopped, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	byStatus, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: p.ID, Search: "stopped", ExecutionStatus: true}, 10, 0)
+	if err != nil || len(byStatus) != 1 || byStatus[0].ID != "exec-1" {
+		t.Fatalf("status-suffix search with ExecutionStatus = %+v (err=%v), want exec-1", byStatus, err)
+	}
+	byTitleOnly, err := store.ListResumeSessionsPage(ctx, ResumeSessionsQuery{ProjectID: p.ID, Search: "stopped"}, 10, 0)
+	if err != nil || len(byTitleOnly) != 0 {
+		t.Fatalf("status search without ExecutionStatus = %+v (err=%v), want none", byTitleOnly, err)
+	}
+}

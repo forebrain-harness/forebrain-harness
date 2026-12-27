@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -5209,25 +5210,44 @@ func (s *streamState) beginResumableInputPause(resume func()) {
 // selected row back to its session ID across page boundaries.
 
 type sessionPageQuery struct {
+	query  string
 	limit  int
 	offset int
 }
 
-// pagedSessionFake extends fakeSession with the optional paginated lister the
-// resume picker looks for, recording every query it receives.
+// pagedSessionFake extends fakeSession with the query-backed lister the resume
+// picker looks for, recording every (query, limit, offset) it receives.
 type pagedSessionFake struct {
 	*fakeSession
-	all     []SessionSummary
-	queries []sessionPageQuery
+	all         []SessionSummary
+	queries     []sessionPageQuery
+	listErr     error
+	failOnQuery string
 }
 
-func (f *pagedSessionFake) ListSessionsRecentPaged(_ context.Context, limit, offset int) ([]SessionSummary, error) {
-	f.queries = append(f.queries, sessionPageQuery{limit: limit, offset: offset})
-	out := []SessionSummary{}
-	for i := offset; i < len(f.all) && len(out) < limit; i++ {
-		out = append(out, f.all[i])
+func (f *pagedSessionFake) ListResumeSessionsPage(_ context.Context, query, excludeID string, limit, offset int) ([]SessionSummary, error) {
+	f.queries = append(f.queries, sessionPageQuery{query: query, limit: limit, offset: offset})
+	if f.failOnQuery != "" && query == f.failOnQuery {
+		return nil, errors.New("session db unavailable")
 	}
-	return out, nil
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var matches []SessionSummary
+	for _, item := range f.all {
+		if item.ID == excludeID {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(item.Title), strings.ToLower(query)) {
+			continue
+		}
+		matches = append(matches, item)
+	}
+	if offset >= len(matches) {
+		return nil, nil
+	}
+	end := min(offset+limit, len(matches))
+	return append([]SessionSummary(nil), matches[offset:end]...), nil
 }
 
 // TestPromptRecentSessionPagesThroughHistory drives the real interactive
@@ -5268,15 +5288,18 @@ func TestPromptRecentSessionPagesThroughHistory(t *testing.T) {
 		}
 	}()
 
-	got, _ := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "")
+	got, _, err := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != "s-44" {
 		t.Fatalf("selected %q, want the last session s-44", got)
 	}
 
 	wantQueries := []sessionPageQuery{
-		{limit: 20, offset: 0},
-		{limit: 20, offset: 20},
-		{limit: 20, offset: 40}, // short page (5 < 20) already marks exhaustion
+		{limit: resumeSessionPageSize + 1, offset: 0},
+		{limit: resumeSessionPageSize + 1, offset: 20},
+		{limit: resumeSessionPageSize + 1, offset: 40}, // short page marks the end without a further fetch
 	}
 	if len(fake.queries) != len(wantQueries) {
 		t.Fatalf("store saw %d queries %+v, want %d", len(fake.queries), fake.queries, len(wantQueries))
@@ -5302,12 +5325,133 @@ func TestPromptRecentSessionFallbackSinglePage(t *testing.T) {
 	}
 	sel := &stubSelector{selectRichIdx: 19, selectRichOK: true}
 
-	got, _ := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "")
+	got, _, err := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != "s-19" {
 		t.Fatalf("selected %q, want s-19", got)
 	}
 	if len(sel.selectRichItems) != resumeSessionPageSize {
 		t.Fatalf("fallback picker got %d items, want one page of %d", len(sel.selectRichItems), resumeSessionPageSize)
+	}
+}
+
+// A filter term that only matches a session past the first 20-row page must
+// still find that session: the filter searches the store, not just the pages
+// already loaded into the picker.
+func TestPromptRecentSessionFilterFindsUnloadedSession(t *testing.T) {
+	fake := &pagedSessionFake{fakeSession: &fakeSession{}}
+	for i := 0; i < 45; i++ {
+		title := fmt.Sprintf("ordinary topic %02d", i)
+		if i == 40 {
+			title = "zebra-needle architecture review"
+		}
+		fake.all = append(fake.all, SessionSummary{
+			ID:        fmt.Sprintf("s-%d", i),
+			Title:     title,
+			UpdatedAt: int64(1_000_000 - i),
+		})
+	}
+	sel := pickerKeys(t, "zebra-needle"+keyEnter)
+	got, listed, err := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "")
+	if err != nil || !listed || got != "s-40" {
+		t.Fatalf("filtered resume picked %q (listed=%v, err=%v), want s-40 from an unloaded page", got, listed, err)
+	}
+	// Every store query after typing carried a filter term; the full history was
+	// never pulled down to be filtered in the panel.
+	sawFilter := false
+	for _, q := range fake.queries {
+		if q.query == "zebra-needle" {
+			sawFilter = true
+		}
+		if q.limit > resumeSessionPageSize+1 {
+			t.Fatalf("picker requested an unbounded page: %+v", q)
+		}
+	}
+	if !sawFilter {
+		t.Fatalf("store never received the filter text as a backend query: %+v", fake.queries)
+	}
+}
+
+// Filtering to more matches than one page pages within that query only, keeps
+// the cursor on the right row across the fetch, and excludes current on SQL.
+func TestPromptRecentSessionFilterPagesMatchingResults(t *testing.T) {
+	fake := &pagedSessionFake{fakeSession: &fakeSession{}}
+	for i := 0; i < 30; i++ {
+		title := "other topic"
+		if i >= 3 {
+			title = "needle subject"
+		}
+		fake.all = append(fake.all, SessionSummary{
+			ID:        fmt.Sprintf("s-%d", i),
+			Title:     title,
+			UpdatedAt: int64(1_000_000 - i),
+		})
+	}
+	// 27 sessions match "needle subject" (s-3..s-29). Typing the query loads
+	// s-3..s-22 (20 rows). ↓ exits the filter to row 0, 19 more ↓ reach row 19,
+	// the next ↓ fetches offset 20 of the same query and lands on s-23, then
+	// Enter picks s-23's ID rather than an index into the unfiltered history.
+	keys := "needle subject" + keyDown + strings.Repeat(keyDown, 20) + keyEnter
+	sel := pickerKeys(t, keys)
+	got, listed, err := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "s-3")
+	if err != nil || !listed || got != "s-24" {
+		t.Fatalf("paged filtered resume picked %q (listed=%v, err=%v), want s-24 (s-3 excluded on SQL)", got, listed, err)
+	}
+	var last sessionPageQuery
+	for _, q := range fake.queries {
+		if q.query == "needle subject" {
+			last = q
+		}
+	}
+	if last.query != "needle subject" || last.offset != resumeSessionPageSize {
+		t.Fatalf("last filtered query = %+v, want query 'needle subject' at offset %d", last, resumeSessionPageSize)
+	}
+}
+
+// A store failure on open or while typing reports the error through the
+// command's renderer instead of claiming there is no other conversation.
+func TestResumeStoreErrorsAreReportedNotSwallowed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fake *pagedSessionFake
+		keys string
+	}{
+		{"on open", &pagedSessionFake{listErr: errors.New("session db unavailable")}, keyEnter},
+		{"while filtering", &pagedSessionFake{
+			listErr:     errors.New("session db unavailable"),
+			failOnQuery: "q",
+		}, "q" + keyEnter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := tc.fake
+			fake.fakeSession = &fakeSession{}
+			if fake.failOnQuery != "" {
+				fake.listErr = nil
+				fake.all = []SessionSummary{{ID: "other", Title: "ordinary", UpdatedAt: 5}}
+			}
+			// Keep the initial open working when only filtering fails.
+			sel := pickerKeys(t, tc.keys)
+			var buf strings.Builder
+			renderer := NewRenderer(&buf, &buf)
+			ctrl := newCommandController(fake, renderer, sel, func(context.Context) (string, error) { return "", nil }, "")
+			sid, ok := ctrl.handleResume(context.Background(), "current")
+			if ok || sid != "" {
+				t.Fatalf("handleResume on store error = (%q, %v), want empty", sid, ok)
+			}
+			var frameText []string
+			for _, block := range renderer.vm.blocks {
+				frameText = append(frameText, block.frame.Title, block.frame.Content)
+			}
+			joined := strings.Join(frameText, "\n")
+			if !strings.Contains(joined, "session db unavailable") {
+				t.Fatalf("store error not surfaced to the user; frames = %q, queries = %+v", joined, fake.queries)
+			}
+			if strings.Contains(joined, "There is no other conversation") {
+				t.Fatalf("store error was misreported as an empty conversation list: %q", joined)
+			}
+		})
 	}
 }
 
@@ -6329,7 +6473,10 @@ func TestResumeLeavesOutTheConversationOnScreen(t *testing.T) {
 		{ID: "on-screen", Title: "", UpdatedAt: 3},
 	}}
 	sel := &stubSelector{selectRichIdx: 0, selectRichOK: true}
-	got, listed := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "on-screen")
+	got, listed, err := promptRecentSession(context.Background(), fake, sel, func(context.Context) (string, error) { return "", nil }, "on-screen")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !listed || got != "older-with-messages" {
 		t.Fatalf("picked %q (listed %v)", got, listed)
 	}
@@ -6338,7 +6485,7 @@ func TestResumeLeavesOutTheConversationOnScreen(t *testing.T) {
 			t.Fatalf("the conversation on screen was offered: %+v", sel.selectRichItems)
 		}
 	}
-	if _, listed := promptRecentSession(context.Background(), &fakeSession{recent: []SessionSummary{{ID: "on-screen"}}}, sel, func(context.Context) (string, error) { return "", nil }, "on-screen"); listed {
+	if _, listed, err := promptRecentSession(context.Background(), &fakeSession{recent: []SessionSummary{{ID: "on-screen"}}}, sel, func(context.Context) (string, error) { return "", nil }, "on-screen"); err != nil || listed {
 		t.Fatal("a picker was offered with nothing else to resume")
 	}
 }
@@ -8009,6 +8156,96 @@ func TestHandleRewindRestoresAndUndoes(t *testing.T) {
 		t.Fatal("undo rewind not applied")
 	}
 	require.Equal(t, "a1\n", mustReadFile(t, a), "undo restores the pre-rewind bytes")
+}
+
+// /rewind's filter box must reach messages beyond the newest 200 and text past
+// the row's 72-column display truncation by searching stored content.
+func TestHandleRewindFilterSearchesBeyondLoadedLabels(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		needle  string
+		content func(i int) string
+	}{
+		{
+			name:   "older than the newest 200 messages",
+			needle: "ancient-needle-plan",
+			content: func(i int) string {
+				if i == 0 {
+					return "ancient-needle-plan: migrate the billing table"
+				}
+				return fmt.Sprintf("ordinary prompt %03d", i)
+			},
+		},
+		{
+			name:   "past the 72-column label truncation",
+			needle: "tailneedlesecret",
+			content: func(i int) string {
+				if i == 1 {
+					return strings.Repeat("long preamble ", 8) + " tailneedlesecret suffix"
+				}
+				return fmt.Sprintf("ordinary prompt %03d", i)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := statepkg.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			store := statepkg.NewSessionStore(db, "main")
+			require.NoError(t, store.Ensure(ctx, "s1", "s1"))
+			for i := 0; i < 205; i++ {
+				_, err := store.Append(ctx, "s1", "user", tc.content(i))
+				require.NoError(t, err)
+			}
+			eng := &turn.RewindStore{
+				Store: store, Runs: &statepkg.RunStore{DB: db},
+				ProjectType: "office", ProjectRoot: filepath.Join(t.TempDir(), "no-such-dir"),
+			}
+			session := &rewindTestSession{eng: eng}
+			sel := pickerKeys(t, tc.needle+keyEnter+keyEnter)
+			ctrl := newCommandController(session, NewRenderer(io.Discard, io.Discard), sel, nil, "")
+			anchor, applied := ctrl.handleRewind(ctx, "s1")
+			require.True(t, applied, "filtering for %q must select the matching message", tc.needle)
+			require.Contains(t, anchor, tc.needle)
+		})
+	}
+}
+
+// With a pending rewind, "Undo the last rewind" shares the first 20-row page
+// with 19 SQL rows; paging to the next page must not repeat or skip a message
+// because of the synthetic row's offset, and filtering "undo" still finds it.
+func TestPickRewindAnchorWithUndoRowPagesAndFilters(t *testing.T) {
+	ctx := context.Background()
+	db, err := statepkg.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := statepkg.NewSessionStore(db, "main")
+	require.NoError(t, store.Ensure(ctx, "s1", "s1"))
+	ids := make([]int64, 0, 30)
+	for i := 0; i < 30; i++ {
+		id, err := store.Append(ctx, "s1", "user", fmt.Sprintf("rewind prompt %02d", i))
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
+	// Newest first order is ids[29], ids[28], ..., ids[0]. Overall row 20 in the
+	// picker is index 19 of that newest-first list (index 0 is Undo).
+	// Newest-first SQL row N[k] is ids[29-k]. Picker row 20 (Undo is row 0) is
+	// N[19] = ids[10]; 20 ↓ steps from row 0 reach it (the 20th also fetches
+	// the next page and steps onto its first row).
+	wantValue := strconv.FormatInt(ids[10], 10)
+	sel := pickerKeys(t, strings.Repeat(keyDown, 20)+keyEnter)
+	ctrl := newCommandController(&fakeSession{}, NewRenderer(io.Discard, io.Discard), sel, nil, "")
+	got, ok := ctrl.pickRewindAnchor(ctx, store, "s1", true)
+	require.True(t, ok)
+	require.Equal(t, wantValue, got, "paging past Undo + 19 messages lands on the exact next SQL row")
+
+	undoSel := pickerKeys(t, "undo"+keyEnter)
+	undoCtrl := newCommandController(&fakeSession{}, NewRenderer(io.Discard, io.Discard), undoSel, nil, "")
+	undoVal, undoOK := undoCtrl.pickRewindAnchor(ctx, store, "s1", true)
+	require.True(t, undoOK)
+	require.Equal(t, "", undoVal, "filtering for undo returns the undo sentinel value")
 }
 
 // A subagent's stream — its answer, its reasoning, a chunk of its tool's

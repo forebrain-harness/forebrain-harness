@@ -403,8 +403,8 @@ func skillRowDescriptionWithStatus(entry skill.Entry, origins map[string]skill.O
 
 // --- version history (design 3.5) ---
 
-// skillVersionPageSize is how many history rows the panel loads at once; more
-// load as the cursor reaches the bottom.
+// skillVersionPageSize is how many history rows a query-backed history panel
+// holds per page; more load as the cursor reaches the bottom.
 const skillVersionPageSize = 20
 
 // versionRowKind distinguishes the history rows a commit can act on.
@@ -923,7 +923,7 @@ func (c *commandController) pullUpdateFlow(entry skill.Entry, st skillStatus) (s
 }
 
 // showSkillVersionHistory opens the version history page: the draft then the
-// published versions, newest first, loaded a page at a time. It reports
+// published versions, newest first, with filter reaching every version. It reports
 // whether the sheet should be left — never, so the user can pick another
 // version.
 func (c *commandController) showSkillVersionHistory(entry skill.Entry) (skillsOutcome, bool) {
@@ -935,22 +935,69 @@ func (c *commandController) showSkillVersionHistory(entry skill.Entry) (skillsOu
 	if len(items) == 0 {
 		return skillsBack(), false
 	}
-	page := items
-	cursor := len(items)
-	if _, paged := c.selector.(PagedRichSelector); paged && len(items) > skillVersionPageSize {
-		page = items[:skillVersionPageSize]
-		cursor = skillVersionPageSize
-	}
-	fetchMore := func() []SelectItem {
-		if cursor >= len(items) {
-			return nil
+	title := skillHistoryTitle(entry, state)
+	openRow := func(row versionRow) (skillsOutcome, bool) {
+		if row.kind == versionRowDraft {
+			c.showSkillChanges(entry, draftBaseRef(skillStatusFor(entry, state, true)), "draft")
+			return skillsOutcome{}, false
 		}
-		end := min(cursor+skillVersionPageSize, len(items))
-		next := items[cursor:end]
-		cursor = end
-		return next
+		return c.versionItemFlow(entry, state, row.version)
 	}
-	idx, chosen, err := selectSkillPaged(c.selector, skillHistoryTitle(entry, state), page, 0, fetchMore)
+	if searchSel, ok := c.selector.(RichSearchSelector); ok {
+		// items is already fully in memory, but the old paged picker filtered
+		// only the loaded pages. Search the
+		// whole slice per query (same rank order as the picker), then slice
+		// one page out of the matches so filter reaches every version.
+		var pickedRows []versionRow
+		search := func(query string, offset int) ([]SelectItem, bool, error) {
+			q := strings.ToLower(strings.TrimSpace(query))
+			type match struct{ idx, rank int }
+			matches := make([]match, 0, len(items))
+			for i, item := range items {
+				if item.Disabled {
+					continue
+				}
+				rank := pickerMatchRank(item.Label, item.Description, q)
+				if rank < 0 {
+					continue
+				}
+				matches = append(matches, match{idx: i, rank: rank})
+			}
+			sort.SliceStable(matches, func(a, b int) bool { return matches[a].rank < matches[b].rank })
+			if offset >= len(matches) {
+				if offset == 0 {
+					pickedRows = nil
+				}
+				return nil, false, nil
+			}
+			end := min(offset+skillVersionPageSize, len(matches))
+			pageItems := make([]SelectItem, 0, end-offset)
+			pageRows := make([]versionRow, 0, end-offset)
+			for _, m := range matches[offset:end] {
+				pageItems = append(pageItems, items[m.idx])
+				pageRows = append(pageRows, rows[m.idx])
+			}
+			if offset == 0 {
+				pickedRows = pageRows
+			} else {
+				pickedRows = append(pickedRows, pageRows...)
+			}
+			return pageItems, end < len(matches), nil
+		}
+		initial, hasMore, _ := search("", 0)
+		idx, chosen, err := searchSel.SelectRichSearch(title, initial, hasMore, 0, search)
+		if err != nil {
+			c.renderer.PrintError(err)
+			return skillsDone(), true
+		}
+		if !chosen || idx < 0 || idx >= len(pickedRows) {
+			return skillsBack(), false
+		}
+		return openRow(pickedRows[idx])
+	}
+	// Fallback for line-based/scripted selectors: items is already complete in
+	// memory, so plain SelectRich's local filter reaches every version.
+	idx, chosen, err := c.selector.SelectRich(title, items, 0)
 	if err != nil {
 		c.renderer.PrintError(err)
 		return skillsDone(), true
@@ -958,12 +1005,7 @@ func (c *commandController) showSkillVersionHistory(entry skill.Entry) (skillsOu
 	if !chosen || idx < 0 || idx >= len(rows) {
 		return skillsBack(), false
 	}
-	row := rows[idx]
-	if row.kind == versionRowDraft {
-		c.showSkillChanges(entry, draftBaseRef(skillStatusFor(entry, state, true)), "draft")
-		return skillsOutcome{}, false
-	}
-	return c.versionItemFlow(entry, state, row.version)
+	return openRow(rows[idx])
 }
 
 // versionItemFlow is the submenu a version history row opens: compare it,
@@ -1034,15 +1076,6 @@ func (c *commandController) restoreVersionFlow(entry skill.Entry, state skill.Sk
 		return skillsDone(), true
 	}
 	return skillsOutcome{}, false
-}
-
-// selectSkillPaged opens a possibly-paged picker, falling back to the plain
-// rich picker for a selector that cannot grow its list.
-func selectSkillPaged(sel Selector, label string, items []SelectItem, defaultIdx int, fetchMore func() []SelectItem) (int, bool, error) {
-	if paged, ok := sel.(PagedRichSelector); ok {
-		return paged.SelectRichPaged(label, items, defaultIdx, fetchMore)
-	}
-	return sel.SelectRich(label, items, defaultIdx)
 }
 
 // --- workshop draft note (design 3.6) ---

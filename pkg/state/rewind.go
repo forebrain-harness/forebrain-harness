@@ -662,6 +662,56 @@ func (s *SessionStore) ListVisibleUserMessages(ctx context.Context, sessionID st
 	return out, rows.Err()
 }
 
+// ListVisibleUserMessagesPage returns one LIMIT/OFFSET page of a conversation's
+// non-meta visible user messages, newest first by row id, optionally narrowed
+// to rows whose full stored content matches query (case-insensitive on ASCII,
+// LIKE metacharacters escaped through titleLikeFor/escapeLikeArg). The meta
+// exclusion runs in SQL before LIMIT/OFFSET so injected reminder rows never
+// shift page offsets or crowd a person's messages out of a page, and searching
+// full content reaches text past a picker's display truncation. It backs the
+// /rewind picker's query-backed filter.
+func (s *SessionStore) ListVisibleUserMessagesPage(ctx context.Context, sessionID, query string, limit, offset int) ([]UserMessageRef, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("list user messages: session store unavailable")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	d := dbx.DialectOf(s.db)
+	// The is_meta marker is marshaled on its own with one key ("type"), so the
+	// compact object below appears verbatim only as a structural marker part;
+	// inside a text part's value its quotes would be JSON-escaped.
+	where := `session_id = ` + dbx.Placeholder(d, 1) + ` AND role = 'user' AND visibility = ` + dbx.Placeholder(d, 2) + ` AND parts NOT LIKE '%{"type":"is_meta"}%'`
+	args := []any{sessionID, messageVisible}
+	if q := strings.TrimSpace(query); q != "" {
+		where += ` AND ` + titleLikeFor(d, "content", dbx.Placeholder(d, len(args)+1))
+		args = append(args, "%"+escapeLikeArg(q)+"%")
+	}
+	querySQL := `SELECT id, content, parts, created_at FROM fb_messages WHERE ` + where +
+		` ORDER BY id DESC LIMIT ` + dbx.Placeholder(d, len(args)+1) + ` OFFSET ` + dbx.Placeholder(d, len(args)+2)
+	rows, err := s.db.QueryContext(ctx, querySQL, append(args, limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserMessageRef, 0, limit)
+	for rows.Next() {
+		var r UserMessageRef
+		if err := rows.Scan(&r.RowID, &r.Content, &r.PartsJSON, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // RewindRecord is one "rewind to before a message" as stored.
 type RewindRecord struct {
 	ID                 string
