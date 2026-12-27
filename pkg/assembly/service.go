@@ -497,7 +497,7 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 		// Provider-native compaction streams nothing: the whole call is
 		// the model reading the history, and it ends with the reply.
 		stopReading := startReadingProgress(ctx, before)
-		out, err := remote.Compact(ctx, messages, tools)
+		out, err := remote.Compact(s.withRequestOutputRoom(ctx, target, messages, tools), messages, tools)
 		stopReading()
 		if err == nil && (out == nil || len(out.Messages) == 0) {
 			err = errors.New("compact: provider returned empty replacement history")
@@ -637,7 +637,7 @@ func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm
 	summaryCtx, stopReading := withSummaryProgress(ctx, size)
 	defer stopReading()
 	if conversation != nil && (budget <= 0 || size <= budget) {
-		res, err := conversation(summaryCtx, promptMsg)
+		res, err := conversation(s.withRequestOutputRoom(summaryCtx, target, append(append([]llm.Message(nil), messages...), promptMsg), nil), promptMsg)
 		switch {
 		case err == nil && res != nil && res.Message != nil && strings.TrimSpace(res.Message.TextContent()) != "":
 			summary := strings.TrimSpace(res.Message.TextContent())
@@ -671,7 +671,8 @@ func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm
 			continue
 		}
 		attempted = true
-		res, err := model.Execute(summaryCtx, append(input, promptMsg), nil)
+		attemptCtx := s.withRequestOutputRoom(summaryCtx, target, append(append([]llm.Message(nil), input...), promptMsg), nil)
+		res, err := model.Execute(attemptCtx, append(input, promptMsg), nil)
 		if err == nil {
 			if res == nil || res.Message == nil || strings.TrimSpace(res.Message.TextContent()) == "" {
 				return nil, "", errors.New("compact: model returned empty summary")
@@ -810,6 +811,26 @@ func (s Service) summaryInputBudget(ctx context.Context, messages []llm.Message,
 		return localUserHistoryTokenBudget
 	}
 	return budget
+}
+
+// withRequestOutputRoom bounds one summary request's output budget to the room
+// left in the target model's effective window after its projected input, so a
+// large configured output cap cannot push input + max_tokens past the context
+// window. The window is resolved the one way the compaction threshold and the
+// gauge resolve it (state.ResolveEffectiveWindow).
+func (s Service) withRequestOutputRoom(ctx context.Context, target summaryRequestModel, messages []llm.Message, tools []*llm.Tool) context.Context {
+	limits, _ := s.summaryModelLimits(ctx, target.provider, target.model)
+	window := state.ResolveEffectiveWindow(target.row, target.provider, target.model, limits, s.ConfigContextTokens)
+	if window <= 0 {
+		return ctx
+	}
+	est := llm.EstimatorFor(target.provider, target.model)
+	occupancy := llm.ProjectRequestTokensForRow(target.row, target.provider, target.model, est, llm.AgentSessionIDFromContext(ctx), messages, tools)
+	room := llm.RequestOutputRoom(window, occupancy)
+	if room <= 0 {
+		return ctx
+	}
+	return llm.WithRequestMaxTokens(ctx, room)
 }
 
 // digestWithoutModel builds a minimal handoff note when no model call can be

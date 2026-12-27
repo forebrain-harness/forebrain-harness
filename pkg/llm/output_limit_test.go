@@ -302,3 +302,84 @@ func TestOutputTokenCap(t *testing.T) {
 		t.Errorf("OutputTokenCap(openai/gpt-4o) = %d, want the catalog figure capped at %d", got, DefaultOutputTokenCap)
 	}
 }
+
+// A request capped by the room left in its context window takes the smaller
+// of the configured cap and the bound; nested bounds tighten to the smallest,
+// and a later continuation round gives back the tokens earlier rounds added.
+func TestRequestMaxTokensBoundAndClip(t *testing.T) {
+	base := context.Background()
+	if _, ok := RequestMaxTokens(base); ok {
+		t.Fatal("an unbound context must report no output bound")
+	}
+	if got := ClipMaxOutputTokens(base, 384_000); got != 384_000 {
+		t.Fatalf("ClipMaxOutputTokens(unbound, 384000) = %d, want the configured cap", got)
+	}
+
+	ctx := WithRequestMaxTokens(base, 300_000)
+	if got := ClipMaxOutputTokens(ctx, 384_000); got != 300_000 {
+		t.Fatalf("clip 384000 against 300000 = %d, want 300000", got)
+	}
+	if got := ClipMaxOutputTokens(ctx, 32_000); got != 32_000 {
+		t.Fatalf("clip 32000 against 300000 = %d, want the smaller configured cap", got)
+	}
+	// A second bound only tightens.
+	ctx = WithRequestMaxTokens(ctx, 500_000)
+	if limit, ok := RequestMaxTokens(ctx); !ok || limit != 300_000 {
+		t.Fatalf("nested bound = %d/%t, want 300000", limit, ok)
+	}
+
+	if got, ok := RequestMaxTokensAfter(base, 384_000, 1000); !ok || got != 384_000 {
+		t.Fatalf("unbound after growth = %d/%t, want 384000", got, ok)
+	}
+	if got, ok := RequestMaxTokensAfter(ctx, 384_000, 0); !ok || got != 300_000 {
+		t.Fatalf("round 1 = %d/%t, want 300000", got, ok)
+	}
+	if got, ok := RequestMaxTokensAfter(ctx, 384_000, 100_000); !ok || got != 200_000 {
+		t.Fatalf("round after 100k growth = %d/%t, want 200000", got, ok)
+	}
+	if _, ok := RequestMaxTokensAfter(ctx, 384_000, 300_000); ok {
+		t.Fatal("growth consuming the whole bound must leave no room")
+	}
+}
+
+// The DeepSeek Flash incident: a 1M window, a configured 384k output cap, and
+// 666,226 projected input tokens. The provider counts input + max_tokens
+// against its window; the output budget must therefore come down to the room
+// that is left instead of asking for 384k and failing the request.
+func TestRequestOutputRoomLeavesRoomForLargeConfiguredOutput(t *testing.T) {
+	room := RequestOutputRoom(1_000_000, 666_226)
+	if room <= 0 {
+		t.Fatalf("room = %d, want a positive output budget", room)
+	}
+	if room >= 384_000 {
+		t.Fatalf("room = %d, want less than the 384k configured cap so input + output stays in the window", room)
+	}
+	if got := 666_226 + room; got > 1_000_000 {
+		t.Fatalf("input + capped output = %d, want <= 1000000", got)
+	}
+	// At the default 90% auto-compact threshold every window size still leaves
+	// a positive output budget (the margin is 1% of the window, floored at a
+	// small share on tiny windows).
+	for _, window := range []int{4096, 8192, 32_000, 128_000, 1_000_000} {
+		if got := RequestOutputRoom(window, window*90/100); got <= 0 {
+			t.Errorf("RequestOutputRoom(%d, 90%%) = %d, want a positive budget", window, got)
+		}
+	}
+	if got := RequestOutputRoom(1_000_000, 1_000_000); got != 0 {
+		t.Fatalf("room at a full window = %d, want 0", got)
+	}
+	if got := RequestOutputRoom(0, 0); got != 0 {
+		t.Fatalf("room without a window = %d, want 0", got)
+	}
+}
+
+func TestOutputLimitRecoveryGrowthTokens(t *testing.T) {
+	var r OutputLimitRecovery
+	growth := r.GrowthTokens(100)
+	if growth <= 100 {
+		t.Fatalf("GrowthTokens(100) = %d, want the round output plus the resume instruction", growth)
+	}
+	if got := r.GrowthTokens(-5); got < 1 {
+		t.Fatalf("GrowthTokens(-5) = %d, want only the resume instruction", got)
+	}
+}

@@ -65,6 +65,10 @@ func NewResponsesLLMWithWebSearchCache(apiKey, baseURL, model string, maxTokens 
 				if f, ok := v.(float64); ok && f > 0 {
 					effectiveMaxTokens = int64(f)
 				}
+				// The typed field carries the output cap (and its per-request
+				// context bound); leaving the raw key in the overlay would let
+				// the params copy override the bounded value on the wire.
+				delete(overlay, "max_output_tokens")
 			}
 			if v, ok := overlay["stream"]; ok {
 				if b, ok := v.(bool); ok {
@@ -687,9 +691,15 @@ func (c *openAIResponsesLLM) execute(ctx context.Context, messages []llm.Message
 	// another model produced, or one this endpoint already refuses to hear
 	// about, never reaches the wire.
 	replayed := false
+	grown := 0
 	for {
+		roundTokens, hasRoom := llm.RequestMaxTokensAfter(ctx, int(c.maxTokens), grown)
+		if !hasRoom {
+			break
+		}
+		roundCtx := llm.WithRequestMaxTokens(ctx, roundTokens)
 		rounds++
-		params, paramsErr := c.newResponseParams(ctx, conversation, tools, false)
+		params, paramsErr := c.newResponseParams(roundCtx, conversation, tools, false)
 		if paramsErr != nil {
 			return finish(nil), replayed, paramsErr
 		}
@@ -712,7 +722,9 @@ func (c *openAIResponsesLLM) execute(ctx context.Context, messages []llm.Message
 		// Occupancy is the settled round's prompt side; the output is every
 		// round's, because the model really did produce it and this Result's
 		// answer carries it. The billing view sums every field across rounds.
+		roundOutput := 0
 		if res.Usage != nil {
+			roundOutput = res.Usage.OutputTokens
 			billedIn += res.Usage.InputTokens
 			billedOut += res.Usage.OutputTokens
 			billedCacheRead += res.Usage.CacheReadInputTokens
@@ -734,6 +746,7 @@ func (c *openAIResponsesLLM) execute(ctx context.Context, messages []llm.Message
 		if !recovery.ShouldContinue(ctx, stopReason, answer.String(), len(lastToolCalls)) {
 			break
 		}
+		grown += recovery.GrowthTokens(roundOutput)
 		conversation = append(append([]llm.Message(nil), messages...), recovery.Resume(answer.String())...)
 	}
 	if rounds == 1 {
@@ -1023,7 +1036,7 @@ func (c *openAIResponsesLLM) newResponseParams(ctx context.Context, messages []l
 	// The Codex backend rejects max_output_tokens outright ("Unsupported
 	// parameter"), so it is only sent to endpoints that accept it.
 	if !c.codex {
-		params.MaxOutputTokens = openaigo.Int(c.maxTokens)
+		params.MaxOutputTokens = openaigo.Int(int64(llm.ClipMaxOutputTokens(ctx, int(c.maxTokens))))
 	}
 	if key := openAIPromptCacheKey(ctx); c.cacheKey && key != "" {
 		params.PromptCacheKey = openaigo.String(key)

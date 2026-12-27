@@ -124,8 +124,13 @@ func (c *agentLLM) execute(ctx context.Context, messages []llm.Message, tools []
 	// model rather than from the placeholder. A signature-less projection
 	// replays nothing, so a refusal of it is not this fallback's business.
 	replayed := false
+	grown := 0
 	for {
-		body, err := buildRequest(conversation, tools, c.maxTokens, c.model)
+		roundTokens, hasRoom := llm.RequestMaxTokensAfter(ctx, int(c.maxTokens), grown)
+		if !hasRoom {
+			break
+		}
+		body, err := buildRequest(conversation, tools, int64(roundTokens), c.model)
 		if err != nil {
 			return nil, replayed, err
 		}
@@ -150,7 +155,9 @@ func (c *agentLLM) execute(ctx context.Context, messages []llm.Message, tools []
 		// Occupancy is the settled round's prompt; the output is every
 		// round's, because the model really did produce it and this Result's
 		// answer carries it. The billing view sums both across rounds.
+		roundOutput := 0
 		if res.Usage != nil {
+			roundOutput = res.Usage.OutputTokens
 			billedIn += res.Usage.InputTokens
 			billedOut += res.Usage.OutputTokens
 			settledIn = res.Usage.InputTokens
@@ -164,6 +171,7 @@ func (c *agentLLM) execute(ctx context.Context, messages []llm.Message, tools []
 		if !recovery.ShouldContinue(ctx, stopReason, answer.String(), len(lastToolCalls)) {
 			break
 		}
+		grown += recovery.GrowthTokens(roundOutput)
 		conversation = append(append([]llm.Message(nil), messages...), recovery.Resume(answer.String())...)
 	}
 	if rounds == 1 {

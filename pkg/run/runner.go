@@ -1052,6 +1052,10 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// instance as both chains: one counter, continuous call numbers.
 	r.attemptLedger = attemptLedger
 	summaryChain := wrapNetworkRetryLLM(withImageHeal(llmClient), networkRetryMax, r.Config().Agents.Defaults.StreamIdleTimeout(), attemptLedger)
+	// Summary requests, side questions and prompt suggestions ride this chain
+	// outside the conversation's recoverable middleware; bound their output to
+	// the room left in the selected model's window the same way.
+	summaryChain = wrapRequestOutputRoomLLM(summaryChain, r.summaryRequestRoom)
 	r.summaryLLM = summaryChain
 	// The reminder planModeLLM injects is not written here. It reaches the
 	// transcript through the run's own message sequence, which the orchestration

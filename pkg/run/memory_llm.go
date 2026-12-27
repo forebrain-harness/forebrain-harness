@@ -170,7 +170,13 @@ func buildMemoryLLM(cfg *appcfg.Root, agentType, model, effort string) llm.LLM {
 		slog.Debug("memory llm unavailable", "model", provider.Model, "err", err)
 		return nil
 	}
-	return client
+	hit, _ := llm.LookupRow(provider.ID, provider.Provider, provider.Model)
+	fallback := 0
+	if cfg != nil {
+		fallback = cfg.Agents.Defaults.ContextInject.ModelContextTokens
+	}
+	window := state.ResolveEffectiveWindow(provider.ID, provider.Provider, provider.Model, hit, fallback)
+	return wrapRequestOutputRoomLLM(client, fixedOutputRoomScope(provider.ID, provider.Provider, provider.Model, window))
 }
 
 func resolveMemoryLLMProvider(cfg *appcfg.Root, agentType, model string) *LLMProviderYAML {
@@ -234,10 +240,18 @@ func memoryStage1RolloutTokenLimit(cfg *appcfg.Root, agentType, model string) in
 		return memory.Stage1RolloutAbsoluteCap
 	}
 	info, ok := llm.LookupRow(provider.ID, provider.Provider, provider.Model)
-	if !ok || info.ContextWindow <= 0 {
+	if !ok {
 		return memory.Stage1RolloutAbsoluteCap
 	}
-	limit := info.ContextWindow * 95 / 100 * 70 / 100
+	fallback := 0
+	if cfg != nil {
+		fallback = cfg.Agents.Defaults.ContextInject.ModelContextTokens
+	}
+	window := state.ResolveEffectiveWindow(provider.ID, provider.Provider, provider.Model, info, fallback)
+	if window <= 0 {
+		return memory.Stage1RolloutAbsoluteCap
+	}
+	limit := window * 95 / 100 * 70 / 100
 	if limit < 1 {
 		return 1
 	}

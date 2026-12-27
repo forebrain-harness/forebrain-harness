@@ -1026,6 +1026,53 @@ func compatChatMessageParams(messages []compatChatMessage) ([]openaigo.ChatCompl
 	return out, nil
 }
 
+// clipCompatRequestMaxTokens clamps the request's output cap to the room ctx
+// carries. The merged params may have set either field (or moved max_tokens to
+// max_completion_tokens), so both are clipped where present.
+func clipCompatRequestMaxTokens(ctx context.Context, req *compatChatRequest) {
+	if req == nil {
+		return
+	}
+	limit, ok := llm.RequestMaxTokens(ctx)
+	if !ok {
+		return
+	}
+	if req.params.MaxCompletionTokens.Valid() && req.params.MaxCompletionTokens.Value > int64(limit) {
+		req.params.MaxCompletionTokens = param.NewOpt(int64(limit))
+	}
+	if req.params.MaxTokens.Valid() && req.params.MaxTokens.Value > int64(limit) {
+		req.params.MaxTokens = param.NewOpt(int64(limit))
+	}
+}
+
+// compatRequestMaxTokens reads the output cap the request currently carries,
+// whichever token-limit field holds it.
+func compatRequestMaxTokens(req *compatChatRequest) (int, bool) {
+	if req == nil {
+		return 0, false
+	}
+	if req.params.MaxCompletionTokens.Valid() && req.params.MaxCompletionTokens.Value > 0 {
+		return int(req.params.MaxCompletionTokens.Value), true
+	}
+	if req.params.MaxTokens.Valid() && req.params.MaxTokens.Value > 0 {
+		return int(req.params.MaxTokens.Value), true
+	}
+	return 0, false
+}
+
+func setCompatRequestMaxTokens(req *compatChatRequest, n int) {
+	if req == nil {
+		return
+	}
+	if req.params.MaxCompletionTokens.Valid() {
+		req.params.MaxCompletionTokens = param.NewOpt(int64(n))
+		return
+	}
+	if req.params.MaxTokens.Valid() {
+		req.params.MaxTokens = param.NewOpt(int64(n))
+	}
+}
+
 func openAIChatCompletionRequestMerged(model string, temperature float32, maxTokens int, paramsJSON []byte, messages []compatChatMessage, tools []*llm.Tool) (compatChatRequest, error) {
 	base := map[string]interface{}{
 		"model":       model,
@@ -1682,7 +1729,17 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req c
 	// a ```thinking fence and would send the reasoning back as answer text.
 	var recovery llm.OutputLimitRecovery
 	round := 0
+	grown := 0
 	for {
+		if current, ok := compatRequestMaxTokens(&req); ok {
+			next, hasRoom := llm.RequestMaxTokensAfter(ctx, current, grown)
+			if !hasRoom {
+				break
+			}
+			if next != current {
+				setCompatRequestMaxTokens(&req, next)
+			}
+		}
 		// Each round is its own request, and Chat Completions reports usage as
 		// that request's running total rather than as a per-chunk increment:
 		// the same object can arrive on more than one chunk (stepfun /
@@ -1883,6 +1940,7 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req c
 		if !recovery.ShouldContinue(ctx, llm.NormalizeStopReason(lastFinish), contentAcc.String(), len(toolBuf)) {
 			break
 		}
+		grown += recovery.GrowthTokens(roundOut)
 		roundMsgs = append(append([]compatChatMessage(nil), baseMsgs...), compatMessagesToOpenAI(recovery.Resume(contentAcc.String()), c.model, ex)...)
 		round++
 	}
@@ -1972,6 +2030,7 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 	if err != nil {
 		return nil, replayed, err
 	}
+	clipCompatRequestMaxTokens(ctx, &req)
 	if llm.NonStreamingRequestFrom(ctx) {
 		// The request context switched this call to one non-streaming
 		// attempt: run it under the non-streaming deadline and replay the
@@ -2111,6 +2170,7 @@ func (c *openAICompatLLM) executeStructured(ctx context.Context, messages []llm.
 	if err != nil {
 		return nil, replayed, err
 	}
+	clipCompatRequestMaxTokens(ctx, &req)
 	// Structured output is always a unary call. Stream is forced off after the
 	// merge, which means normalizeOpenAIStreamUsage already ran while stream was
 	// still true and left stream_options populated; clear it here too or the
@@ -2188,7 +2248,17 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 	}
 
 	var recovery llm.OutputLimitRecovery
+	grown := 0
 	for {
+		if current, ok := compatRequestMaxTokens(&req); ok {
+			next, hasRoom := llm.RequestMaxTokensAfter(ctx, current, grown)
+			if !hasRoom {
+				break
+			}
+			if next != current {
+				setCompatRequestMaxTokens(&req, next)
+			}
+		}
 		req.messages = roundMsgs
 		params, err := req.sdkParams()
 		if err != nil {
@@ -2241,6 +2311,7 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 		// The same resume pair the streaming loop sends: the accumulated
 		// answer as an assistant turn, the resume instruction as a user turn.
 		// Reasoning is never sent back.
+		grown += recovery.GrowthTokens(settledOut)
 		roundMsgs = append(append([]compatChatMessage(nil), baseMsgs...), compatMessagesToOpenAI(recovery.Resume(contentAcc.String()), c.model, ex)...)
 	}
 

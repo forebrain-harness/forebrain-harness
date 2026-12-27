@@ -198,8 +198,13 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 	// no signature. An endpoint known to refuse them is not asked again.
 	unsigned := !unsignedThinkingRefused(c.endpointKey())
 	var lastRound *llm.Message
+	grown := 0
 	for {
-		params, err := c.messageParams(ctx, conversation, tools, replayTo, unsigned)
+		roundTokens, hasRoom := llm.RequestMaxTokensAfter(ctx, int(c.maxTokens), grown)
+		if !hasRoom {
+			break
+		}
+		params, err := c.messageParams(ctx, conversation, tools, replayTo, unsigned, int64(roundTokens))
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +216,7 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 			slog.Warn("anthropic: provider refused the replayed thinking; resending without it", "model", c.model, "err", err)
 			offeredUnsigned := unsigned && anthropicParamsCarryUnsignedThinking(params.Messages)
 			replayTo = ""
-			if params, err = c.messageParams(ctx, conversation, tools, replayTo, unsigned); err != nil {
+			if params, err = c.messageParams(ctx, conversation, tools, replayTo, unsigned, int64(roundTokens)); err != nil {
 				return nil, err
 			}
 			res, err = c.send(ctx, params, nonStreaming)
@@ -229,7 +234,9 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 		// Occupancy is the settled round's prompt side; the output is every
 		// round's, because the model really did produce it and this Result's
 		// answer carries it. The billing view sums every field across rounds.
+		roundOutput := 0
 		if res.Usage != nil {
+			roundOutput = res.Usage.OutputTokens
 			billedIn += res.Usage.InputTokens
 			billedOut += res.Usage.OutputTokens
 			billedCacheWrite += res.Usage.CacheCreationInputTokens
@@ -255,6 +262,7 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 		if !recovery.ShouldContinue(ctx, stopReason, answer.String(), len(lastToolCalls)) {
 			break
 		}
+		grown += recovery.GrowthTokens(roundOutput)
 		conversation = append(append([]llm.Message(nil), messages...), recovery.Resume(answer.String())...)
 	}
 	// One assistant message carries the whole answer: each round was its own
@@ -291,14 +299,14 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 // model the conversation's thinking is replayed to; "" replays none.
 // unsignedThinking is whether reasoning that is text and no signature may go
 // back as a thinking block.
-func (c *anthropicAgentLLM) messageParams(ctx context.Context, conversation []llm.Message, tools []*llm.Tool, replayTo string, unsignedThinking bool) (anthropicapi.MessageNewParams, error) {
+func (c *anthropicAgentLLM) messageParams(ctx context.Context, conversation []llm.Message, tools []*llm.Tool, replayTo string, unsignedThinking bool, maxTokens int64) (anthropicapi.MessageNewParams, error) {
 	system, anthropicMessages, err := agentAnthropicMessagesToAPI(conversation, replayTo, unsignedThinking)
 	if err != nil {
 		return anthropicapi.MessageNewParams{}, err
 	}
 	params := anthropicapi.MessageNewParams{
 		Model:     anthropicapi.Model(strings.TrimSpace(c.model)),
-		MaxTokens: c.maxTokens,
+		MaxTokens: int64(llm.ClipMaxOutputTokens(ctx, int(maxTokens))),
 		Messages:  anthropicMessages,
 		System:    system,
 	}

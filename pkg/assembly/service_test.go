@@ -1862,6 +1862,38 @@ func TestSummaryBudgetReadsTheSessionsRow(t *testing.T) {
 	}
 }
 
+// A summary request's output budget is bounded to the room left in the target
+// model's effective window after its input, so a large configured max output
+// cannot push input + max_tokens over the provider's context limit.
+func TestSummaryRequestOutputRoomBound(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+	const provider, model = "test-provider", "summary-room-model"
+	t.Cleanup(llm.SetEstimatorForTest(provider, model, tenfoldEstimator{}))
+
+	svc := Service{
+		PrimaryModel: func(context.Context) (string, string) { return provider, model },
+		ModelHit: func(context.Context) (llm.Hit, bool) {
+			return llm.Hit{ContextWindow: 1000, DefaultMaxTokens: 384}, true
+		},
+	}
+	messages := []llm.Message{llm.UserMessage(llm.Text(strings.Repeat("x", 300)))}
+	target := summaryRequestModel{provider: provider, model: model}
+	ctx := svc.withRequestOutputRoom(context.Background(), target, messages, nil)
+	bound, ok := llm.RequestMaxTokens(ctx)
+	if !ok {
+		t.Fatal("summary request carries no output bound")
+	}
+	est := llm.EstimatorFor(provider, model)
+	occ := llm.ProjectRequestTokensForRow(target.row, provider, model, est, "", messages, nil)
+	if want := llm.RequestOutputRoom(1000, occ); bound != want {
+		t.Fatalf("summary output bound = %d, want %d (window 1000, occupancy %d)", bound, want, occ)
+	}
+	if bound >= 384 {
+		t.Fatalf("summary output bound = %d, want less than the 384 max output so input + max_tokens stays in the window", bound)
+	}
+}
+
 // explicitActivationMessage is the shape of the runner's own message for a
 // skill the person selected by name (pkg/run explicitSkillActivationMessage):
 // a meta user message — ephemeral, so no stored row has it — whose lead

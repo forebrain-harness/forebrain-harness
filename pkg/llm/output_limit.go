@@ -18,6 +18,9 @@ const DefaultOutputTokenCap = 32000
 // Otherwise the catalog's limit.output is used, capped at the default — a
 // 128k-output model still gets 32k, because the cap protects the context
 // window and the provider's own concurrency limits, not the model's ceiling.
+// The result is an upper bound for a call: the request path may send a smaller
+// bound when the prompt leaves less room in the context window
+// (WithRequestMaxTokens).
 func OutputTokenCap(provider, model string, rowMax int64) int {
 	if rowMax > 0 {
 		return int(rowMax)
@@ -26,6 +29,96 @@ func OutputTokenCap(provider, model string, rowMax int64) int {
 		return min(int(hit.DefaultMaxTokens), DefaultOutputTokenCap)
 	}
 	return DefaultOutputTokenCap
+}
+
+// requestMaxTokensKey carries the per-request output budget a caller resolved
+// from the room left inside the model's context window.
+type requestMaxTokensKey struct{}
+
+// WithRequestMaxTokens bounds every request executed under ctx to at most n
+// output tokens. Providers count the requested completion against the context
+// window together with the prompt, so a large configured output cap can make a
+// request the prompt alone fits fail once input + max_tokens crosses the
+// window. A second call tightens the bound to the smaller value; n <= 0 is a
+// no-op.
+func WithRequestMaxTokens(ctx context.Context, n int) context.Context {
+	if ctx == nil || n <= 0 {
+		return ctx
+	}
+	if prev, ok := RequestMaxTokens(ctx); ok && prev < n {
+		n = prev
+	}
+	return context.WithValue(ctx, requestMaxTokensKey{}, n)
+}
+
+// RequestMaxTokens returns the output bound ctx carries, if any.
+func RequestMaxTokens(ctx context.Context) (int, bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	n, ok := ctx.Value(requestMaxTokensKey{}).(int)
+	return n, ok && n > 0
+}
+
+// ClipMaxOutputTokens returns the max_tokens one request sends: configured,
+// reduced to the bound ctx carries when that is smaller. A non-positive
+// configured cap is treated as "no cap of its own" and takes the bound.
+func ClipMaxOutputTokens(ctx context.Context, configured int) int {
+	limit, ok := RequestMaxTokens(ctx)
+	if !ok {
+		return configured
+	}
+	if configured <= 0 || limit < configured {
+		return limit
+	}
+	return configured
+}
+
+// RequestMaxTokensAfter returns the max_tokens a later continuation round of
+// one call may send: configured clipped to the bound ctx carries, less grown
+// tokens the earlier rounds already appended to the conversation. ok is false
+// when the context leaves no room to ask again. Without a bound in ctx it
+// returns configured unchanged.
+func RequestMaxTokensAfter(ctx context.Context, configured, grown int) (int, bool) {
+	limit, ok := RequestMaxTokens(ctx)
+	if !ok {
+		return configured, true
+	}
+	if grown < 0 {
+		grown = 0
+	}
+	remaining := limit - grown
+	if remaining <= 0 {
+		return 0, false
+	}
+	if configured <= 0 || remaining < configured {
+		return remaining, true
+	}
+	return configured, true
+}
+
+// RequestOutputRoom returns the completion budget that still fits inside
+// window after occupancy tokens of input. A small safety margin absorbs the
+// provider's own completion accounting and estimator drift. 0 means no
+// positive room remains: the caller leaves the configured cap alone and lets
+// the provider reject (which drives reactive compaction) rather than sending a
+// degenerate max_tokens.
+func RequestOutputRoom(window, occupancy int) int {
+	if window <= 0 {
+		return 0
+	}
+	if occupancy < 0 {
+		occupancy = 0
+	}
+	margin := window / 100
+	if floor := min(512, window/20); margin < floor {
+		margin = floor
+	}
+	room := window - occupancy - margin
+	if room < 1 {
+		return 0
+	}
+	return room
 }
 
 // StopReasonOutputLimit is the normalized reason every adapter reports when the
@@ -272,6 +365,17 @@ func (r *OutputLimitRecovery) Resume(fragment string) []Message {
 		prompt = outputLimitThinkingOnlyPrompt
 	}
 	return append(out, UserMessage(Text(prompt)))
+}
+
+// GrowthTokens is the context growth a continuation round adds: the round's
+// own output (an upper bound on the answer text sent back) plus the fixed
+// resume instruction. Adapters subtract it from the request's output bound
+// before asking again, so a continuation cannot outgrow the context window.
+func (r *OutputLimitRecovery) GrowthTokens(roundOutput int) int {
+	if roundOutput < 0 {
+		roundOutput = 0
+	}
+	return roundOutput + EstimateText(outputLimitResumePrompt)
 }
 
 // Exhausted reports whether the recovery budget is spent: the caller then hands

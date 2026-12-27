@@ -515,6 +515,11 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 	}
 
 	sent := llm.EstimateRequestTokens(est, messages, tools)
+	// Bound max_tokens to the room the request leaves inside the window; the
+	// configured output cap may otherwise make the provider count input +
+	// max_tokens over its context window even though the prompt alone fits.
+	baseCtx := ctx
+	ctx = r.withOutputRoom(baseCtx, messages, tools)
 	res, err := r.inner.Execute(ctx, messages, tools)
 	if err == nil {
 		r.observeSuccess(ctx, res, est, sent)
@@ -541,10 +546,10 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 		// authoritative statement about the real window we ever get, so record it
 		// before recovering: overflow errors carry no limit number, and the
 		// catalog's window may be wrong in either direction.
-		r.observeOverflow(ctx, lastErr, est, sent)
+		r.observeOverflow(baseCtx, lastErr, est, sent)
 		// A provider overflow uses the same replacement-checkpoint operation as
 		// proactive compaction. Never recover by silently dropping exchanges.
-		if compacted, ok := r.forceCompact(ctx, messages, tail, tools, est); ok {
+		if compacted, ok := r.forceCompact(baseCtx, messages, tail, tools, est); ok {
 			recordCompactionAdoption(ctx, compacted)
 			resend = compacted
 			if !llm.ResendSafe(ctx) {
@@ -552,6 +557,10 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 				// duplicate; the caller finishes from it.
 				return nil, lastErr
 			}
+			// The compacted request is a different, smaller request: its room
+			// for output must be measured again rather than inheriting the
+			// failed request's bound.
+			ctx = r.withOutputRoom(baseCtx, compacted, tools)
 			llm.ResetStreamProgress(ctx)
 			if res2, err2 := r.inner.Execute(ctx, compacted, tools); err2 == nil {
 				r.observeSuccess(ctx, res2, est, llm.EstimateRequestTokens(est, compacted, tools))
