@@ -3431,11 +3431,9 @@ func (o *questionOverlay) handleSubmitViewKey(key parsedKey) (turn.ToolApprovalD
 		}
 		return turn.ToolApprovalDecision{Cancelled: true}, true
 	case rawKeyTab, rawKeyRight:
-		// Already at Submit tab; no further tab.
+		o.goNextTab()
 	case rawKeyShiftTab, rawKeyLeft:
-		o.current = len(o.form.Questions) - 1
-		o.restoreCursor()
-		o.syncOtherEditMode()
+		o.goPrevTab()
 	case rawKeyEscape, rawKeyCtrlC:
 		return turn.ToolApprovalDecision{Cancelled: true}, true
 	}
@@ -3459,28 +3457,40 @@ func (o *questionOverlay) moveCursorDown() {
 }
 
 func (o *questionOverlay) goNextTab() {
-	if o.inSubmitView() {
+	maxTab := o.maxTabIndex()
+	if maxTab == 0 {
 		return
 	}
 	o.flushOtherEdit()
-	maxTab := o.maxTabIndex()
 	if o.current < maxTab {
 		o.current++
-		if o.current < len(o.form.Questions) {
-			o.restoreCursor()
-			o.syncOtherEditMode()
-		} else {
-			o.submitCursor = 0
-		}
+	} else {
+		o.current = 0
+	}
+	if o.current < len(o.form.Questions) {
+		o.restoreCursor()
+		o.syncOtherEditMode()
+	} else {
+		o.submitCursor = 0
 	}
 }
 
 func (o *questionOverlay) goPrevTab() {
+	maxTab := o.maxTabIndex()
+	if o.current == 0 && maxTab == 0 {
+		return
+	}
+	o.flushOtherEdit()
 	if o.current > 0 {
-		o.flushOtherEdit()
 		o.current--
+	} else {
+		o.current = maxTab
+	}
+	if o.current < len(o.form.Questions) {
 		o.restoreCursor()
 		o.syncOtherEditMode()
+	} else {
+		o.submitCursor = 0
 	}
 }
 
@@ -3750,8 +3760,8 @@ func (o *questionOverlay) renderQuestionView() {
 		c.writeLine("\x1b[2m--- Keymap ---\x1b[0m")
 		c.writeLine("  ↑/↓ or j/k       move selection")
 		c.writeLine("  1..9             jump to option")
-		c.writeLine("  Tab / ←/→        next question / Submit")
-		c.writeLine("  Shift+Tab / ←    previous question")
+		c.writeLine("  Tab / →          next tab (cycles)")
+		c.writeLine("  Shift+Tab / ←    previous tab (cycles)")
 		c.writeLine("  Space            toggle (multi-select)")
 		c.writeLine("  Enter            select / advance / submit")
 		c.writeLine("  Esc / ctrl+c     cancel")
@@ -3917,11 +3927,7 @@ func (o *questionOverlay) renderNavBar(c *qlineCollector) {
 	}
 	var b strings.Builder
 	if o.showArrows() {
-		if o.current == 0 {
-			b.WriteString("\x1b[2m←\x1b[0m ")
-		} else {
-			b.WriteString("← ")
-		}
+		b.WriteString("← ")
 	}
 	for i, q := range o.form.Questions {
 		header := strings.TrimSpace(q.ID)
@@ -3953,11 +3959,7 @@ func (o *questionOverlay) renderNavBar(c *qlineCollector) {
 		}
 	}
 	if o.showArrows() {
-		if o.inSubmitView() {
-			b.WriteString(" \x1b[2m→\x1b[0m")
-		} else {
-			b.WriteString(" →")
-		}
+		b.WriteString(" →")
 	}
 	c.writeLine(b.String())
 }

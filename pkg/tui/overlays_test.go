@@ -9819,6 +9819,99 @@ func TestQuestionOverlayShiftTabGoesPrev(t *testing.T) {
 	}
 }
 
+func TestQuestionOverlayShiftTabCyclesAllTabs(t *testing.T) {
+	o := newTestOverlay(twoQuestionForm())
+
+	// From the leftmost question, Shift+Tab wraps to the last tab (Submit).
+	o.handleKey(parsedKey{kind: rawKeyShiftTab})
+	if !o.inSubmitView() {
+		t.Fatalf("Shift+Tab from Q1 should wrap to submit view: current=%d", o.current)
+	}
+
+	// From Submit, Shift+Tab keeps stepping backwards through every tab.
+	o.handleKey(parsedKey{kind: rawKeyShiftTab})
+	if o.current != 1 {
+		t.Fatalf("Shift+Tab from submit view should go to Q2: current=%d", o.current)
+	}
+	o.handleKey(parsedKey{kind: rawKeyShiftTab})
+	if o.current != 0 {
+		t.Fatalf("Shift+Tab from Q2 should go to Q1: current=%d", o.current)
+	}
+
+	// Wrapping away from Q1 while editing Other saves the draft and lands on Submit.
+	o.cursor = o.otherIdx()
+	o.syncOtherEditMode()
+	for _, r := range "draft" {
+		o.handleKey(parsedKey{kind: rawKeyRune, r: r})
+	}
+	o.handleKey(parsedKey{kind: rawKeyShiftTab})
+	if !o.inSubmitView() || o.editingOther {
+		t.Fatalf("Shift+Tab from Other edit should wrap to submit view and close edit: current=%d editing=%v", o.current, o.editingOther)
+	}
+	if o.otherText[0] != "draft" {
+		t.Fatalf("wrapped Shift+Tab did not save Other text: %q", o.otherText[0])
+	}
+
+	// A form with no Submit tab stays on its only question instead of going out of range.
+	single := newTestOverlay(sampleForm())
+	single.handleKey(parsedKey{kind: rawKeyShiftTab})
+	if single.current != 0 || single.inSubmitView() {
+		t.Fatalf("single-question form without Submit tab must stay on Q1: current=%d", single.current)
+	}
+	single.handleKey(parsedKey{kind: rawKeyTab})
+	if single.current != 0 || single.inSubmitView() {
+		t.Fatalf("Tab on single-question form without Submit tab must stay on Q1: current=%d", single.current)
+	}
+}
+
+func TestQuestionOverlayTabAndArrowsCycleAllTabs(t *testing.T) {
+	o := newTestOverlay(twoQuestionForm())
+
+	// Forward cycle: Q1 → Q2 → Submit → Q1, wrapping back onto Q1's options.
+	o.handleKey(parsedKey{kind: rawKeyTab})
+	o.handleKey(parsedKey{kind: rawKeyTab})
+	if !o.inSubmitView() {
+		t.Fatalf("Tab twice from Q1 should reach submit view: current=%d", o.current)
+	}
+	o.handleKey(parsedKey{kind: rawKeyTab})
+	if o.current != 0 || o.inSubmitView() {
+		t.Fatalf("Tab from submit view should wrap to Q1: current=%d", o.current)
+	}
+
+	// Arrow keys share the same wrap-around outside the Other text field.
+	o.handleKey(parsedKey{kind: rawKeyLeft})
+	if !o.inSubmitView() {
+		t.Fatalf("Left from Q1 should wrap to submit view: current=%d", o.current)
+	}
+	o.handleKey(parsedKey{kind: rawKeyRight})
+	if o.current != 0 {
+		t.Fatalf("Right from submit view should wrap to Q1: current=%d", o.current)
+	}
+
+	// Left/Right inside the Other field still move the caret, never tabs.
+	o.cursor = o.otherIdx()
+	o.syncOtherEditMode()
+	o.handleKey(parsedKey{kind: rawKeyLeft})
+	if o.current != 0 || !o.editingOther {
+		t.Fatalf("Left on Other row must stay on Q1 editing: current=%d editing=%v", o.current, o.editingOther)
+	}
+
+	// Boundary arrows are never dimmed once tabs cycle in both directions.
+	buf := &bytes.Buffer{}
+	o.out = buf
+	o.current = 0
+	o.render()
+	if strings.Contains(buf.String(), "\x1b[2m←") {
+		t.Fatalf("left arrow must not be dimmed on the first tab:\n%q", buf.String())
+	}
+	buf.Reset()
+	o.current = len(o.form.Questions)
+	o.render()
+	if strings.Contains(buf.String(), "\x1b[2m→") {
+		t.Fatalf("right arrow must not be dimmed on the last tab:\n%q", buf.String())
+	}
+}
+
 func TestQuestionOverlayArrowTabNavigation(t *testing.T) {
 	o := newTestOverlay(twoQuestionForm())
 	o.handleKey(parsedKey{kind: rawKeyRight})
