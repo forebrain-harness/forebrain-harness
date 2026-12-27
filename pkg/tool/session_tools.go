@@ -1276,7 +1276,7 @@ func newDedicatedMemoryTools(_ *State, runtime *AgentToolRuntime) ([]*llm.Tool, 
 		return nil, err
 	}
 	list.Use(strictMemoryArguments[memoriesListInput]())
-	read, err := llm.NewTool("memories_read", "Read a Forebrain Harness memory file by relative path, optionally starting at a 1-indexed line offset and limiting the number of lines returned.", func(ctx context.Context, input *memoriesReadInput) (memory.ReadResponse, error) {
+	read, err := llm.NewTool("memories_read", "Read a Forebrain Harness memory file by relative path, optionally starting at a 1-indexed line offset and limiting the number of lines returned. At most 2,000 tokens come back per call; narrow with line_offset/max_lines.", func(ctx context.Context, input *memoriesReadInput) (memory.ReadResponse, error) {
 		if input == nil {
 			return memory.ReadResponse{}, fmt.Errorf("input is required")
 		}
@@ -1291,7 +1291,7 @@ func newDedicatedMemoryTools(_ *State, runtime *AgentToolRuntime) ([]*llm.Tool, 
 			return memory.ReadResponse{}, fmt.Errorf("max_lines must be a positive integer")
 		}
 		readAt := func(path string) (memory.ReadResponse, error) {
-			return backend.Read(memory.ReadRequest{Path: path, LineOffset: lineOffset, MaxLines: input.MaxLines, MaxTokens: memory.DefaultReadMaxTokens})
+			return backend.Read(memory.ReadRequest{Path: path, LineOffset: lineOffset, MaxLines: input.MaxLines, MaxTokens: memory.ToolReadMaxTokens})
 		}
 		response, err := readAt(input.Path)
 		path, response, err := retryMemoryPath(input.Path, projectKey, response, err, readAt)

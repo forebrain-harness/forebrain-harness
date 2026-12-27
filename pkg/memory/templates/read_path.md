@@ -15,7 +15,7 @@ Layout in both scopes:
 - rollout_summaries/ (project scope only) - per-rollout recaps; each records a `rollout_path` (`jsonl`; `session_meta.payload.id` = session, `message.payload` = one message). Prefer it, or a `session_meta.payload.id` search, over broad scans.
 
 {{ tool_guidance }}
-Quick memory pass, no more than 4-6 searches: pick keywords from MEMORY_SUMMARY; search the project MEMORY.md ({{ base_path }}), the global scope only for a cross-project preference question; open the 1-2 most relevant rollout summaries or skills when MEMORY.md points to them; search `rollout_path` evidence only for exact commands or error text; with no hits, stop and continue normally. Redo the pass on repeated errors or confusing behavior.
+Quick memory pass, no more than 4-6 searches: pick keywords from MEMORY_SUMMARY and its `What's in Memory` index; search the project MEMORY.md ({{ base_path }}), the global scope only for a cross-project preference question; read the 1-2 most relevant hits by line range, or the rollout summary or skill MEMORY.md points to; search `rollout_path` evidence only for exact commands or error text; with no hits, stop and continue normally. Redo the pass on repeated errors or confusing behavior.
 
 Say briefly when an answer relies on a fact unverified this turn; offer a live refresh if verifying is expensive; never present it as confirmed-current.
 

@@ -12,13 +12,15 @@ import (
 )
 
 const (
-	// ReadPathProjectTokenBudget and ReadPathGlobalTokenBudget split the
-	// former single read-path budget across the two scopes a turn can recall
-	// from. The project share is the larger of the two because it is where
-	// almost all retrieval-relevant content lives; the global share only ever
-	// holds a small, slow-growing set of cross-project preferences. Together
-	// they equal the old single-scope budget, so splitting scopes does not
-	// grow what a turn pays for recall.
+	// ReadPathProjectTokenBudget and ReadPathGlobalTokenBudget are the
+	// whole-file budget for a summary that has no `## ` sections (the
+	// fallback); sectioned summaries render under summaryBudgets instead.
+	// They split the former single read-path budget across the two scopes a
+	// turn can recall from. The project share is the larger of the two
+	// because it is where almost all retrieval-relevant content lives; the
+	// global share only ever holds a small, slow-growing set of
+	// cross-project preferences. Together they equal the old single-scope
+	// budget, so splitting scopes does not grow what a turn pays for recall.
 	ReadPathProjectTokenBudget = 1900
 	ReadPathGlobalTokenBudget  = 600
 	// PendingNotesTokenBudget caps the not-yet-consolidated notes injected each
@@ -37,6 +39,19 @@ const (
 
 func SummaryPath(root Root) string {
 	return filepath.Join(root.MemoryRoot, "memory_summary.md")
+}
+
+// summaryBudgets is what one summary is rendered under: the profile's own
+// cap, the cap the core sections share, and the index's. A zero index
+// budget (the global scope) hides an index section entirely.
+type summaryBudgets struct{ profile, core, index int }
+
+func projectSummaryBudgets() summaryBudgets {
+	return summaryBudgets{SummaryProfileTokenBudget, SummaryCoreTokenBudget, SummaryIndexTokenBudget}
+}
+
+func globalSummaryBudgets() summaryBudgets {
+	return summaryBudgets{SummaryProfileTokenBudget, SummaryGlobalCoreTokenBudget, 0}
 }
 
 // InstructionOptions selects which halves of the per-turn memory instruction get
@@ -72,6 +87,7 @@ func (o InstructionOptions) Empty() bool { return !o.Recall && !o.Capture }
 const readPathToolGuidance = `Reading memory with the memories_* tools: ` + "`memories_read`" + `, ` + "`memories_list`" + ` and ` + "`memories_search`" + ` take a path relative to the
   project memory base path above (` + "`MEMORY.md`" + `, ` + "`rollout_summaries/<file>.md`" + `, ` + "`skills/<skill-name>/SKILL.md`" + `); prefix ` + "`global/`" + ` for the global scope. An absolute path inside either base path also resolves. Paths never include the memories/ or projects/<key>/ components of the base path.
 Memory citations: when your answer actually used a memory file, call ` + "`report_memory_citations`" + ` once with every memory file you used. Cite an injected summary or pending note by the line numbers shown beside its lines (if none are shown, do not guess — cite only what you read with ` + "`memories_read`" + `).
+The summary's ` + "`## What's in Memory`" + ` index routes: ` + "`memories_search`" + ` a topic's keywords, then read the hit's lines with ` + "`line_offset`/`max_lines`" + `; one read returns at most 2,000 tokens, so read by line range, never a whole file.
 `
 
 // noteWriteGuidanceWithTools and noteWriteGuidanceWithFiles say how to write a
@@ -169,7 +185,7 @@ func renderRecallSectionWithManifest(roots Roots, projectKey string, dedicatedTo
 	blocks := make([]string, 0, 2)
 	var entries []ManifestEntry
 	if projectRoot != nil {
-		content, entry, err := readSummaryWithManifest(*projectRoot, ScopeProject, ReadPathProjectTokenBudget)
+		content, entry, err := readSummaryWithManifest(*projectRoot, ScopeProject, projectSummaryBudgets())
 		if err != nil {
 			return "", nil, err
 		}
@@ -183,7 +199,7 @@ func renderRecallSectionWithManifest(roots Roots, projectKey string, dedicatedTo
 	// setting exists to prevent.
 	globalContent := ""
 	if !projectOnly || projectRoot == nil {
-		content, entry, err := readSummaryWithManifest(globalRoot, ScopeGlobal, ReadPathGlobalTokenBudget)
+		content, entry, err := readSummaryWithManifest(globalRoot, ScopeGlobal, globalSummaryBudgets())
 		if err != nil {
 			return "", nil, err
 		}
@@ -325,18 +341,27 @@ func snapshotFromNumbered(lines []RecallSnapshotLine) *RecallSnapshot {
 // lines and the cut's hidden range (absolute file numbers).
 func summaryManifestEntry(scope ScopeKind, path string, lines []string, lineOffset int, headCount, tailStart int, snapshot []RecallSnapshotLine) *ManifestEntry {
 	visible := append(append([]string{}, lines[:headCount]...), lines[tailStart:]...)
+	var gaps []ManifestGap
+	if tailStart > headCount {
+		gaps = []ManifestGap{{FromLine: lineOffset + headCount + 1, ToLine: lineOffset + tailStart}}
+	}
+	return summaryManifestEntryFromRuns(scope, path, visible, gaps, snapshot)
+}
+
+// summaryManifestEntryFromRuns assembles a summary's manifest entry from the
+// visible lines and the hidden ranges a render left out — one gap per hidden
+// run, in file order, absolute file line numbers.
+func summaryManifestEntryFromRuns(scope ScopeKind, path string, visibleLines []string, gaps []ManifestGap, snapshot []RecallSnapshotLine) *ManifestEntry {
 	entry := &ManifestEntry{
 		Scope:   string(scope),
 		Path:    path,
 		Kind:    RecallKindSummary,
 		Source:  RecallSourceInjected,
-		Tokens:  approxTokens(len(strings.Join(visible, "\n"))),
-		Excerpt: excerptOf(visible),
+		Tokens:  approxTokens(len(strings.Join(visibleLines, "\n"))),
+		Excerpt: excerptOf(visibleLines),
 	}
 	entry.Snapshot = snapshotFromNumbered(snapshot)
-	if tailStart > headCount {
-		entry.Gaps = []ManifestGap{{FromLine: lineOffset + headCount + 1, ToLine: lineOffset + tailStart}}
-	}
+	entry.Gaps = gaps
 	return entry
 }
 
@@ -399,7 +424,13 @@ func splitSummarySections(lines []string) []summarySection {
 // Passing (len(lines), len(lines)) selects everything and accounts the whole
 // file.
 func sectionTokenAccounts(lines []string, headCount, tailStart int) []ManifestSection {
-	selected := func(i int) bool { return i < headCount || i >= tailStart }
+	return sectionTokenAccountsSelected(lines, func(i int) bool { return i < headCount || i >= tailStart })
+}
+
+// sectionTokenAccountsSelected accounts, per section, the lines selected by
+// the caller's predicate (a full-file line index) as one ManifestSection each,
+// in file order. A section with no selected line is left out.
+func sectionTokenAccountsSelected(lines []string, selected func(int) bool) []ManifestSection {
 	var accounts []ManifestSection
 	for _, section := range splitSummarySections(lines) {
 		var kept []string
@@ -423,7 +454,15 @@ func sectionTokenAccounts(lines []string, headCount, tailStart int) []ManifestSe
 // readSummaryWithManifest renders one scope's summary the model is injected:
 // visible lines under their absolute file numbers, plus the manifest entry
 // that records exactly those lines.
-func readSummaryWithManifest(root Root, scope ScopeKind, budget int) (string, *ManifestEntry, error) {
+//
+// A summary with `## ` sections renders by section: the profile keeps its own
+// head cut, the core sections share one budget split fairly between them, the
+// index keeps its own head cut, and the preamble is always visible — so the
+// rules a summary carries cannot disappear because they sit in the middle of a
+// long file. A summary with no heading at all has nothing to attribute tokens
+// to, so it falls back to the whole-file middle cut on the scope's
+// ReadPath*TokenBudget, byte for byte what it always rendered.
+func readSummaryWithManifest(root Root, scope ScopeKind, budgets summaryBudgets) (string, *ManifestEntry, error) {
 	raw, err := os.ReadFile(SummaryPath(root))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -435,18 +474,112 @@ func readSummaryWithManifest(root Root, scope ScopeKind, budget int) (string, *M
 	if len(lines) == 0 {
 		return "", nil, nil
 	}
-	headCount, tailStart, marker := middleLines(lines, budget)
-	content, snapshot := renderInjectedLines(lines, lineOffset, headCount, tailStart, marker)
-	if len(snapshot) == 0 {
-		return "", nil, nil
-	}
 	scopePath := "memory_summary.md"
 	if scope == ScopeGlobal {
 		scopePath = "global/" + scopePath
 	}
-	entry := summaryManifestEntry(scope, scopePath, lines, lineOffset, headCount, tailStart, snapshot)
-	entry.Sections = sectionTokenAccounts(lines, headCount, tailStart)
+	sections := splitSummarySections(lines)
+	if len(sections) == 1 && sections[0].name == "preamble" {
+		budget := ReadPathProjectTokenBudget
+		if scope == ScopeGlobal {
+			budget = ReadPathGlobalTokenBudget
+		}
+		headCount, tailStart, marker := middleLines(lines, budget)
+		content, snapshot := renderInjectedLines(lines, lineOffset, headCount, tailStart, marker)
+		if len(snapshot) == 0 {
+			return "", nil, nil
+		}
+		entry := summaryManifestEntry(scope, scopePath, lines, lineOffset, headCount, tailStart, snapshot)
+		entry.Sections = sectionTokenAccounts(lines, headCount, tailStart)
+		return content, entry, nil
+	}
+	visible := tieredSummarySelection(sections, len(lines), budgets)
+	content, snapshot, gaps, visibleLines := renderTieredSummaryLines(lines, lineOffset, visible)
+	if len(snapshot) == 0 {
+		return "", nil, nil
+	}
+	entry := summaryManifestEntryFromRuns(scope, scopePath, visibleLines, gaps, snapshot)
+	entry.Sections = sectionTokenAccountsSelected(lines, func(i int) bool { return visible[i] })
 	return content, entry, nil
+}
+
+// tieredSummarySelection decides, per full-file line index, which of a
+// sectioned summary's lines the render keeps: the preamble whole, the profile
+// and the index by a strict head cut under their own budgets (a zero budget
+// hides its section entire), and every other section — the named core
+// sections and any section the template does not know — as a middle cut under
+// one shared budget spent in file order: with allowance left for the sections
+// still to come, the current one gets floor(allowance / remaining sections).
+// A section given no allowance keeps no line at all.
+func tieredSummarySelection(sections []summarySection, total int, budgets summaryBudgets) []bool {
+	visible := make([]bool, total)
+	coreSections := 0
+	for _, section := range sections {
+		switch section.name {
+		case "preamble", summaryProfileSection, summaryIndexSection:
+		default:
+			coreSections++
+		}
+	}
+	remaining := budgets.core
+	coreSeen := 0
+	for _, section := range sections {
+		keep := func(from, to int) {
+			for i := max(0, from); i < min(to, len(section.lines)); i++ {
+				visible[section.start+i] = true
+			}
+		}
+		switch section.name {
+		case "preamble":
+			keep(0, len(section.lines))
+		case summaryProfileSection:
+			keep(0, headLinesWithinTokens(section.lines, budgets.profile))
+		case summaryIndexSection:
+			keep(0, headLinesWithinTokens(section.lines, budgets.index))
+		default:
+			allowance := remaining / (coreSections - coreSeen)
+			coreSeen++
+			if allowance <= 0 {
+				continue
+			}
+			head, tail, _ := middleLines(section.lines, allowance)
+			keep(0, head)
+			keep(tail, len(section.lines))
+			kept := make([]string, 0, head+len(section.lines)-tail)
+			kept = append(kept, section.lines[:head]...)
+			kept = append(kept, section.lines[tail:]...)
+			remaining -= approxTokens(len(strings.Join(kept, "\n")))
+		}
+	}
+	return visible
+}
+
+// renderTieredSummaryLines renders the selected lines with their absolute
+// numbers in file order, one token marker per hidden run — between two
+// visible runs or after the last one — and reports the gaps that go with them.
+// Nothing is reordered: the sections appear as the file has them.
+func renderTieredSummaryLines(lines []string, lineOffset int, visible []bool) (string, []RecallSnapshotLine, []ManifestGap, []string) {
+	rendered := make([]string, 0, len(lines)+4)
+	var snapshot []RecallSnapshotLine
+	var visibleLines []string
+	var gaps []ManifestGap
+	for i := 0; i < len(lines); {
+		if visible[i] {
+			number := lineOffset + i + 1
+			rendered = append(rendered, strconv.Itoa(number)+"| "+lines[i])
+			snapshot = append(snapshot, RecallSnapshotLine{Number: number, Text: lines[i]})
+			visibleLines = append(visibleLines, lines[i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(lines) && !visible[i] {
+			i++
+		}
+		rendered = append(rendered, tokenMarker(approxTokens(len(strings.Join(lines[start:i], "\n")))))
+		gaps = append(gaps, ManifestGap{FromLine: lineOffset + start + 1, ToLine: lineOffset + i})
+	}
+	return strings.Join(rendered, "\n"), snapshot, gaps, visibleLines
 }
 
 // renderCaptureSection renders the write half. Unlike recall it does not depend

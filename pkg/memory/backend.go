@@ -27,6 +27,11 @@ const (
 	// the top. The rest is context the model pays for and should not be sold.
 	MaxSearchResults     = 20
 	DefaultReadMaxTokens = 20_000
+	// ToolReadMaxTokens is the most one memories_read call returns. A whole
+	// MEMORY.md costs several times the injected summary (plan 592), so the
+	// read path is line-ranged: the model asks for a range, and a request for
+	// more than this comes back middle-cut with truncated=true.
+	ToolReadMaxTokens = 2_000
 )
 
 // Backend addresses one primary root plus zero or more named mounts. A

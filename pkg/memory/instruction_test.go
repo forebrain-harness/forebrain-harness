@@ -213,6 +213,19 @@ func TestMemoryPromptTemplatesStayWithinTheirByteCeilings(t *testing.T) {
 	if !strings.Contains(readPathInstruction, "already provided below") || !strings.Contains(readPathInstruction, "line numbers shown beside its lines") {
 		t.Fatal("read_path.md lost the rule that the injected summary is already provided and cited by its shown line numbers")
 	}
+	// Plan 601 routes the quick pass through the injected index to line-ranged
+	// reads: the template names the index, and the tools guidance says how to
+	// read a hit by range under the per-call cap.
+	for _, want := range []string{"`What's in Memory` index", "by line range"} {
+		if !strings.Contains(readPathInstruction, want) {
+			t.Fatalf("read_path.md lost the index routing wording %q", want)
+		}
+	}
+	for _, want := range []string{"index routes", "`line_offset`/`max_lines`"} {
+		if !strings.Contains(readPathToolGuidance, want) {
+			t.Fatalf("readPathToolGuidance lost %q", want)
+		}
+	}
 }
 
 // Slimming the static scaffolding must not shrink what a filled store injects:
@@ -2376,9 +2389,10 @@ func TestSummarySectionAccountingSplitsHeadingsAndPreamble(t *testing.T) {
 }
 
 // TestSummarySectionAccountingCountsVisibleHeadAndTail pins the manifest
-// account: each section reports only the lines the budget kept, in file order,
-// a section with no visible line is left out, and a section whose heading fell
-// into the gap still owns the tail lines it kept.
+// account: each section reports only the lines the render kept, in file order,
+// and the sections are accounted per their own tiered cut (plan 601) rather
+// than one whole-file cut — the profile and the preamble stay whole, the core
+// sections and the index are cut inside themselves.
 func TestSummarySectionAccountingCountsVisibleHeadAndTail(t *testing.T) {
 	roots, projectKey := newInstructionRoots(t)
 	var lines []string
@@ -2408,20 +2422,20 @@ func TestSummarySectionAccountingCountsVisibleHeadAndTail(t *testing.T) {
 		fullLines[section.name] = section.lines
 		order = append(order, section.name)
 	}
-	headCount, tailStart, _ := middleLines(lines, ReadPathProjectTokenBudget)
-	if headCount >= len(lines) || tailStart <= headCount {
-		t.Fatalf("fixture must force a middle cut: head=%d tail=%d lines=%d", headCount, tailStart, len(lines))
+	if len(order) != 6 {
+		t.Fatalf("fixture sections = %v, want preamble plus five headings", order)
 	}
-	if len(entry.Gaps) != 1 {
-		t.Fatalf("a cut summary must record one gap: %+v", entry.Gaps)
+	if len(entry.Gaps) != 3 {
+		t.Fatalf("a tiered summary records one gap per cut section: %+v", entry.Gaps)
 	}
 
 	visible := map[string]ManifestSection{}
 	for _, section := range entry.Sections {
 		visible[section.Name] = section
 	}
-	// Section order is the file's, minus the sections the cut hid entirely.
-	wantOrder := []string{"preamble", "User Profile", "User preferences", "General Tips", "Appendix"}
+	// Every section is still represented, in the file's order. A section
+	// hidden entirely would be left out — none is here.
+	wantOrder := []string{"preamble", "User Profile", "User preferences", "General Tips", "What's in Memory", "Appendix"}
 	if len(entry.Sections) != len(wantOrder) {
 		t.Fatalf("visible sections = %+v, want %v", entry.Sections, wantOrder)
 	}
@@ -2430,17 +2444,16 @@ func TestSummarySectionAccountingCountsVisibleHeadAndTail(t *testing.T) {
 			t.Fatalf("visible section %d = %q, want %q: %+v", i, entry.Sections[i].Name, name, entry.Sections)
 		}
 	}
-	if _, ok := visible["What's in Memory"]; ok {
-		t.Fatalf("a section with no visible line must be left out: %+v", entry.Sections)
-	}
-	// The head keeps the first two sections whole, cuts the third; the last
-	// section comes back through the tail with its heading hidden.
+	// The preamble, the profile and the preferences (the first core section,
+	// which the shared budget still covers whole) stay complete.
 	for _, name := range []string{"preamble", "User Profile", "User preferences"} {
 		if got, want := visible[name].Lines, len(fullLines[name]); got != want {
 			t.Fatalf("%s visible lines = %d, want all %d", name, got, want)
 		}
 	}
-	for _, name := range []string{"General Tips", "Appendix"} {
+	// The later core sections and the index are cut inside themselves, never
+	// hidden.
+	for _, name := range []string{"General Tips", "What's in Memory", "Appendix"} {
 		got, want := visible[name].Lines, len(fullLines[name])
 		if got <= 0 || got >= want {
 			t.Fatalf("%s visible lines = %d, want a partial cut of %d", name, got, want)
@@ -2453,15 +2466,419 @@ func TestSummarySectionAccountingCountsVisibleHeadAndTail(t *testing.T) {
 		}
 		sum += section.Lines
 	}
-	if want := headCount + (len(lines) - tailStart); sum != want {
-		t.Fatalf("visible lines across sections = %d, want head + tail = %d", sum, want)
+	if want := len(entry.Snapshot.Lines); sum != want {
+		t.Fatalf("visible lines across sections = %d, want the %d snapshot lines", sum, want)
 	}
 	// A section kept whole reports the whole section's tokens.
 	if got, want := visible["User Profile"].Tokens, approxTokens(len(strings.Join(fullLines["User Profile"], "\n"))); got != want {
 		t.Fatalf("User Profile tokens = %d, want %d", got, want)
 	}
-	if len(order) != 6 {
-		t.Fatalf("fixture sections = %v, want preamble plus five headings", order)
+}
+
+// summaryFixtureLine is one summary body line padded to exactly width bytes.
+func summaryFixtureLine(prefix string, i, width int) string {
+	line := fmt.Sprintf("%s %02d ", prefix, i)
+	if len(line) >= width {
+		return line
+	}
+	return line + strings.Repeat("x", width-len(line))
+}
+
+// injectedSummaryLines splits a rendered summary back into the numbered lines
+// it shows and the cut markers between them.
+func injectedSummaryLines(t *testing.T, content string) (numbers []int, texts []string, markers int) {
+	t.Helper()
+	for _, row := range strings.Split(content, "\n") {
+		prefix, text, ok := strings.Cut(row, "| ")
+		if !ok {
+			if !strings.Contains(row, tokenMarkerContents()) {
+				t.Fatalf("rendered summary row %q is neither numbered nor a marker", row)
+			}
+			markers++
+			continue
+		}
+		number, err := strconv.Atoi(prefix)
+		if err != nil {
+			t.Fatalf("rendered summary row %q has no absolute line number", row)
+		}
+		numbers = append(numbers, number)
+		texts = append(texts, text)
+	}
+	return numbers, texts, markers
+}
+
+// TestTieredSummaryRenderKeepsProfileAndCutsCoreAndIndex pins plan 601's
+// section budgets on a summary with all four template sections: the preamble
+// and the profile stay whole, the core sections keep their head and tail under
+// one shared budget, the index keeps its head under its own budget, and each
+// hidden run — inside a section or after the last one — is one gap and one
+// marker in the rendered prompt.
+func TestTieredSummaryRenderKeepsProfileAndCutsCoreAndIndex(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	var lines []string
+	lines = append(lines, "v1 summary", "")
+	addSection := func(heading, prefix string, count int) {
+		lines = append(lines, heading)
+		for i := 0; i < count; i++ {
+			lines = append(lines, summaryFixtureLine(prefix, i, 100))
+		}
+	}
+	addSection("## User Profile", "- profile", 3)
+	addSection("## User preferences", "- pref", 40)
+	addSection("## General Tips", "- tip", 40)
+	addSection("## What's in Memory", "- topic", 30)
+	writeSummary(t, root, strings.Join(lines, "\n"))
+
+	content, entry, err := readSummaryWithManifest(root, ScopeProject, projectSummaryBudgets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry == nil {
+		t.Fatal("a sectioned summary must produce a manifest entry")
+	}
+
+	numbers, texts, markers := injectedSummaryLines(t, content)
+	for i := 1; i < len(numbers); i++ {
+		if numbers[i] <= numbers[i-1] {
+			t.Fatalf("visible line numbers must increase: %d then %d", numbers[i-1], numbers[i])
+		}
+	}
+	for i, number := range numbers {
+		if number < 1 || number > len(lines) || lines[number-1] != texts[i] {
+			t.Fatalf("visible line %d = %q, want the file's line %d", number, texts[i], number)
+		}
+	}
+	if markers != 3 {
+		t.Fatalf("cut markers = %d, want one per gap: %s", markers, content)
+	}
+
+	ranges := map[string][2]int{}
+	sectionsOf := map[string]summarySection{}
+	for _, section := range splitSummarySections(lines) {
+		ranges[section.name] = [2]int{section.start + 1, section.start + len(section.lines)}
+		sectionsOf[section.name] = section
+	}
+	wantOrder := []string{"preamble", "User Profile", "User preferences", "General Tips", "What's in Memory"}
+	if len(entry.Sections) != len(wantOrder) {
+		t.Fatalf("visible sections = %+v, want %v", entry.Sections, wantOrder)
+	}
+	visible := map[string]ManifestSection{}
+	total := 0
+	for i, name := range wantOrder {
+		if entry.Sections[i].Name != name {
+			t.Fatalf("visible section %d = %q, want %q: %+v", i, entry.Sections[i].Name, name, entry.Sections)
+		}
+		visible[name] = entry.Sections[i]
+		total += entry.Sections[i].Lines
+	}
+	if total != len(numbers) || total != len(entry.Snapshot.Lines) {
+		t.Fatalf("section lines = %d, visible lines = %d, snapshot lines = %d", total, len(numbers), len(entry.Snapshot.Lines))
+	}
+	if want := approxTokens(len(strings.Join(texts, "\n"))); entry.Tokens != want {
+		t.Fatalf("entry tokens = %d, want %d", entry.Tokens, want)
+	}
+
+	// The profile is small enough to stay whole: its heading and all three
+	// lines are in the prompt.
+	if visible["User Profile"].Lines != 4 {
+		t.Fatalf("User Profile lines = %d, want the heading plus all three lines", visible["User Profile"].Lines)
+	}
+	shown := map[string]bool{}
+	for _, text := range texts {
+		shown[text] = true
+	}
+	for _, line := range sectionsOf["User Profile"].lines {
+		if !shown[line] {
+			t.Fatalf("User Profile line %q must stay visible:\n%s", line, content)
+		}
+	}
+	// Both core sections keep a head and a tail under the shared budget.
+	for _, name := range []string{"User preferences", "General Tips"} {
+		if got, want := visible[name].Lines, len(sectionsOf[name].lines); got <= 0 || got >= want {
+			t.Fatalf("%s visible lines = %d, want a partial cut of %d", name, got, want)
+		}
+	}
+	// The index keeps its heading plus the lines that fit its own budget.
+	if got, want := visible["What's in Memory"].Lines, 16; got != want {
+		t.Fatalf("What's in Memory lines = %d, want %d", got, want)
+	}
+
+	// One gap per cut section, in file order, inside that section's lines.
+	if len(entry.Gaps) != 3 {
+		t.Fatalf("gaps = %d, want the two core cuts and the index tail: %+v", len(entry.Gaps), entry.Gaps)
+	}
+	visibleNumbers := map[int]bool{}
+	for _, number := range numbers {
+		visibleNumbers[number] = true
+	}
+	for i, name := range []string{"User preferences", "General Tips", "What's in Memory"} {
+		gap := entry.Gaps[i]
+		if gap.FromLine > gap.ToLine {
+			t.Fatalf("gap %d is inverted: %+v", i, gap)
+		}
+		if gap.FromLine < ranges[name][0] || gap.ToLine > ranges[name][1] {
+			t.Fatalf("gap %d = %+v must sit inside %s (%d..%d)", i, gap, name, ranges[name][0], ranges[name][1])
+		}
+		for n := gap.FromLine; n <= gap.ToLine; n++ {
+			if visibleNumbers[n] {
+				t.Fatalf("gap %d line %d is also visible", i, n)
+			}
+		}
+	}
+}
+
+// TestTieredSummaryRenderCutsAnOversizedProfileByHead pins the profile's own
+// cap: it is a strict head cut, so the line that would cross it is dropped
+// whole and the hidden tail is one gap.
+func TestTieredSummaryRenderCutsAnOversizedProfileByHead(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	var lines []string
+	lines = append(lines, "v1 summary")
+	lines = append(lines, "## User Profile")
+	for i := 0; i < 20; i++ {
+		lines = append(lines, summaryFixtureLine("- profile", i, 200))
+	}
+	lines = append(lines, "## User preferences", "- pref 00 kept")
+	lines = append(lines, "## General Tips", "- tip 00 kept")
+	lines = append(lines, "## What's in Memory", "- topic 00 kept")
+	writeSummary(t, root, strings.Join(lines, "\n"))
+
+	content, entry, err := readSummaryWithManifest(root, ScopeProject, projectSummaryBudgets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry == nil {
+		t.Fatal("a sectioned summary must produce a manifest entry")
+	}
+	if !strings.Contains(content, "- profile 12 ") {
+		t.Fatalf("the profile head must reach line 13:\n%s", content)
+	}
+	visible := map[string]ManifestSection{}
+	for _, section := range entry.Sections {
+		visible[section.Name] = section
+	}
+	if got, want := visible["User Profile"].Lines, 14; got != want {
+		t.Fatalf("User Profile lines = %d, want the heading plus 13 lines", got)
+	}
+	for _, name := range []string{"User preferences", "General Tips", "What's in Memory"} {
+		if got := visible[name].Lines; got != 2 {
+			t.Fatalf("%s lines = %d, want its heading and its one line", name, got)
+		}
+	}
+	if len(entry.Gaps) != 1 {
+		t.Fatalf("gaps = %d, want the profile's hidden tail: %+v", len(entry.Gaps), entry.Gaps)
+	}
+	gap := entry.Gaps[0]
+	if gap.ToLine != gap.FromLine+6 {
+		t.Fatalf("the profile hides seven lines: %+v", gap)
+	}
+}
+
+// TestTieredSummaryRenderGlobalCoreBudgetHidesAnIndex pins the global scope's
+// budget: its core sections share the global core budget and are cut fairly,
+// and its index budget is zero, so an index section is hidden whole and
+// recorded as one gap.
+func TestTieredSummaryRenderGlobalCoreBudgetHidesAnIndex(t *testing.T) {
+	roots, _ := newInstructionRoots(t)
+	root := roots.Scope(GlobalScope())
+	if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	lines = append(lines, "v1 summary")
+	lines = append(lines, "## User Profile", "- tone: concise")
+	coreStart := map[string][2]int{}
+	for _, section := range []struct{ heading, prefix string }{
+		{"## User preferences", "- pref"},
+		{"## General Tips", "- tip"},
+	} {
+		coreStart[section.heading] = [2]int{len(lines) + 1, 0}
+		lines = append(lines, section.heading)
+		for i := 0; i < 20; i++ {
+			lines = append(lines, summaryFixtureLine(section.prefix, i, 100))
+		}
+		coreStart[section.heading] = [2]int{coreStart[section.heading][0], len(lines)}
+	}
+	indexStart := len(lines) + 1
+	lines = append(lines, "## What's in Memory")
+	for i := 0; i < 20; i++ {
+		lines = append(lines, summaryFixtureLine("- topic", i, 100))
+	}
+	if err := os.WriteFile(SummaryPath(root), []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	content, entry, err := readSummaryWithManifest(root, ScopeGlobal, globalSummaryBudgets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry == nil {
+		t.Fatal("a global summary must produce a manifest entry")
+	}
+	visible := map[string]ManifestSection{}
+	for _, section := range entry.Sections {
+		visible[section.Name] = section
+	}
+	if _, ok := visible["What's in Memory"]; ok {
+		t.Fatalf("a zero index budget must hide the index section: %+v", entry.Sections)
+	}
+	if strings.Contains(content, "## What's in Memory") {
+		t.Fatalf("the hidden index must not render:\n%s", content)
+	}
+	for heading, span := range coreStart {
+		name := strings.TrimPrefix(heading, "## ")
+		account, ok := visible[name]
+		if !ok {
+			t.Fatalf("%s must keep visible lines: %+v", name, entry.Sections)
+		}
+		full := span[1] - span[0] + 1
+		if account.Lines <= 0 || account.Lines >= full {
+			t.Fatalf("%s visible lines = %d, want a partial cut of %d", name, account.Lines, full)
+		}
+	}
+	if len(entry.Gaps) != 3 {
+		t.Fatalf("gaps = %d, want the two core cuts and the whole index: %+v", len(entry.Gaps), entry.Gaps)
+	}
+	indexGap := entry.Gaps[len(entry.Gaps)-1]
+	if indexGap.FromLine != indexStart || indexGap.ToLine != len(lines) {
+		t.Fatalf("index gap = %+v, want %d..%d", indexGap, indexStart, len(lines))
+	}
+}
+
+// TestTieredSummaryRenderFallsBackForAHeadinglessSummary pins the fallback: a
+// summary with no `## ` heading at all has nothing to attribute tokens to, so
+// it renders exactly as the whole-file middle cut always did, under the
+// scope's ReadPath*TokenBudget.
+func TestTieredSummaryRenderFallsBackForAHeadinglessSummary(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	var lines []string
+	for i := 1; i <= 150; i++ {
+		lines = append(lines, fmt.Sprintf("%03d %s", i, strings.Repeat("x", 100)))
+	}
+	writeSummary(t, root, strings.Join(lines, "\n"))
+
+	content, entry, err := readSummaryWithManifest(root, ScopeProject, projectSummaryBudgets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry == nil {
+		t.Fatal("a headingless summary must produce a manifest entry")
+	}
+	parsed, lineOffset := numberedLines(strings.Join(lines, "\n"))
+	headCount, tailStart, marker := middleLines(parsed, ReadPathProjectTokenBudget)
+	wantContent, wantSnapshot := renderInjectedLines(parsed, lineOffset, headCount, tailStart, marker)
+	want := summaryManifestEntry(ScopeProject, "memory_summary.md", parsed, lineOffset, headCount, tailStart, wantSnapshot)
+	if content != wantContent {
+		t.Fatalf("fallback rendering changed:\ngot:\n%s\nwant:\n%s", content, wantContent)
+	}
+	if entry.Tokens != want.Tokens {
+		t.Fatalf("fallback tokens = %d, want %d", entry.Tokens, want.Tokens)
+	}
+	if len(entry.Gaps) != len(want.Gaps) {
+		t.Fatalf("fallback gaps = %+v, want %+v", entry.Gaps, want.Gaps)
+	}
+	for i, gap := range entry.Gaps {
+		if gap != want.Gaps[i] {
+			t.Fatalf("fallback gap %d = %+v, want %+v", i, gap, want.Gaps[i])
+		}
+	}
+	if entry.Snapshot == nil || want.Snapshot == nil || len(entry.Snapshot.Lines) != len(want.Snapshot.Lines) {
+		t.Fatalf("fallback snapshot = %+v, want %+v", entry.Snapshot, want.Snapshot)
+	}
+	for i, line := range entry.Snapshot.Lines {
+		if line != want.Snapshot.Lines[i] {
+			t.Fatalf("fallback snapshot line %d = %+v, want %+v", i, line, want.Snapshot.Lines[i])
+		}
+	}
+	if len(entry.Sections) != 1 || entry.Sections[0].Name != "preamble" {
+		t.Fatalf("fallback sections = %+v, want the single preamble", entry.Sections)
+	}
+}
+
+// TestFilledStoreWithSectionsRendersEveryTierWithinBudgets is plan 584/590's
+// filled-store fixture with plan 601's sectioned summary on both scopes: every
+// tier renders, the core sections and the index are not starved, and the whole
+// stays inside the sum of the section budgets plus a line of slack.
+func TestFilledStoreWithSectionsRendersEveryTierWithinBudgets(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	projectRoot := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	globalRoot := roots.Scope(GlobalScope())
+	if err := os.MkdirAll(globalRoot.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	buildSummary := func(prefix string, headings []string) string {
+		var lines []string
+		lines = append(lines, "v1 summary", "")
+		for _, heading := range headings {
+			lines = append(lines, heading)
+			for i := 0; i < 30; i++ {
+				lines = append(lines, summaryFixtureLine(prefix, i, 110))
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	writeSummary(t, projectRoot, buildSummary("- project", []string{
+		"## User Profile", "## User preferences", "## General Tips", "## What's in Memory",
+	}))
+	if err := os.WriteFile(SummaryPath(globalRoot), []byte(buildSummary("- global", []string{
+		"## User Profile", "## User preferences", "## General Tips",
+	})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour)
+	for i := range 4 {
+		name := fmt.Sprintf("2026-08-20T09-00-%02d-pending-%d.md", i, i)
+		body := fmt.Sprintf("# Pending %d\n\nPending rule %d %s", i, i, strings.Repeat("n", 300))
+		writeNote(t, projectRoot, name, body, base.Add(time.Duration(i)*time.Minute))
+	}
+
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey,
+		InstructionOptions{Recall: true, Capture: true, MemoryTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## User Profile",
+		"## User preferences",
+		"## General Tips",
+		"## What's in Memory",
+		"### Project memory",
+		"### Global preferences (apply across every project)",
+		"Capturing memory",
+	} {
+		if !strings.Contains(instruction, want) {
+			t.Fatalf("filled instruction missing %q:\n%s", want, instruction)
+		}
+	}
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("a filled store should hit the budget cut:\n%s", instruction)
+	}
+
+	// A core section's middle cut may cross its allowance by the one line that
+	// does not fit, so the sum of the section budgets carries that slack.
+	const lineOvershoot = 64
+	summaryBudgets := map[string]int{
+		string(ScopeProject): SummaryProfileTokenBudget + SummaryCoreTokenBudget + SummaryIndexTokenBudget,
+		string(ScopeGlobal):  SummaryProfileTokenBudget + SummaryGlobalCoreTokenBudget,
+	}
+	summaries := manifestEntriesOfKind(t, manifest, RecallKindSummary)
+	if len(summaries) != 2 {
+		t.Fatalf("summary entries = %d, want the project and the global summary: %+v", len(summaries), manifest.Entries)
+	}
+	for _, entry := range summaries {
+		budget, ok := summaryBudgets[entry.Scope]
+		if !ok {
+			t.Fatalf("unexpected summary scope %q", entry.Scope)
+		}
+		if entry.Tokens > budget+lineOvershoot {
+			t.Fatalf("%s summary rendered %d tokens, budget %d", entry.Scope, entry.Tokens, budget)
+		}
+		if entry.Tokens < budget/2 {
+			t.Fatalf("%s summary rendered only %d tokens of its %d budget", entry.Scope, entry.Tokens, budget)
+		}
 	}
 }
 

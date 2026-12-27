@@ -1927,3 +1927,57 @@ func TestExitPlanModeKeepOnlySetRegistersEveryPhase(t *testing.T) {
 		t.Fatalf("plan_files=%v want two phases", obj["plan_files"])
 	}
 }
+
+// TestMemoriesReadCapsOneCallAtToolReadMaxTokens pins plan 601's hard cap: one
+// memories_read call returns at most ToolReadMaxTokens tokens, so a whole
+// MEMORY.md comes back middle-cut with truncated=true, while a line range the
+// model asked for comes back whole — and still reports the rest of the file as
+// truncated.
+func TestMemoriesReadCapsOneCallAtToolReadMaxTokens(t *testing.T) {
+	home := t.TempDir()
+	root := testMemoryScopeRoot(t, home)
+	if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := 1; i <= 30; i++ {
+		lines = append(lines, fmt.Sprintf("%03d %s", i, strings.Repeat("m", 296)))
+	}
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "MEMORY.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handlers := memoryToolHandlers(t, home)
+
+	result, err := handlers["memories_read"](context.Background(), `{"path":"MEMORY.md"}`)
+	if err != nil {
+		t.Fatalf("read MEMORY.md: %v", err)
+	}
+	whole, ok := result.(memory.ReadResponse)
+	if !ok {
+		t.Fatalf("response = %#v", result)
+	}
+	if !whole.Truncated {
+		t.Fatal("a file past the per-call cap must come back truncated")
+	}
+	if !strings.Contains(whole.Content, "tokens truncated") {
+		t.Fatalf("the cap must mark the cut: %q", whole.Content)
+	}
+	if got := (len(whole.Content) + 3) / 4; got > memory.ToolReadMaxTokens+64 {
+		t.Fatalf("one read returned %d tokens, cap %d", got, memory.ToolReadMaxTokens)
+	}
+
+	ranged, err := handlers["memories_read"](context.Background(), `{"path":"MEMORY.md","max_lines":10}`)
+	if err != nil {
+		t.Fatalf("read MEMORY.md by line range: %v", err)
+	}
+	part, ok := ranged.(memory.ReadResponse)
+	if !ok {
+		t.Fatalf("ranged response = %#v", ranged)
+	}
+	if want := strings.Join(lines[:10], "\n") + "\n"; part.Content != want {
+		t.Fatalf("a line range must come back whole and exact:\ngot:  %q\nwant: %q", part.Content, want)
+	}
+	if !part.Truncated {
+		t.Fatal("a line range leaving the rest of the file behind must report truncated")
+	}
+}
