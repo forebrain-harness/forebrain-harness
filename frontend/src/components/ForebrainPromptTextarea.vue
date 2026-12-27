@@ -2,7 +2,7 @@
 import type { HTMLAttributes } from 'vue'
 import { usePromptInput } from '@repo/elements/prompt-input'
 import { cn } from '@repo/shadcn-vue/lib/utils'
-import { Bot, ChevronLeft, ChevronRight, ChevronUp, FileText, Folder, Sparkles } from 'lucide-vue-next'
+import { Bot, ChevronLeft, ChevronRight, ChevronUp, FileText, Folder } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AttachmentPreviewDialog from '@/components/chat/AttachmentPreviewDialog.vue'
 import ComposerAttachmentChip from '@/components/chat/ComposerAttachmentChip.vue'
@@ -1181,7 +1181,7 @@ function onRootRowClick(e: MouseEvent) {
       aria-hidden="true"
       data-testid="composer-skill-mirror"
       class="composer-skill-mirror pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-3 py-3 text-base md:text-sm"
-    ><template v-for="(seg, i) in skillSegments" :key="`${i}-${seg.start ?? 0}`"><span v-if="seg.kind === 'text'" class="composer-skill-text">{{ seg.text }}</span><span v-else-if="seg.editing" class="composer-skill-text">{{ seg.raw }}</span><span v-else class="composer-skill-token" :data-skill="seg.name" data-testid="composer-skill-chip"><span class="composer-skill-raw">{{ seg.raw }}</span><span class="composer-skill-chip"><Sparkles aria-hidden="true" /><span class="composer-skill-chip-name">{{ seg.name }}</span></span></span></template></div>
+    ><template v-for="(seg, i) in skillSegments" :key="`${i}-${seg.start ?? 0}`"><span v-if="seg.kind === 'text'" class="composer-skill-text">{{ seg.text }}</span><span v-else-if="seg.editing" class="composer-skill-text">{{ seg.raw }}</span><span v-else class="composer-skill-token" :data-skill="seg.name" data-testid="composer-skill-chip"><span class="composer-skill-raw">{{ seg.raw }}</span><span class="composer-skill-chip"><span class="composer-skill-chip-name">{{ seg.name }}</span></span></span></template></div>
     <!-- No `leading-normal` beside `text-base … md:text-sm`: in Tailwind v4 a
          leading-* utility sets `--tw-leading`, which every text-* utility reads,
          so it would beat `md:text-sm`'s 20px line-height (v3's late-emitted
@@ -1366,20 +1366,27 @@ function onRootRowClick(e: MouseEvent) {
   vertical-align: baseline;
 }
 .composer-skill-raw { visibility: hidden; }
+/* Full skill name, never ellipsized or clipped (owner 2026-12-27: "技能名无论长短
+   必须完整显示"). The hidden .composer-skill-raw span alone owns line layout, so
+   chip width never shifts wrapping or the native caret. The pill sizes to its
+   own label (width: max-content, no overflow:hidden / text-overflow) and is
+   centered over the hidden token; at 0.88em / 600 weight it fits within /name's
+   own width, and carrying no icon keeps even 1-letter names from overhanging
+   adjacent glyphs. */
 .composer-skill-chip {
   position: absolute;
   top: 50%;
-  left: -0.12em;
-  right: -0.12em;
-  transform: translateY(-50%);
+  left: 50%;
+  transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
-  gap: 0.14em;
-  height: 1.42em;
+  justify-content: center;
+  width: max-content;
+  max-width: none;
   box-sizing: border-box;
-  padding: 0 0.16em 0 0.14em;
+  padding: 0 0.16em;
+  height: 1.3em;
   border-radius: 0.36em;
-  overflow: hidden;
   white-space: nowrap;
   pointer-events: none;
   color: var(--forebrain-brand-1);
@@ -1387,21 +1394,17 @@ function onRootRowClick(e: MouseEvent) {
   box-shadow:
     inset 0 0 0 1px var(--forebrain-brand-border),
     inset 0 1px 0 color-mix(in srgb, white 45%, transparent);
-}
-.composer-skill-chip svg {
-  width: 0.56em;
-  height: 0.56em;
-  flex: none;
-  stroke-width: 2.2;
-  opacity: 0.92;
+  font-size: 0.88em;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1;
+  vertical-align: baseline;
+  text-align: center;
 }
 .composer-skill-chip-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.86em;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 1em;
   line-height: 1;
 }
 .composer-mirroring {

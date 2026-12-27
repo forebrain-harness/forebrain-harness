@@ -7,6 +7,7 @@ import tip from '@/directives/tip'
 import { forebrainApi, type SlashCommandRecord } from '@/lib/api'
 import { setLocale } from '@/locales'
 import ForebrainPromptTextarea from './ForebrainPromptTextarea.vue'
+import sfcSource from './ForebrainPromptTextarea.vue?raw'
 
 /**
  * A message the composer is given back — withdrawn before its turn began, or
@@ -482,6 +483,15 @@ describe('ForebrainPromptTextarea', () => {
       const chips = composer.findAll('[data-testid="composer-skill-chip"]')
       expect(chips[0].text()).toContain('improve')
       expect(chips[1].text()).toContain('audit')
+      expect(chips[0].find('svg').exists()).toBe(false)
+      expect(chips[1].find('svg').exists()).toBe(false)
+      expect(chips[0].get('.composer-skill-chip-name').text()).toBe('improve')
+      expect(chips[1].get('.composer-skill-chip-name').text()).toBe('audit')
+      for (const chip of chips) {
+        const style = getComputedStyle(chip.element as HTMLElement)
+        expect(style.overflow).not.toBe('hidden')
+        expect(style.textOverflow).not.toBe('ellipsis')
+      }
       const textarea = composer.find('textarea')
       expect((textarea.element as HTMLTextAreaElement).value).toBe(original)
       expect(context().textInput.value).toBe(original)
@@ -489,6 +499,100 @@ describe('ForebrainPromptTextarea', () => {
       const mirror = composer.get('[data-testid="composer-skill-mirror"]')
       expect(mirror.attributes('aria-hidden')).toBe('true')
       expect(mirror.classes()).toContain('composer-skill-mirror')
+      wrapper.unmount()
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  function scopedCssBlock(): string {
+    const match = /<style scoped>([\s\S]*?)<\/style>/.exec(sfcSource)
+    expect(match, '<style scoped> block exists').not.toBeNull()
+    return match![1]
+  }
+
+  function cssRuleBody(selector: string): string {
+    const css = scopedCssBlock()
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css)
+    expect(match, `CSS rule for ${selector} exists`).not.toBeNull()
+    return match![1]
+  }
+
+  it('never ellipsizes or clips full skill names from 1 to 180 characters', async () => {
+    const longName = 's' + 'killname'.repeat(22)
+    expect(longName.length).toBeGreaterThan(100)
+    const names = ['a', 'i', 'audit', 'improve', 'architecture-optimization', longName]
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: names.map(chipSkillRecord),
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+    try {
+      const { wrapper, composer, context } = mountComposer()
+      const original = '用 /a，再 /i 看 /audit /improve /architecture-optimization /' + longName + ' 结束'
+      context().setTextInput(original)
+      await nextTick()
+      const textarea = composer.find('textarea')
+      const area = textarea.element as HTMLTextAreaElement
+      area.setSelectionRange(0, 0)
+      await textarea.trigger('input')
+      await vi.waitFor(() => {
+        expect(composer.find('[data-testid="composer-skill-mirror"]').exists()).toBe(true)
+        expect(composer.findAll('[data-testid="composer-skill-chip"]')).toHaveLength(names.length)
+      })
+
+      const chips = composer.findAll('[data-testid="composer-skill-chip"]')
+      chips.forEach((chip, index) => {
+        const name = names[index]
+        expect(chip.attributes('data-skill')).toBe(name)
+        expect(chip.find('svg').exists()).toBe(false)
+        expect(chip.get('.composer-skill-raw').text()).toBe(`/${name}`)
+
+        const chipEl = chip.element as HTMLElement
+        const style = getComputedStyle(chipEl)
+        expect(style.overflow).not.toBe('hidden')
+        expect(style.textOverflow).not.toBe('ellipsis')
+
+        const label = chip.get('.composer-skill-chip-name')
+        expect(label.text()).toBe(name)
+        expect(label.element.textContent).toBe(name)
+        expect(label.element.textContent!.length).toBe(name.length)
+      })
+      expect(chips[5].get('.composer-skill-chip-name').element.textContent!.length).toBe(longName.length)
+
+      // Vitest jsdom does not inject SFC <style scoped> sheets by default, so
+      // assert the exact stylesheet rules deterministically from raw source.
+      const chipCss = cssRuleBody('.composer-skill-chip')
+      expect(chipCss).toContain('width: max-content')
+      expect(chipCss).toContain('max-width: none')
+      expect(chipCss).not.toMatch(/overflow\s*:\s*hidden/)
+      expect(chipCss).not.toContain('text-overflow')
+      expect(chipCss).toContain('left: 50%')
+      expect(chipCss).toContain('transform: translate(-50%, -50%)')
+      expect(chipCss).toContain('height: 1.3em')
+      expect(chipCss).toContain('font-size: 0.88em')
+      expect(chipCss).toContain('padding: 0 0.16em')
+      expect(chipCss).toContain('display: flex')
+      expect(chipCss).toContain('align-items: center')
+      expect(chipCss).toContain('justify-content: center')
+      expect(chipCss).toContain('var(--forebrain-brand-1)')
+      expect(chipCss).toContain('var(--forebrain-brand-soft)')
+      expect(chipCss).toContain('var(--forebrain-brand-border)')
+      expect(chipCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+
+      const nameCss = cssRuleBody('.composer-skill-chip-name')
+      expect(nameCss).not.toMatch(/text-overflow\s*:\s*ellipsis/)
+      expect(nameCss).not.toContain('text-overflow')
+      expect(nameCss).not.toMatch(/overflow\s*:\s*hidden/)
+      expect(nameCss).toContain('white-space: nowrap')
+      expect(nameCss).toContain('font-size: 1em')
+
+      expect(scopedCssBlock()).not.toMatch(/\.composer-skill-chip\s+svg/)
+      expect(scopedCssBlock()).toContain('.composer-skill-raw { visibility: hidden; }')
+      expect(sfcSource).not.toContain('Sparkles')
+
+      expect(area.value).toBe(original)
+      expect(context().textInput.value).toBe(original)
+      expect(textarea.classes()).toContain('composer-mirroring')
       wrapper.unmount()
     } finally {
       list.mockRestore()
