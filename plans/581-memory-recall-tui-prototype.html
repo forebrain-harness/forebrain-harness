@@ -6,142 +6,147 @@
 <title>581 TUI 记忆召回</title>
 <style>
 :root{
-  --paper:#F7F5EF;
-  --ink:#1B1D19;
-  --ink-2:#555950;
-  --ink-3:#8A8D83;
-  --line:#DDD9CE;
-  --line-2:#EAE6DC;
-  --accent:#BE4B2A;
-  --green:#2F6B57;
-  --night:#131613;
-  --night-2:#1A1F1A;
-  --night-line:#2D352E;
-  --term:#D6D2C5;
-  --term-dim:#7E877D;
-  --term-faint:#5B645C;
-  --term-accent:#E2AE6E;
-  --term-green:#8DBB8D;
-  --serif:"Songti SC","STSong","Noto Serif CJK SC","Iowan Old Style","Palatino Linotype",serif;
-  --sans:"Avenir Next","Helvetica Neue","PingFang SC","Hiragino Sans GB",sans-serif;
-  --mono:"IBM Plex Mono","SFMono-Regular","SF Mono",Menlo,Consolas,monospace;
+  --forebrain-bg:#FFFFFF;
+  --forebrain-page-bg:#FFFFFF;
+  --forebrain-surface:#FFFFFF;
+  --forebrain-bg-alt:#F7F8FA;
+  --forebrain-input-bg:#FFFFFF;
+  --forebrain-input-hover-bg:#F2F4F7;
+  --forebrain-button-alt-bg:#F2F4F7;
+  --forebrain-button-alt-hover-bg:#EAECF0;
+  --forebrain-divider:#E4E7EC;
+  --forebrain-divider-strong:#D0D5DD;
+  --forebrain-rule-line:#D0D5DD;
+  --forebrain-text:#101828;
+  --forebrain-text-2:#475467;
+  --forebrain-muted-text:#667085;
+  --forebrain-on-brand:#FFFFFF;
+  --forebrain-brand-1:#1F4A9E;
+  --forebrain-brand-hover:#173B80;
+  --forebrain-brand-soft:#EBF0F9;
+  --forebrain-brand-border:#C3D2EC;
+  --forebrain-ui-font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --forebrain-mono-font:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 html,body{margin:0}
-body{
-  background:var(--paper);color:var(--ink);
-  font:15px/1.7 var(--sans);
-  -webkit-font-smoothing:antialiased;
-}
+body{background:var(--forebrain-page-bg);color:var(--forebrain-text);font:14px/1.55 var(--forebrain-ui-font);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
-button:focus-visible,a:focus-visible{outline:1.5px solid var(--accent);outline-offset:5px}
+button:focus-visible,a:focus-visible{outline:2px solid var(--forebrain-brand-1);outline-offset:2px}
 a{color:inherit}
-code{font:0.88em var(--mono);color:var(--ink-2);background:rgba(27,29,25,.05);padding:.1em .34em;border-radius:2px;overflow-wrap:anywhere}
+code{font:0.88em var(--forebrain-mono-font);color:var(--forebrain-text-2);background:var(--forebrain-button-alt-bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
 
-.top{
-  display:flex;align-items:center;justify-content:space-between;gap:24px;
-  padding:22px clamp(22px,5vw,64px);border-bottom:1px solid var(--line);
-  font:10.5px/1.5 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);
-}
-.mark{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:500;letter-spacing:.12em}
-.mark i{width:7px;height:7px;border-radius:50%;background:var(--accent)}
-.nav{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
-.nav a{text-decoration:none;color:var(--ink-3)}
-.nav a:hover{color:var(--ink)}
-.nav a.on{color:var(--ink);border-bottom:1px solid var(--ink);padding-bottom:2px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:24px;height:48px;padding:0 clamp(20px,4vw,44px);border-bottom:1px solid var(--forebrain-divider);font-size:12px;color:var(--forebrain-muted-text)}
+.mark{display:inline-flex;align-items:center;gap:9px;color:var(--forebrain-text);text-decoration:none;font-size:13px;font-weight:600}
+.mark i{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--forebrain-brand-1);color:#fff;font-style:normal;font-size:12px;font-weight:700;line-height:1}
+.nav{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.nav a{text-decoration:none;color:var(--forebrain-text-2)}
+.nav a:hover{color:var(--forebrain-text)}
+.nav a.on{color:var(--forebrain-brand-1);font-weight:600}
 
-.page{max-width:1160px;margin:0 auto;padding:clamp(48px,8vw,104px) clamp(22px,5vw,44px) 80px}
-.intro{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:clamp(32px,7vw,96px);align-items:end}
-.kicker{margin:0 0 26px;font:10.5px/1.5 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
-h1{
-  margin:0;font-family:var(--serif);font-weight:400;
-  font-size:clamp(38px,5.6vw,66px);line-height:1.22;letter-spacing:-.025em;max-width:12em;
-}
-.lede{margin:26px 0 0;max-width:38em;color:var(--ink-2);font-size:15.5px;line-height:1.85}
-.lede b{color:var(--ink);font-weight:600}
+.page{max-width:1180px;margin:0 auto;padding:clamp(40px,7vw,84px) clamp(20px,4vw,36px) 72px}
+.intro{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:clamp(32px,7vw,88px);align-items:end}
+.kicker{margin:0 0 14px;font-size:12px;font-weight:600;color:var(--forebrain-brand-1)}
+h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;letter-spacing:-.02em;max-width:14em}
+.lede{margin:20px 0 0;max-width:42em;color:var(--forebrain-text-2);font-size:15px;line-height:1.8}
+.lede b{color:var(--forebrain-text);font-weight:600}
+.figure{padding-left:24px;border-left:1px solid var(--forebrain-divider)}
+.ratio{display:flex;align-items:baseline;gap:6px;font-size:clamp(52px,6vw,72px);font-weight:600;line-height:1;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.ratio #figCited{color:var(--forebrain-brand-1)}
+.ratio .of{font-size:.42em;color:var(--forebrain-muted-text);font-weight:400;letter-spacing:0}
+.ratio #figRecalled{font-size:.58em;color:var(--forebrain-muted-text);font-weight:500}
+.fig-label{margin:12px 0 0;font-size:12px;color:var(--forebrain-muted-text)}
+.hairline{height:4px;border-radius:999px;background:var(--forebrain-button-alt-bg);margin:14px 0 10px;position:relative;overflow:hidden}
+.hairline i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:var(--forebrain-brand-1);transition:width .4s ease}
+.fig-note{margin:0;font-size:12px;color:var(--forebrain-text-2)}
 
-.figure{padding-left:26px;border-left:1px solid var(--line)}
-.ratio{display:flex;align-items:baseline;gap:9px;font-family:var(--serif);font-size:clamp(68px,8vw,98px);line-height:.9;letter-spacing:-.05em}
-.ratio #figCited{color:var(--ink)}
-.ratio .of{font-size:.42em;color:var(--ink-3);font-style:italic;letter-spacing:0}
-.ratio #figRecalled{font-size:.58em;color:var(--ink-3)}
-.fig-label{margin:15px 0 0;font:10.5px/1.6 var(--mono);letter-spacing:.06em;color:var(--ink-3)}
-.hairline{height:1px;background:var(--line);margin:16px 0 10px;position:relative;overflow:hidden}
-.hairline i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);transition:width .4s ease}
-.fig-note{margin:0;font:11px/1.5 var(--mono);color:var(--ink-2)}
-
-.stage{margin-top:clamp(56px,9vw,104px)}
+.stage{margin-top:clamp(44px,7vw,80px)}
 .stage-top{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:16px}
-.label{margin:0;font:10.5px/1.5 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3)}
-.switch{display:flex;gap:22px}
-.switch button{padding:0 0 5px;font:11px/1.4 var(--mono);letter-spacing:.03em;color:var(--ink-3);border-bottom:1px solid transparent}
-.switch button:hover{color:var(--ink-2)}
-.switch button.on{color:var(--ink);border-bottom-color:var(--accent)}
-.caption{margin:20px 0 0;max-width:64em;font-size:13.5px;line-height:1.8;color:var(--ink-2)}
-.caption b{color:var(--ink);font-weight:600}
+.label{margin:0;font-size:12px;font-weight:600;color:var(--forebrain-text-2)}
+.switch{display:flex;gap:18px}
+.switch button{padding:0 0 5px;font-size:12px;color:var(--forebrain-muted-text);border-bottom:2px solid transparent}
+.switch button:hover{color:var(--forebrain-text-2)}
+.switch button.on{color:var(--forebrain-brand-1);border-bottom-color:var(--forebrain-brand-1);font-weight:600}
+.caption{margin:18px auto 0;max-width:720px;font-size:13px;line-height:1.75;color:var(--forebrain-text-2);text-align:center}
+.caption b{color:var(--forebrain-text);font-weight:600}
 
-.principles{margin-top:clamp(72px,11vw,128px);padding-top:28px;border-top:1px solid var(--line)}
-.principles h2{margin:0 0 30px;font-family:var(--serif);font-weight:400;font-size:27px;letter-spacing:-.015em}
-.principle-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(24px,4vw,54px)}
-.principle-grid span{display:block;margin-bottom:10px;font:10px/1 var(--mono);letter-spacing:.12em;color:var(--accent)}
-.principle-grid p{margin:0;color:var(--ink-2);font-size:13.5px;line-height:1.8}
-.principle-grid b{color:var(--ink);font-weight:600}
+.principles{margin-top:clamp(56px,9vw,96px);padding-top:28px;border-top:1px solid var(--forebrain-divider)}
+.principles h2{margin:0 0 24px;font-size:20px;font-weight:600;letter-spacing:-.01em}
+.principle-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(22px,3.5vw,44px)}
+.principle-grid span{display:block;margin-bottom:8px;font-size:11px;font-weight:600;color:var(--forebrain-brand-1);font-variant-numeric:tabular-nums}
+.principle-grid p{margin:0;color:var(--forebrain-text-2);font-size:13px;line-height:1.75}
+.principle-grid b{color:var(--forebrain-text);font-weight:600}
+.foot{display:flex;gap:20px;flex-wrap:wrap;align-items:center;padding:18px clamp(20px,4vw,44px);border-top:1px solid var(--forebrain-divider);font-size:12px;color:var(--forebrain-muted-text)}
+.foot a{text-decoration:none}.foot a:hover{color:var(--forebrain-text)}.foot .push{margin-left:auto}
 
-.foot{display:flex;gap:22px;flex-wrap:wrap;align-items:center;padding:22px clamp(22px,5vw,64px);border-top:1px solid var(--line);font:10px/1.6 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
-.foot a{text-decoration:none}
-.foot a:hover{color:var(--ink)}
-.foot .push{margin-left:auto}
-
-/* terminal mock */
-.term{
-  background:var(--night);border:1px solid #2A322B;border-radius:3px;overflow:hidden;
-  box-shadow:0 20px 50px rgba(27,29,25,.12);
-}
-.term-bar{display:flex;align-items:center;gap:6px;padding:11px 16px;background:var(--night-2);border-bottom:1px solid var(--night-line)}
-.term-bar i{width:6px;height:6px;border-radius:50%;background:#3C463E}
-.term-bar i:first-child{background:var(--accent)}
-.term-bar span{margin-left:8px;font:10px/1.4 var(--mono);letter-spacing:.04em;color:#778177}
-.shot{padding:18px 0 20px;overflow-x:auto;font:12.5px/21px var(--mono);color:var(--term)}
-.ln{white-space:pre;padding:0 18px;min-height:21px}
-.ln.sel{background:rgba(226,174,110,.1);box-shadow:inset 2px 0 0 var(--term-accent)}
-.ln.hit{cursor:pointer}
-.ln.hit:hover{background:rgba(226,174,110,.06)}
-.ln.cited{background:rgba(226,174,110,.13);box-shadow:inset 2px 0 0 var(--term-accent)}
-.thl{color:#F1D8B2;font-weight:600}
-.tt{color:var(--term-accent);font-weight:700}
-.ta{color:var(--term-accent)}
-.tg{color:var(--term-green)}
-.tb{color:#9FC2C8}
-.td{color:var(--term-dim)}
-.tf{color:var(--term-faint)}
-.tk{color:#B9B6A8}
-.tr{color:#303A32}
-.bar-on{color:var(--term-accent)}
-.bar-off{color:#33423A}
+/* TUI slash-panel mock, following the app's 256-colour panel palette and 21px line grid. */
+.tui-frame{max-width:980px;margin:0 auto;border:1px solid #262B26;border-radius:12px;background:#131613;overflow:hidden;box-shadow:0 20px 50px rgba(16,24,40,.18)}
+.tui-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 14px;border-bottom:1px solid rgba(255,255,255,.08);color:#7E877D;font:11px/1.4 var(--forebrain-mono-font)}
+.tui-bar-title{color:#A9B1A8}
+.tui-screen{min-height:580px;padding:10px 0 14px;overflow-x:auto}
+.tui-lines{min-width:760px;min-height:560px;display:flex;flex-direction:column;color:#D6D2C5;font:12.5px/21px var(--forebrain-mono-font)}
+.tui-conv{padding:0 18px 8px;color:#8F998E}
+.tui-conv-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tui-who{color:#A9B1A8}
+.tui-rule{height:1px;margin:0 18px 8px;background:rgba(255,255,255,.10)}
+.tui-panel{padding:0 18px}
+.tui-panel.composer-panel{margin-top:auto;padding-bottom:4px}
+.tui-head{height:21px;color:#87AFD7;font-weight:700;white-space:pre}
+.tui-gap{height:21px}
+.tui-blank{height:21px}
+.tui-panel-body{display:flex;flex-direction:column;height:420px;min-height:0}
+.tui-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#333A34 transparent}
+.tui-row{display:block;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.tui-row:hover .tui-main-line{color:#F0ECE0}
+.tui-line{display:block;height:21px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.tui-cursor{color:#87AFD7;font-weight:700}
+.tui-meta{color:#7E877D}
+.tui-desc{color:#5B645C}
+.tui-strong{color:#E0DCCF;font-weight:600}
+.tui-accent{color:#87AFD7}
+.tui-stat{height:21px;white-space:pre;overflow:hidden}
+.tui-meter{white-space:pre;letter-spacing:1px}
+.tui-meter-on{color:#87AFD7}
+.tui-meter-off{color:#2D352E}
+.tui-group{height:21px;white-space:pre;color:#87AFD7}
+.tui-scope{color:#7E877D}
+.tui-cited{color:#87AFD7}
+.tui-detail-path{color:#E0DCCF}
+.tui-detail-meta{height:21px;white-space:pre;color:#7E877D;overflow:hidden;text-overflow:ellipsis}
+.tui-code-line{display:flex;height:21px;white-space:pre;padding-right:18px}
+.tui-code-line.hit{background:rgba(135,175,215,.12);box-shadow:inset 2px 0 0 #87AFD7}
+.tui-ln{flex:none;width:32px;padding-right:10px;color:#5B645C;text-align:right;user-select:none}
+.tui-code{min-width:0;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:#D6D2C5}
+.tui-code-line.hit .tui-ln{color:#87AFD7}
+.tui-code-line.hit .tui-code{color:#EEF4FA}
+.tui-cite-note{height:21px;padding-left:2ch;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:#5B645C}
+.tui-hint{flex:none;min-height:27px;padding-top:6px;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:#5B645C;line-height:21px}
+.tui-composer{padding-top:21px}
+.tui-composer-rule{height:1px;margin:8px 0;background:rgba(255,255,255,.10)}
+.tui-fbar{display:flex;align-items:center;height:21px;white-space:pre;overflow:hidden}
+.tui-spacer{flex:1;min-width:0}
+.tui-chip{margin-left:2ch;padding:0;border:0;background:none;color:#87AFD7;font:inherit;line-height:21px;cursor:pointer}
+.tui-chip:hover{text-decoration:underline}
+.tui-chip[aria-expanded="true"]{font-weight:700}
 
 @media(prefers-reduced-motion:no-preference){
-  .intro-copy,.figure,.stage,.principles{animation:in .6s ease both}
-  .figure{animation-delay:.08s}.stage{animation-delay:.14s}.principles{animation-delay:.2s}
-  .switch button,.ln{transition:background .12s,color .12s,border-color .12s}
-  @keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .switch button,.tui-row,.tui-chip{transition:color .12s,background .12s,border-color .12s}
 }
 @media(max-width:860px){
   .intro{grid-template-columns:minmax(0,1fr);align-items:start}
-  .figure{padding-left:0;border-left:0;padding-top:22px;border-top:1px solid var(--line);max-width:280px}
+  .figure{padding-left:0;border-left:0;padding-top:22px;border-top:1px solid var(--forebrain-divider);max-width:280px}
   .principle-grid{grid-template-columns:minmax(0,1fr);gap:24px}
 }
 @media(max-width:600px){
-  .top{align-items:flex-start;flex-direction:column;gap:14px}
-  h1{font-size:36px}
+  .top{height:auto;align-items:flex-start;flex-direction:column;gap:10px;padding:14px 20px}
   .stage-top{align-items:flex-start}
-  .term{box-shadow:0 10px 24px rgba(27,29,25,.1)}
 }
 </style>
 </head>
 <body>
 <header class="top">
-  <a class="mark" href="581-memory-recall-design-review.md"><i></i> 581 / Memory Recall</a>
+  <a class="mark" href="581-memory-recall-design-review.md"><i>F</i>Memory recall for TUI</a>
   <nav class="nav" aria-label="原型">
     <a class="on" href="581-memory-recall-tui-prototype.html">TUI</a>
     <a href="581-memory-recall-web-prototype.html">Web</a>
@@ -153,9 +158,9 @@ h1{
 <main class="page">
   <section class="intro" aria-labelledby="title">
     <div class="intro-copy">
-      <p class="kicker">01 / Terminal</p>
+      <p class="kicker">Terminal</p>
       <h1 id="title">看到召回了什么，<br>也知道哪几条被用上。</h1>
-      <p class="lede">footer 上的 <code>memories</code> 是一扇<b>只读的窗</b>。点开它，看看这次会话带入了哪些记忆，以及模型真正引用了哪几条。</p>
+      <p class="lede">footer 上的 <code>memories 3/6</code> 是一扇<b>只读的窗</b>。点开它，看看这次会话带入了哪些记忆，以及模型真正引用了哪几条；要改记忆，去 <code>/memories</code>。</p>
     </div>
     <aside class="figure" aria-label="本次会话的记忆读数">
       <div class="ratio"><span id="figCited">3</span><span class="of">/</span><span id="figRecalled">6</span></div>
@@ -167,7 +172,7 @@ h1{
 
   <section class="stage" aria-labelledby="stageLabel">
     <div class="stage-top">
-      <p class="label" id="stageLabel">FOOTER &amp; OVERLAY</p>
+      <p class="label" id="stageLabel">Footer entry and overlay</p>
       <div class="switch" id="ctrl" role="group" aria-label="示例状态"></div>
     </div>
     <div id="stage"></div>
@@ -253,7 +258,7 @@ const SAMPLE = {
       note:'Confirmed the retry budget: 3 network attempts; signature failures terminal.' },
     { scope:'project', path:'MEMORY.md', range:'3-6', at:'10:06', agent:'main', session:'main',
       note:'Used the retry policy section to keep signature failures terminal.' }
-  ],
+  ]
 };
 const MODES = {
   cited: SAMPLE,
@@ -296,11 +301,17 @@ function rangeLabel(range){
   return b[0] === b[1] ? 'line ' + b[0] : 'lines ' + b[0] + '-' + b[1];
 }
 function rows(){ return entries().map(e => ({ type:'entry', id:e.scope + '|' + e.path, e:e })); }
-function clamp(){ const n = rows().length; if (ui.cursor > n - 1) ui.cursor = Math.max(0, n - 1); if (ui.cursor < 0) ui.cursor = 0; }
+function orderedRows(){
+  const all = rows();
+  return all.filter(r => r.e.source === 'auto').concat(all.filter(r => r.e.source !== 'auto'));
+}
+function clampCursor(){
+  const n = orderedRows().length;
+  ui.cursor = Math.max(0, Math.min(ui.cursor, n - 1));
+}
 
-/* terminal */
 const W = 100;
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const wid = s => Array.from(String(s)).reduce((n, ch) => n + (ch.codePointAt(0) > 0x2e80 ? 2 : 1), 0);
 const pad = (s, n) => s + ' '.repeat(Math.max(0, n - wid(s)));
 function elide(s, n){
@@ -311,8 +322,8 @@ function elide(s, n){
 }
 function fit(s, n){ s = String(s); if (wid(s) <= n) return s; let o = ''; for (const ch of s) { if (wid(o + ch) > n - 1) break; o += ch; } return o + '…'; }
 const sp = (cls, text) => '<span class="' + cls + '">' + esc(text) + '</span>';
-const ln = (html, cls) => '<div class="ln' + (cls ? ' ' + cls : '') + '">' + (html || ' ') + '</div>';
-const rule = () => ln(sp('tr', '─'.repeat(W - 4)));
+const line = (html, cls) => '<div class="tui-line' + (cls ? ' ' + cls : '') + '">' + (html || ' ') + '</div>';
+function tuiCursor(isOn){ return isOn ? '<span class="tui-cursor">&gt;</span> ' : '  '; }
 
 function hero(){
   const r = recalledCount(), c = citedCount(), p = pct();
@@ -322,147 +333,166 @@ function hero(){
   document.getElementById('figNote').textContent = r ? '引用占比 ' + p + '%' : '本次没有召回记忆';
 }
 
-function footer(){
+function composerHtml(){
   const r = recalledCount(), c = citedCount();
-  const chip = r ? '<span class="hit ta" data-act="chip">memories ' + c + '/' + r + '</span>' : '';
-  const plain = '  main-agent  qoqo/DeepSeek-Flash  max  ' + (r ? 'memories ' + c + '/' + r + '  ' : '') + '⇄ 2';
-  const right = '94%/1M';
-  return ln(sp('tb', '  main-agent') + sp('tk', '  qoqo/DeepSeek-Flash') + '  ' + sp('tk', 'max') + '  ' +
-    (chip ? chip + '  ' : '') + sp('tk', '⇄ 2') +
-    ' '.repeat(Math.max(2, W - 2 - wid(plain) - wid(right))) + sp('td', right));
+  const chip = r
+    ? '<button type="button" class="tui-chip" data-act="chip" aria-haspopup="dialog" aria-expanded="' + ui.open + '">' + esc('memories ' + c + '/' + r) + '</button>'
+    : '';
+  return '<div class="tui-panel composer-panel"><div class="tui-composer">' +
+    line('<span class="tui-cursor">&gt;</span> ' + sp('tui-desc', 'Type a message…')) +
+    '<div class="tui-composer-rule"></div>' +
+    '<div class="tui-fbar">' +
+      '<span class="tui-meta">' + esc('main-agent  qoqo/DeepSeek-Flash  max') + '</span>' +
+      (chip ? '  ' + chip : '') +
+      '<span class="tui-meta">' + esc('  ⇄ 2') + '</span>' +
+      '<span class="tui-spacer"></span>' +
+      '<span class="tui-meta">' + esc('94%/1M') + '</span>' +
+    '</div>' +
+  '</div></div>';
 }
 
-function rowLine(row, i){
-  const sel = i === ui.cursor;
-  const lead = sel ? ' › ' : '   ';
-  const e = row.e, cited = isCited(e);
-  const meta = (e.source === 'auto' ? e.kind : '') + (e.truncated ? (e.source === 'auto' ? ', partial' : 'partial') : '');
-  return '<div class="ln' + (sel ? ' sel' : '') + ' hit" data-act="open" data-id="' + esc(row.id) + '">' +
-    sp('tf', '  ' + lead) + sp('td', pad(e.scope, 8)) + esc(pad(elide(shortPath(e.path), 34), 36)) +
-    sp(e.source === 'auto' ? 'tb' : 'tk', pad(elide(meta, 22), 24)) +
-    sp(cited ? 'ta' : 'tf', cited ? 'cited' : '') + '</div>';
+function listRows(){
+  const all = orderedRows();
+  const auto = all.filter(r => r.e.source === 'auto');
+  const looked = all.filter(r => r.e.source !== 'auto');
+  let html = '';
+  let i = 0;
+  const emit = r => {
+    const e = r.e, selected = i === ui.cursor, cited = isCited(e);
+    const meta = e.source === 'auto' ? e.kind : '';
+    html += '<button type="button" class="tui-row" data-act="open" data-id="' + esc(r.id) + '">' +
+      '<span class="tui-line tui-main-line">' + tuiCursor(selected) +
+        sp('tui-scope', pad(e.scope, 8)) + '  ' +
+        esc(pad(elide(shortPath(e.path), 34), 36)) +
+        (meta ? '  ' + sp('tui-meta', meta) : '') +
+        (cited ? '  ' + sp('tui-cited', 'cited') : '') +
+      '</span></button>';
+    i += 1;
+  };
+  if (auto.length){
+    html += '<div class="tui-group">  Brought in automatically</div>';
+    auto.forEach(emit);
+  }
+  if (looked.length){
+    if (auto.length) html += '<div class="tui-blank"></div>';
+    html += '<div class="tui-group">  Looked up by the model</div>';
+    looked.forEach(emit);
+  }
+  if (!all.length){
+    html += '<div class="tui-blank"></div>' +
+      line('  ' + sp('tui-desc', 'The model cited no memory.')) +
+      line('  ' + sp('tui-desc', 'It may be unused — or simply not reported.'));
+  }
+  return html;
+}
+
+function meterHtml(){
+  const r = recalledCount(), c = citedCount(), p = pct();
+  const total = 12;
+  const filled = r ? Math.round(p / 100 * total) : 0;
+  const bar = '<span class="tui-meter"><span class="tui-meter-on">' + '━'.repeat(filled) + '</span><span class="tui-meter-off">' + '─'.repeat(total - filled) + '</span></span>';
+  const stats = '<div class="tui-line tui-stat">' +
+    '  <span class="tui-strong">' + c + ' cited</span>' +
+    '<span class="tui-meta">' + esc(' / ' + r + ' recalled') + '</span>' +
+    '<span class="tui-accent">' + esc('  ' + p + '% cited') + '</span>' +
+    '<span class="tui-meta">  </span>' + bar +
+  '</div>';
+  return stats + '<div class="tui-blank"></div>';
 }
 
 function panelHead(){
-  const r = recalledCount(), c = citedCount(), p = pct();
-  const filled = r ? Math.min(r, c) : 0;
-  const bar = sp('bar-on', '█'.repeat(filled)) + sp('bar-off', '░'.repeat(Math.max(0, r - filled)));
-  return [
-    ln(' '),
-    ln('  ' + sp('tt', 'Memory recall') + sp('td', '  this session')),
-    rule(),
-    ln('  ' + sp('tk', pad(c + ' cited / ' + r + ' recalled', 38)) + sp('ta', pad(p + '% cited', 14)) + bar),
-    rule()
-  ];
+  return '<div class="tui-head">  Memory recall</div><div class="tui-gap"></div>';
 }
 
-function listView(){
-  const L = panelHead();
-  const all = rows();
-  if (!all.length) {
-    L.push(ln(' '));
-    L.push(ln('   ' + sp('td', 'The model cited no memory.')));
-    L.push(ln('   ' + sp('tf', 'It may be unused — or simply not reported.')));
-  } else {
-    const auto = all.filter(r => r.e.source === 'auto');
-    const looked = all.filter(r => r.e.source !== 'auto');
-    let i = 0;
-    if (auto.length) {
-      L.push(ln(' '));
-      L.push(ln('  ' + sp('tb', 'Brought in automatically')));
-      auto.forEach(r => L.push(rowLine(r, i++)));
-    }
-    if (looked.length) {
-      L.push(ln(' '));
-      L.push(ln('  ' + sp('tb', 'Looked up by the model')));
-      looked.forEach(r => L.push(rowLine(r, i++)));
-    }
-  }
-  L.push(ln(' '));
-  L.push(rule());
-  L.push(ln('  ' + sp('tf', '↑/↓ to navigate enter to open esc to close') + '  ' + sp('td', 'Manage in /memories')));
-  return L;
+function listBody(){
+  return meterHtml() + listRows();
 }
 
 function sourceBlock(lines, range){
   const b = rangeBounds(range);
-  const L = [];
-  if (!lines || !b) {
-    L.push(ln('   ' + sp('tb', 'Source')));
-    L.push(ln('   ' + sp('td', 'Location not recorded. No highlight available.')));
-    return L;
+  const valid = !!(lines && b);
+  let html = line('  ' + sp('tui-accent', 'Source') + (valid ? sp('tui-meta', '  ' + rangeLabel(range)) : ''));
+  if (!valid){
+    html += line('  ' + sp('tui-desc', 'Location not recorded. No highlight available.'));
+    return html;
   }
   const start = b[0], end = b[1];
   const a = Math.max(1, start - 2), z = Math.min(lines.length, end + 2);
-  L.push(ln('   ' + sp('tb', 'Source') + sp('tf', '  ' + rangeLabel(range))));
-  for (let n = a; n <= z; n++) {
+  for (let n = a; n <= z; n++){
     const hit = n >= start && n <= end;
-    const num = String(n).padStart(3, ' ');
-    const text = fit(lines[n - 1] || '', W - 13);
-    L.push(ln('   ' + sp(hit ? 'thl' : 'tf', (hit ? '› ' : '  ') + num + ' ') + sp(hit ? 'thl' : 'tk', text), hit ? 'cited' : ''));
+    html += '<div class="tui-code-line' + (hit ? ' hit' : '') + '">' +
+      '<span class="tui-ln">' + n + '</span>' +
+      '<span class="tui-code">' + (esc(lines[n - 1] || '') || ' ') + '</span>' +
+    '</div>';
   }
-  return L;
+  return html;
 }
 
-function detailView(){
-  const L = [];
+function detailBody(){
   const e = ui.entry;
   const cs = citesFor(e);
   if (ui.cite >= cs.length) ui.cite = 0;
-  L.push(ln(' '));
-  L.push(ln('  ' + sp('tt', 'Memory recall') + sp('td', ' › ' + shortPath(e.path))));
-  L.push(rule());
-  L.push(ln('   ' + sp('td', e.scope + '  ' + (e.source === 'auto' ? 'brought in' : 'looked up') +
-    '  ' + e.tokens + ' tokens' + (e.truncated ? '  partial' : '') + '  ' + e.firstSeen + '  ' + who(e.agent))));
-  L.push(ln(' '));
-  if (cs.length) {
+  let html = '';
+  html += line('  ' + sp('tui-detail-path', e.path));
+  html += '<div class="tui-detail-meta">' + esc('  ' + e.scope + '  ' + (e.source === 'auto' ? 'brought in' : 'looked up') +
+    '  ' + e.tokens + ' tokens' + '  ' + e.firstSeen + '  ' + who(e.agent)) + '</div>';
+  html += '<div class="tui-blank"></div>';
+  if (cs.length){
     const c = cs[ui.cite];
-    sourceBlock(e.lines, c.range).forEach(x => L.push(x));
-    L.push(ln(' '));
-    L.push(ln('   ' + sp('ta', cs.length > 1 ? 'Cited ' + cs.length + '×' : 'Cited')));
+    html += sourceBlock(e.lines, c.range);
+    html += '<div class="tui-blank"></div>';
+    html += '<div class="tui-group">  ' + esc(cs.length > 1 ? 'Cited ' + cs.length + '×' : 'Cited') + '</div>';
     cs.forEach((x, i) => {
       const active = i === ui.cite;
-      L.push('<div class="ln' + (active ? ' sel' : '') + ' hit" data-act="cite" data-id="' + i + '">' +
-        sp(active ? 'ta' : 'td', '   ' + (active ? '› ' : '  ') + x.at + '  ' + who(x.agent) + '  ' + rangeLabel(x.range)) + '</div>');
-      L.push(ln('   ' + sp(active ? 'tk' : 'tf', fit('“' + x.note + '”', W - 7))));
+      html += '<button type="button" class="tui-row" data-act="cite" data-id="' + i + '">' +
+        '<span class="tui-line tui-main-line">' + tuiCursor(active) +
+          sp(active ? 'tui-accent' : 'tui-meta', x.at + '  ' + who(x.agent) + '  ' + rangeLabel(x.range)) +
+        '</span>' +
+        '<span class="tui-cite-note">' + esc('“' + x.note + '”') + '</span>' +
+      '</button>';
     });
   } else {
-    L.push(ln('   ' + sp('tb', e.source === 'auto' ? 'Snapshot' : 'Result')));
-    String(e.excerpt || '').split('\n').slice(0, 10).forEach(x => L.push(ln('   ' + sp('tk', fit(x, W - 9)))));
-    L.push(ln(' '));
-    L.push(ln('   ' + sp('td', 'Not cited. It may be unused — or simply not reported.')));
+    html += '<div class="tui-group">  ' + esc(e.source === 'auto' ? 'Snapshot' : 'Result') + '</div>';
+    String(e.excerpt || '').split('\n').slice(0, 10).forEach(x => {
+      html += line('  ' + sp('tui-desc', fit(x, W - 9)));
+    });
+    html += '<div class="tui-blank"></div>';
+    html += line('  ' + sp('tui-desc', 'Not cited. It may be unused — or simply not reported.'));
   }
-  L.push(ln(' '));
-  L.push(rule());
-  L.push(ln('  ' + sp('tf', (cs.length > 1 ? '←/→ citation ' : '') + 'esc to go back') + '  ' + sp('td', 'Manage in /memories')));
-  return L;
+  return html;
+}
+
+function panelHtml(){
+  const isDetail = !!ui.entry;
+  const body = isDetail ? detailBody() : listBody();
+  const cs = isDetail ? citesFor(ui.entry) : [];
+  const hint = isDetail
+    ? ((cs.length > 1 ? '←/→ citation ' : '') + 'esc to go back')
+    : '↑/↓ to navigate enter to open esc to close';
+  return '<div class="tui-panel">' + panelHead() +
+    '<div class="tui-panel-body"><div class="tui-scroll">' + body + '</div>' +
+      '<div class="tui-hint">  ' + esc(hint) + '</div>' +
+    '</div>' +
+  '</div>';
 }
 
 function render(){
   hero();
   const ctrl = document.getElementById('ctrl');
   const opts = [['cited','有引用 3/6'],['uncited','未引用 0/6'],['none','无召回']];
-  ctrl.innerHTML = opts.map(o => '<button data-mode="' + o[0] + '" class="' + (ui.mode === o[0] ? 'on' : '') + '">' + o[1] + '</button>').join('');
+  ctrl.innerHTML = opts.map(o => '<button type="button" data-mode="' + o[0] + '" class="' + (ui.mode === o[0] ? 'on' : '') + '">' + o[1] + '</button>').join('');
 
   const stage = document.getElementById('stage');
-  let body;
-  if (ui.open && recalledCount()) {
-    body = ui.entry ? detailView().join('') : listView().join('');
-  } else {
-    body = [
-      ln(sp('td', '› ') + 'Add replay protection to the billing webhook'),
-      ln(' '),
-      ln(sp('tb', 'forebrain') + '  Checked the tenant-scoped dedupe path first; signature failures stay terminal.'),
-      ln(sp('tf', '  Wrote the migration, wired the handler, and added retry-matrix coverage.')),
-      ln(' '),
-      ln(sp('tr', '─'.repeat(W - 4))),
-      ln(' ' + sp('ta', '› ') + sp('td', 'Type a message…')),
-      ln(sp('tr', '─'.repeat(W - 4))),
-      footer()
-    ].join('');
-  }
-  stage.innerHTML = '<div class="term"><div class="term-bar"><i></i><i></i><i></i>' +
-    '<span>forebrain — atlas-billing, 100 columns</span></div><div class="shot">' + body + '</div></div>';
+  const open = ui.open && recalledCount() > 0;
+  if (open) clampCursor();
+  const conversation = '<div class="tui-conv">' +
+    '<div class="tui-conv-line"><span class="tui-who">you</span> Add replay protection to the billing webhook.</div>' +
+    '<div class="tui-conv-line"><span class="tui-who">forebrain</span> Checked the tenant-scoped dedupe table before writing the ledger entry.</div>' +
+  '</div>';
+  stage.innerHTML = '<div class="tui-frame"><div class="tui-bar"><span class="tui-bar-title">forebrain / atlas-billing</span><span>memories</span></div>' +
+    '<div class="tui-screen"><div class="tui-lines">' + conversation + '<div class="tui-rule"></div>' +
+    (open ? panelHtml() : composerHtml()) +
+    '</div></div></div>';
 
   const cap = document.getElementById('caption');
   if (ui.mode === 'none') {
@@ -487,7 +517,7 @@ function toggle(){
   ui.open = !ui.open; ui.entry = null; ui.cite = 0; ui.cursor = 0; render();
 }
 function openSelected(){
-  const r = rows()[ui.cursor]; if (!r) return;
+  const r = orderedRows()[ui.cursor]; if (!r) return;
   ui.cite = 0;
   ui.entry = r.e;
 }
@@ -500,7 +530,7 @@ document.getElementById('stage').addEventListener('click', e => {
   if (el.dataset.act === 'chip') return toggle();
   if (el.dataset.act === 'cite') { ui.cite = Number(el.dataset.id) || 0; return render(); }
   if (el.dataset.act === 'open') {
-    const i = rows().findIndex(r => r.id === el.dataset.id);
+    const i = orderedRows().findIndex(r => r.id === el.dataset.id);
     if (i >= 0) ui.cursor = i;
     select(el.dataset.id); render();
   }
@@ -508,7 +538,7 @@ document.getElementById('stage').addEventListener('click', e => {
 document.getElementById('stage').addEventListener('mousedown', e => {
   const row = e.target.closest('[data-act="open"]');
   if (!row || !ui.open || ui.entry) return;
-  const i = rows().findIndex(r => r.id === row.dataset.id);
+  const i = orderedRows().findIndex(r => r.id === row.dataset.id);
   if (i >= 0) ui.cursor = i;
 });
 addEventListener('keydown', e => {
@@ -523,7 +553,7 @@ addEventListener('keydown', e => {
     }
     return;
   }
-  const list = rows();
+  const list = orderedRows();
   if (e.key === 'ArrowDown') { ui.cursor = Math.min(list.length - 1, ui.cursor + 1); e.preventDefault(); return render(); }
   if (e.key === 'ArrowUp') { ui.cursor = Math.max(0, ui.cursor - 1); e.preventDefault(); return render(); }
   if (e.key === 'Enter') { openSelected(); e.preventDefault(); return render(); }

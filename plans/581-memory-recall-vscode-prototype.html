@@ -130,7 +130,7 @@ h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;le
 /* Recall panel: anchored above the composer, width capped by the composer so
    a narrow webview never clips it. The list scrolls inside the panel. */
 .dial{position:absolute;right:0;bottom:calc(100% + 4px);width:min(420px,100%);max-height:min(64vh,460px);display:flex;flex-direction:column;background:var(--forebrain-surface);border:1px solid var(--forebrain-divider);border-radius:10px;box-shadow:var(--forebrain-shadow-pop);overflow:hidden;z-index:20;text-align:left}
-.dial-head{flex:none;display:flex;align-items:flex-start;gap:8px;padding:10px 8px 8px 12px;border-bottom:1px solid var(--forebrain-divider)}
+.dial-head{flex:none;display:flex;align-items:center;gap:8px;padding:9px 8px 9px 12px;border-bottom:1px solid var(--forebrain-divider)}
 .dial-head-copy{min-width:0;flex:1}
 .dial-head b{display:block;font-size:13px;font-weight:600;line-height:1.35;color:var(--forebrain-text)}
 .dial-head .x{flex:none}
@@ -408,7 +408,6 @@ function entRow(e){
   const cited = isCited(e);
   const parts = [];
   if (e.source === 'auto') parts.push(e.kind);
-  if (e.truncated) parts.push('partial');
   return '<button class="ent" data-act="open" data-id="' + esc(e.scope + '|' + e.path) + '">' +
     '<span class="tag">' + e.scope + '</span>' +
     '<span><span class="nm">' + esc(shortPath(e.path)) + '</span><span class="ds">' + metaParts(parts) + '</span></span>' +
@@ -432,7 +431,7 @@ function detailHtml(){
   const e = ui.entry.e, cs = citesFor(e);
   if (ui.cite >= cs.length) ui.cite = 0;
   const src = e.source === 'auto' ? 'brought in' : 'looked up';
-  const metaPartsList = [e.scope, src, e.tokens + ' tokens', e.truncated ? 'partial' : '', e.firstSeen, who(e.agent)];
+  const metaPartsList = [e.scope, src, e.tokens + ' tokens', e.firstSeen, who(e.agent)];
   let body = '<button class="back" data-act="back">' + ICON.chevronLeft + 'Back</button>' +
     '<div class="p">' + esc(e.path) + '</div>' +
     '<p class="meta">' + metaParts(metaPartsList) + '</p>';

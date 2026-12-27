@@ -1,12 +1,18 @@
 # 581 记忆召回入口与记忆管理：四份原型评审与重设计方案
 
-- 基线：`7bc1f349`
-- 评审对象：
+- **Generated and delivered by**: zhipuai/glm-5.4@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+- 基线：`7bc1f349`（首次评审）；2026-12-27 `review-plan` 复核于 `5a43e2ca`
+- 评审对象（四份原型已按 §5 修订并经 owner 确认）：
   - `plans/581-memory-recall-tui-prototype.html`
   - `plans/581-memory-recall-web-prototype.html`
   - `plans/581-memory-recall-vscode-prototype.html`
   - `plans/581-memories-panel-prototype.html`
+- 性质：**设计评审与 owner 裁决记录，不是交给执行器的实施步骤**。可执行计划见 583–588 与 590–592（映射与顺序见 §6）；执行者以那些计划文件为准。
 - 结论：**交互骨架可以保留，数据模型、指标定义和管理面的落地方式必须重做**。原型 HTML 不能直接进入开发。
+- 2026-12-27 复核更新：owner 已裁决以**可见的结构化引用工具**（plan 583）替换 `<oai-mem-citation>` tag 块；四份原型已修订确认；原 P0-1 中“不新增工具、沿用 tag 解析器”的结论已被该裁决取代，P0-1、§4.2、§6、§7 已同步改写，跨计划待补缺口见 §8。
 
 ---
 
@@ -19,7 +25,7 @@
 
 但四处核心设计不成立，需要推翻重来：
 
-- **“有用”信号重复造轮子**：代码里已经有模型主动输出、引擎解析、持久化并暴露给前端/网关的 `memory_citation` 通道；原型完全忽略它，又设计了一个 `memories_report_usage` 工具，并与它并存。这会造成两个真相来源、双份模型指令、双份校验/展示接线。
+- **“有用”信号重复造轮子**：代码里已经有持久化并暴露给前端/网关的 `memory_citation` 通道；原型完全忽略它，又设计了一个 `memories_report_usage` 工具，并与它并存。这会造成两个真相来源、双份模型指令、双份校验/展示接线。owner 2026-12-27 裁决：唯一通道改为**可见的结构化引用工具**（plan 583，替换原隐藏 `<oai-mem-citation>` tag 块），仍写入既有 `memory_citation` 数据，不并存第二个上报工具。
 - **指标定义会被结构性压低，且文案过度断言**：原型把注入的 `memory_summary.md` 算进召回分母，却没有让模型可上报/可引用摘要；把只返回文件名的 `memories_list` 算作“进入上下文”；把一轮上报与整段会话召回混在一起；把 `used ÷ recalled` 叫“召回率”；把 `3,300 tok per turn` 写成固定值；完全漏掉子代理 worker session。更严重的是把“模型没上报”直接写成“0% 本身就是结论：没有一条改变了做法”，这是无法由数据推出的判断。
 - **引用位置不可核验**：现有 citation 只记录路径与行号，注入的 `memory_summary.md` 与 pending 笔记在渲染时没有原文件行号，导致模型无法给出准确范围；原型详情只展示 note 与“行号如有”，没有把 cited 记忆在记忆文件中的准确位置展示出来，用户无法核对“到底引用了哪几行”。重设计必须让 cited 记忆可精准溯源：注入内容带原文件行号，引用必须带范围，详情展示带绝对行号与高亮的源文件窗口。
 - **管理面建立在过时现状上**：web 端已经有完整的 `/memories` 与项目空间记忆页（列表、搜索、分页、编辑、清空、删除、核心文件保护），原型却按“web 只有一张文件表”来新建 `MemoriesPanel.vue` 全量重写；同时把 `Global → Shared` 改名词条和“会话态状态”塞进管理面，扩大范围且制造术语不一致。
@@ -35,37 +41,40 @@
 | `581-memory-recall-vscode-prototype.html` | 复用 web 组件的方向、`ComposerBar.vue` chips 行位置、只读 popover 视觉、cited 详情的源行号与高亮 | 同 web 的问题；没有说明 VS Code 端管理页命令/本地化/项目作用域如何解析；未验证 webview 能否直接拿项目记忆所需的 project id |
 | `581-memories-panel-prototype.html` | 读写分离原则、核心文件只能编辑/清空不能删除、新建只允许笔记、清空分作用域、确认层默认落在“返回” | 用新 `MemoriesPanel.vue` 重写已有 web 管理页；`Global → Shared` 改名混入本期；管理面显示 `in prompt / pending / searchable` 会话态；按 `###` 标题解析冻结指令；低估 TUI 全量 CRUD 与 VS Code 管理页的工程量和规则复用；清全部覆盖范围文案不准确；残留 `This chat` / `chatRows` / `ctxMode` 的旧三视图代码与 fixture |
 
+> 上表为 2026-12-27 首次评审结论；四份原型随后已按 §5 修订并经 owner 确认（原型线号引用已移除，避免随 HTML 改动失效）。
+
 ---
 
 ## 3. 必须推翻/修正的设计问题（带源码证据）
 
-### P0-1：已经有结构化“用到的记忆”通道，不要再并存第二个上报工具
+### P0-1：“用到的记忆”只能有一个通道：可见的结构化引用工具（583）替换 tag 块，不再并存第二个上报工具
 
-现有代码链路是完整的：
+现有代码链路的**持久化与展示侧**已经完整，缺的只是输入形态：
 
-- 提示词要求模型在最终回复末尾输出隐藏块 `<oai-mem-citation>`，每行格式为
-  `<file>:<line_start>-<line_end>|note=[<how memory was used>]`，并明确“只引用实际用过的记忆文件”。见 `pkg/memory/templates/read_path.md:32-45`。
-- 流式过滤与解析：`pkg/memory/citations.go`（`StripAndParseCitations`、`parseCitationEntry`）；模型输出会先被 `memoryCitationLLM` 剥离隐藏标记，再合并到消息的 `MemoryCitation`。见 `pkg/run/memory_llm.go:558-655`。
+- 旧输入：提示词要求模型在最终回复末尾输出隐藏块 `<oai-mem-citation>`，每行格式为
+  `<file>:<line_start>-<line_end>|note=[<how memory was used>]`，并明确“只引用实际用过的记忆文件”。见 `pkg/memory/templates/read_path.md:32-45`。owner 2026-12-27 裁决由 plan 583 移除该契约并改为结构化引用工具。
+- 旧流式过滤与解析：`pkg/memory/citations.go`（`StripAndParseCitations`、`parseCitationEntry`）；模型输出会先被 `memoryCitationLLM` 剥离隐藏标记，再合并到消息的 `MemoryCitation`。见 `pkg/run/memory_llm.go:558-655`。plan 583 从新回合的客户端链中移除该过滤路径。
 - 持久化：作为消息 part 类型 `memory_citation` 存入状态库。见 `pkg/state/message_parts.go:19`、`:320-322`、`:398-399`。
 - 会话消息 API 已经返回 `memory_citation`。见 `pkg/gateway/api_extra_sessions.go:896`、`:1152-1154`。
 - 前端类型定义也已存在，只是还没有任何组件渲染。见 `frontend/src/lib/api.ts:220-233`。
 
-原型中“引擎不知道模型用没用，只能等 recap 猜”的前提不成立。新增 `memories_report_usage` 的代价远大于原型估计：
+原型中“引擎不知道模型用没用，只能等 recap 猜”的前提不成立。新增 `memories_report_usage` 与既有通道并存的代价远大于原型估计：
 
-- 要改安全/权限分类、卡片事实、展示标题、TUI 审批/展示、VS Code 审批文案、工具描述、golden 测试等（参考 `memories_*` 现有接线范围：`pkg/tool/session_tools.go:83-110`、`pkg/tool/card_facts.go`、`pkg/tool/display_header.go`、`pkg/safety/engine.go` 等）。
-- 与 `<oai-mem-citation>` 并存时，两个信号都依赖同一个模型自述，没有更客观；模型可能只走其一或两者都报，UI 需要合并去重、处理冲突，还多一套指令成本。
+- 两个信号都依赖同一个模型自述，没有更客观；模型可能只走其一或两者都报，UI 需要合并去重、处理冲突，还多一套指令成本。
+- 结构化工具的接线成本（安全/权限分类、卡片事实、展示标题、TUI 审批/展示、VS Code 文案、工具描述、golden 测试等，参考 `memories_*` 现有接线范围：`pkg/tool/session_tools.go:83-110`、`pkg/tool/card_facts.go`、`pkg/tool/display_header.go`、`pkg/safety/engine.go`）只应支付一次。
 
-**重设计结论**：
+**重设计结论**（owner 已裁决，2026-12-27）：
 
-- v1 以 `memory_citation` 作为“模型引用/使用了哪些召回记忆”的唯一信号，不再新增 `memories_report_usage`。
-- citation 统一使用带准确行号的格式 `path:start-end|note=[...]`，**不再把“无行号引用”作为新引用的正常形态**。注入的摘要与 pending 笔记在渲染时显示原文件行号，模型按行号引用；实际打开或搜索到的文件本来就带行号。
-- 解析器对模型漏写行号的记录保持容忍（解析为 `line_start = line_end = 0`，仍可匹配召回条目、计入比例），但详情必须明确显示“未记录位置”，不得伪造高亮；新提示词要求每条引用都带范围。
-- 如果后续确实需要 `impact` 分类或工具卡片，应作为**替换** citation 的单一通道立项，而不是并存。
-- 理由块直接显示 citation 的 `note`，不再额外设计 `changed-approach / confirmed / prevented-mistake` 三档枚举作为 v1 必选项。
+- 唯一通道：新增**用户可见**的结构化引用工具（plan 583 `report_memory_citations`，工具名不面向用户展示），替换 `<oai-mem-citation>` tag 块；不再新增 `memories_report_usage`。工具卡片在三端用平实文案渲染：动作词固定为 `Used memory`（动作词是翻译键，不能带计数），单条 target 为短路径，多条为首个短路径加 ` +N`；不暴露工具名、JSON、字段名。
+- 持久化形状不变：工具调用参数在 agent/turn 循环校验后写入既有 `llm.MemoryCitation` / `memory_citation` part；收集器（plan 584）只读取该持久化数据，新回合不再解析 tag。
+- 行号是必填契约：工具入参 `entries: [{path, line_start, line_end, note}]`，行号为记忆文件绝对行号、1-indexed 闭区间；`rollout_ids` 可选。缺字段、非法行号或未知路径的条目在内部丢弃，不向用户显示解析错误。
+- 注入的摘要与 pending 笔记在渲染时显示原文件绝对行号（如 `12| 内容`），`memory_summary.md` 与 pending 笔记路径同样可被引用；提示词删除“摘要已提供、不要再次打开”造成的不可引用歧义。
+- 理由块直接显示引用 `note`，不再额外设计 `changed-approach / confirmed / prevented-mistake` 三档枚举作为 v1 必选项。
+- 如果后续需要 `impact` 分类或更多引用信息，扩展这一个工具，而不是新增第二个通道。
 
 ### P0-2：召回集合不能按冻结字符串的 `###` 标题拆分，也没有持久化清单
 
-管理原型（`plans/581-memories-panel-prototype.html:235`）和召回原型都假设“读 `fb_session_prompt_state` 里 `memory_instruction|*` 的冻结文本，按 `### Project memory` / `### Global preferences` / `### <笔记路径>` 拆出条目，不新增记账”。
+管理原型和召回原型都假设“读 `fb_session_prompt_state` 里 `memory_instruction|*` 的冻结文本，按 `### Project memory` / `### Global preferences` / `### <笔记路径>` 拆出条目，不新增记账”。
 
 实际代码中：
 
@@ -76,15 +85,16 @@
 
 **重设计结论**：
 
-- 在渲染记忆指令时同时生成**结构化召回清单**（每个条目：模型可见路径、作用域、类型、来源、实际进入上下文的 token、是否截断、带原文件行号的内容快照或片段），并与冻结指令一起持久化；渲染函数返回值需要从纯字符串扩展为“文本 + 清单”。
-- 注入渲染必须给摘要与 pending 笔记的每一行标注**原文件绝对行号**（标记本身不计入条目内容 token）；即使预算截断中间部分，可见行仍保留原文件行号，并插入不可引用的省略标记。pending 笔记改为逐条按原文件行号渲染，不能再整段拼接后再做 `MiddleTokens` 截断而丢失行号映射。
-- 清单中的源内容快照用于后续解析引用位置；不能用查看时的当前文件内容替代召回时模型看到的内容。
+- 在渲染记忆指令时同时生成**结构化召回清单**（每个条目：模型可见路径、作用域、类型、来源、实际进入上下文的 token、是否截断、带原文件行号的内容快照或片段），并与冻结指令一起持久化。渲染层要在同一读取/截断路径上产出清单（可让 `RenderTurnInstruction` 返回“文本 + 清单”，也可在相同截断输入上构建；关键是清单与实际注入共用同一份可见内容与行号映射，计划 584 不限定具体签名）。
+- 注入渲染必须给摘要与 pending 笔记的每一行标注**原文件绝对行号**（标记本身不计入条目内容 token）；即使预算截断中间部分，可见行仍保留原文件行号，并插入不可引用的省略行。pending 笔记改为逐条按原文件行号渲染，不能再整段拼接后再做 `MiddleTokens` 截断而丢失行号映射。
+- 清单中的源内容快照只覆盖模型实际可见的行（截断后仍保留原文件绝对行号），用于后续解析引用位置；不能用查看时的当前文件内容替代召回时模型看到的内容。
+- 清单的截断状态仅作内部字段（决定快照与计数），不向 API/UI 暴露，也不渲染 `partial` 或截断标记（plan 584/585/586）。
 - 不解析冻结文本还原条目；不按标题猜。
 - 按新库设计，不做旧会话迁移、回填或兼容展示；所有新会话都必须在渲染记忆指令时持久化结构化清单。
 
 ### P0-3：指标定义与命名不成立
 
-原型定义（TUI 原型 `:111-113`，web `:158-159`，VS Code `:164-165`）：
+原型定义（首次评审时的 `memories_report_usage` 方案，已被 plan 583 结构化引用工具取代）：
 
 > 召回 = 这一轮进入上下文的记忆条目……`memories_list`……  
 > 有用 = 模型用 `memories_report_usage` 上报且路径落在召回集里  
@@ -92,13 +102,13 @@
 
 问题逐条：
 
-1. **摘要条目无法进入分子**：注入的 `memory_summary.md`（项目和全局各一条）是分母中的两条，但现有提示词把摘要称为“已提供、不要再次打开”（`pkg/memory/templates/read_path.md:14`），citation 例子与路径说明也只列 `MEMORY.md`、`rollout_summaries/...`、`skills/...`（`:45`），且行号范围是必填。原型 fixture 的 6 条召回里正好有 2 条是摘要，其 3 条上报全是已打开文件/笔记，等于把分母上限压到 4/6。评审示例里的“模型全报有用”在这个契约下实际做不到。
+1. **摘要条目无法进入分子**：注入的 `memory_summary.md`（项目和全局各一条）是分母中的两条，但现有提示词把摘要称为“已提供、不要再次打开”（`pkg/memory/templates/read_path.md:14`），旧 citation 例子与路径说明也只列 `MEMORY.md`、`rollout_summaries/...`、`skills/...`（`:45`），且行号范围是必填。原型 fixture 的 6 条召回里正好有 2 条是摘要，其 3 条上报全是已打开文件/笔记，等于把分母上限压到 4/6。plan 583 改写提示词时必须让摘要与 pending 笔记也能被引用（见 §8 缺口 1）。
 2. **`memories_list` 不应计入召回内容**：它的结果只包含路径与类型，没有正文（`pkg/memory/backend.go:105-117` 的 `ListResponse`）。模型只列了目录不代表记忆内容进入上下文。应排除，不进入召回集合，也不在只读入口展示。
-3. **`memories_search` 与 `memories_read`**：搜索结果包含匹配内容片段（`pkg/memory/backend.go:158-164`），可以计入召回；按命中路径去重，不按每次查询计数。读取结果有 `Truncated` 字段（`backend.go:437`），需带上截断标记。
+3. **`memories_search` 与 `memories_read`**：搜索结果包含匹配内容片段（`pkg/memory/backend.go:158-164`），可以计入召回；按命中路径去重，不按每次查询计数。读取结果有 `Truncated` 字段（`backend.go:437`），仅作内部状态（用于快照完整性/计数），不向 API/UI 暴露截断标记。
 4. **“这一轮”与“本会话”混用**：标题写本会话，说明写本轮；用户要评估的是**当前会话**中召回的记忆有多少被实际用到。必须统一为会话级聚合（含子代理 worker session），条目详情里再展示时间、来源代理、消息归属。
 5. **“召回率”不是工业界定义的召回率**：`有用 ÷ 召回` 是已召回集合内的采用/精度类指标。产品文案用“被引用占比 / 引用率”，界面直接显示 `M cited / N recalled` 与 `P% cited` 即可，不写计算公式；如需完整定义，放在帮助文档中，不要塞进主面板。
 6. **0% 不能下结论**：模型没输出 citation 只能说明“本次没有引用记录”，不能证明“没有帮助”。未引用可能是没用、也可能漏报。文案必须写成“模型未引用任何召回记忆”，并保留漏报可能性说明；去掉“0% 本身就是结论”。
-7. **固定 token 数是错的**：预算是项目摘要 1900 + 全局摘要 600 + pending 合计 1200（`pkg/memory/instruction.go:22-30`），上限 3700 而非 3300，且实际值随文件大小/截断变化；此外记忆指令还包括规则文本。数据层应基于实际冻结内容用已有估算器计算单条内容 token；界面不展示会话级 token 汇总或“每次调用/每轮”成本，单条 token 只在条目详情中以明确归属该条目的形式出现（如 `742 tokens`）。
+7. **固定 token 数是错的**：预算是项目摘要 1900 + 全局摘要 600 + pending 合计 1200（`pkg/memory/instruction.go:22-30`），上限 3700 而非 3300（plan 591 计划把 pending 初始收敛到 800，届时上限变为 3300），且实际值随文件大小/截断变化；此外记忆指令还包括规则文本。数据层应基于实际冻结内容用已有估算器计算单条内容 token；界面不展示会话级 token 汇总或“每次调用/每轮”成本，单条 token 只在条目详情中以明确归属该条目的形式出现（如 `742 tokens`），任何界面都不得写死固定数值。
 
 **重设计指标**（建议默认）：
 
@@ -120,25 +130,25 @@
 ### P0-5：管理面照错了现状，且混入无关改动
 
 - **web 现状**：`/memories` → `frontend/src/views/MemoriesView.vue`（全局作用域），项目空间 `/projects/:id/memory` → `frontend/src/components/project/ProjectMemory.vue`（项目作用域），二者共用 `frontend/src/components/memory/MemoryFilesPanel.vue`。已具备分页、排序、搜索、编辑（FileEditor）、删除、批量删除、核心文件不可删只能编辑/清空、版本提示等能力（`MemoryFilesPanel.vue` 全文；路由 `frontend/src/router/index.ts:82,120-125`）。唯一明显缺口是**没有“新建笔记”入口**（组件内只有编辑现有行）。
-- 因此：**不要新建 `MemoriesPanel.vue` 重写**；在现有页面上补“新建笔记”（写入 `notes/<UTC>-<slug>.md`，沿用现有 PUT `/api/memories/file` 与安全规则）和所需导航即可。原管理原型 `:257-258` 的三端同一个 `MemoriesPanel.vue` 不成立：TUI 是 Go TUI 渲染，不可能是 Vue 组件；能复用 Rules/安全约束，不能复用组件。
-- **Global → Shared 改名**：管理原型 `:266-267` 把用户面术语从“全局记忆”改成“共享记忆”，但磁盘目录与工具路径仍是 `global/`，现有文案（`frontend/src/locales/index.ts:2477-2497`、审批文案 `chat.approvalMemoryScopeGlobal`）、模型提示词/模板与 golden 测试都基于 global。这个改名不是需求的一部分，且会制造“界面叫 Shared、模型路径写 global”的长期不一致。本期**不做**；三端统一沿用现有“全局记忆 / Global memory”。
-- **管理面不应出现会话态**：管理原型在文件行上显示 `in prompt` / `pending` / `searchable`（`:227`、fixture `:294-316`），这是当前会话的召回状态，随会话和指令变体变化，不是记忆库属性。管理面只展示库事实：路径、大小、更新时间、是否核心、预览、作用域。召回状态只在只读入口里展示，正好符合原型自己宣称的“管理面里没有召回率”。
-- **TUI `/memories` 现状被低估**：目前只有功能开关和重置选择（`pkg/tui/overlays.go:6005-6045`、`pkg/tui/commands.go:2480-2590`、`pkg/tui/chat_slash.go:1476-1516`），`ResetMemories` 只有 `all bool`（项目 / 全部），没有单独的“清全局”操作，也没有列表/读/写/删记忆文件的服务接口。要按管理原型做完整 CRUD，需要先把网关里已成熟的文件规则抽成共享层（或复制同一实现），包括：
+- 因此：**不要新建 `MemoriesPanel.vue` 重写**；在现有页面上补“新建笔记”（写入 `extensions/ad_hoc/notes/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`，即库自身的笔记目录与命名契约 `AdHocNotesDir`/`StampNoteFilename`；原型里的 `notes/...` 视为显示简写——2026-12-27 复核时定，偏离已向 owner 标注，沿用现有 PUT `/api/memories/file` 与安全规则）和所需导航即可。原管理原型的“三端同一个 `MemoriesPanel.vue`”不成立：TUI 是 Go TUI 渲染，不可能是 Vue 组件；能复用 Rules/安全约束，不能复用组件。
+- **Global → Shared 改名**：原管理原型把用户面术语从“全局记忆”改成“共享记忆”，但磁盘目录与工具路径仍是 `global/`，现有文案（`frontend/src/locales/index.ts:2477-2497`、审批文案 `chat.approvalMemoryScopeGlobal`）、模型提示词/模板与 golden 测试都基于 global。这个改名不是需求的一部分，且会制造“界面叫 Shared、模型路径写 global”的长期不一致。本期**不做**；三端统一沿用现有“全局记忆 / Global memory”。
+- **管理面不应出现会话态**：原管理原型在文件行上显示 `in prompt` / `pending` / `searchable`，这是当前会话的召回状态，随会话和指令变体变化，不是记忆库属性。管理面只展示库事实：路径、大小、更新时间、是否核心、预览、作用域。召回状态只在只读入口里展示，正好符合原型自己宣称的“管理面里没有召回率”。
+- **TUI `/memories` 现状被低估**：目前只有功能开关和重置选择（`pkg/tui/overlays.go:6005-6045`、`pkg/tui/commands.go:2480-2590`、`pkg/tui/chat_slash.go:1476-1516`），`ResetMemories` 只有 `all bool`（项目 / 全部），没有单独的“清全局”操作，也没有列表/读/写/删记忆文件的服务接口。owner 2026-12-27 裁决：`/memories` 升级为库管理面板，**不再保留功能开关**（`features.memories` 只在 `/config`，`pkg/tui/config_panel_schema.go:314-318` 已有）。要按管理原型做完整 CRUD，需要先把网关里已成熟的文件规则抽成共享层（plan 587），包括：
   - 路径限制：`resolveMemoryFilePath` / `resolveMemoryFilePath` 相关规则（`pkg/gateway/memories_api.go:235-350`：禁止绝对路径、越界、隐藏项、符号链接）；
   - 核心文件保护：`memoryCoreFiles` + 删除拒绝（`:232-237`、`:641-690`）；
   - 新建扩展名白名单 `.md/.txt/.json`（`:590-640`）；
   - 2 MiB 读写上限、隐藏目录跳过（`:239-242`、`:352-408`）。
   这些规则不能只写在网关里而让 TUI 另写一套，否则安全边界会漂移。
-- **VS Code 管理页**：原型只用一句“命令 `Forebrain: 管理记忆`”带过，但 `editors/vscode/package.json` 里目前没有内存相关命令，`App.vue` 也没有记忆页面；需要补扩展 host 命令/激活、webview 页面或设置页入口、中英文案，以及当前工作区/会话到项目 id 的解析（webview 已有项目列表与 RPC transport，可代理现有 `/api/memories/*`，但作用域选择不是自动的）。这不是一个“直接 import 组件”就能完成的小改动。
+- **VS Code 管理页**：原原型只用一句“命令 `Forebrain: 管理记忆`”带过，但 `editors/vscode/package.json` 里目前没有内存相关命令，`App.vue` 也没有记忆页面。owner 2026-12-27 裁决（plan 588）：不新建独立 webview 页面、不复用 Web `MemoryFilesPanel.vue`/`.fb-*` 表格样式，而是在现有 **Forebrain Settings 自定义编辑器页**（`editors/vscode/src/settingsSurface.ts`、`SettingsWorkbench.vue`/`SettingsPages.vue`/`settings.css` 的 `.fhs` 样式）新增原生 `Memories` 页（project/global 页签），由召回浮层 footer `Manage memory` 打开；项目作用域来自 webview 现有项目列表/活动会话状态，无项目时只显示全局并用原生 `.fhs` info row 说明；补齐 `package.nls` 文案。这是原生设置页改动，不是“直接 import 组件”。
 
 ### P0-6：接口、安全与隐私
 
 - **路由前缀写错**：原型写 `GET /api/sessions/{id}/memories`，现有会话路由挂在 `/api/chat/sessions` 组下（`pkg/gateway/api_routes.go:162-171`），应使用 `GET /api/chat/sessions/:id/memories`（前端 baseURL 已带 `/api/v1`）。TUI 不经过 HTTP，调用同一个 Go 收集器即可。
-- **鉴权与归属**：新端点必须复用现有会话 API 的鉴权/agent 归属约束，只能读本会话及其子代理所属 agent 的记忆；项目 key 从会话记录解析，不能信任查询参数传入任意 project id/路径。引用或工具结果中的路径只能用于匹配清单，不能据此任意读取文件系统。源文件窗口与片段来自召回时的持久化快照/工具结果；如需从当前文件补齐上下文，必须先做根目录内安全解析，且不得改变引用时的行号含义。返回的片段、源窗口行数与条目/引用数量都限制长度。
+- **鉴权与归属**：新端点必须复用现有会话 API 的鉴权/agent 归属约束，只能读本会话及其子代理所属 agent 的记忆；项目 key 从会话记录解析，不能信任查询参数传入任意 project id/路径。引用或工具结果中的路径只能用于匹配清单，不能据此任意读取文件系统。源文件窗口与片段只来自召回时的持久化快照/工具结果（plan 584 禁止请求时读盘补齐），且不得改变引用时的行号含义。返回的片段、源窗口行数与条目/引用数量都限制长度。
 - **作用域泄漏**：`ProjectOnly` 会话的注入清单不含全局摘要/pending 笔记（`instruction.go:158-170,256-261`）；新入口不得为了展示而额外读取全局文件。确实通过工具读取的条目按实际结果计入。
-- **原型 fixture 使用了真实记忆内容**：web/VS Code/TUI 原型与 panel 原型内含工作区真实记忆条目（含用户偏好、路径、提交习惯等）。原型/计划入库前应替换为合成样例，避免把个人/项目记忆内容带进仓库历史。
-- **TUI 键盘冲突**：原型说“点它或按 ⏎ 打开”（TUI 原型 `:391`），但 ⏎ 在 composer 是发送消息，焦点在输入区时不能抢占。需要单独的、不冲突的快捷键或 slash 命令，或仅在 footer 获得焦点时打开；具体键位按 TUI 现有输入/面板约定确定。另外浮层标题不能也叫 `Memories`（与 `/memories` 管理面板同名），应改为 `Memory recall`，并用次级标签 `this session` 或紧凑副标题说明范围（依靠留白/位置区分，不使用圆点分隔符）。
-- **管理链接目标不明确**：web 端一个“Manage memories”指向哪里？本会话可能同时召回项目与全局条目。默认建议：有项目时进 `/projects/:id/memory`，并在页内提供全局管理入口；或在浮层底部给出两个作用域链接（仅当对应作用域有条目时）。VS Code 的管理页需要作用域切换。TUI 只留一行 `Manage: /memories`。
+- **原型 fixture 必须保持合成样例**：首次评审时 web/VS Code/TUI 原型与 panel 原型内含工作区真实记忆条目；2026-12-27 复核确认四份原型已替换为合成样例（TUI 原型注释 `synthetic sample — no real memory content`，fixture 使用 `atlas-billing`、`replay-safe-webhooks` 等）。后续原型、计划与测试 fixture 不得引入真实记忆内容；本文件不引用真实记忆正文。
+- **TUI 键盘冲突**：原原型说“点它或按 ⏎ 打开”，但 ⏎ 在 composer 是发送消息，焦点在输入区时不能抢占。确认选择：入口以**点击 footer `memories M/N`** 为主，不占用 composer 的 Enter；不新增冲突键位（如现有 footer/导航约定可直接复用则复用，否则仅点击，plan 585）。浮层主标题仅为 `Memory recall`（与 `/memories` 管理面板区分），**不带 `this session` 或任何副标题**，靠位置与作用域标签表达范围，不使用圆点分隔符。
+- **管理链接目标已确认**：TUI 只读浮层不放管理入口（管理通过 `/memories` 命令）；Web 浮层 footer 按确认原型给 `Project memory`（`/projects/:id/memory`）与 `Global memory`（`/memories`）两个链接（无项目时只给全局链接）；VS Code footer 给 `Manage memory`，打开 Forebrain Settings 自定义编辑器页的 `Memories` 页（plan 588），页内提供项目/全局作用域切换。
 
 ---
 
@@ -150,8 +160,8 @@
 - **界面原则（三端一致）**：极简、少废话、文案说人话，不向用户暴露底层实现细节（工具名、内部字段、组件名、存储结构、接口路径）；不使用中点之类的符号分隔信息，改用留白、分行、标签、必要时用逗号。此原则同时约束产品已有的 TUI、Web、VS Code 界面改动，而不仅是原型。
 - **管理面**：
   - web：沿用 `/memories`（全局）与项目空间记忆页（项目），共享 `MemoryFilesPanel`，补“新建笔记”；
-  - TUI：把 `/memories` 升级为管理面板（设置开关 + 作用域浏览/编辑/删除/新建笔记/按作用域重置）；
-  - VS Code：新增独立的记忆管理命令/页面，复用现有前端 `MemoryFilesPanel` 与 API，支持当前项目/全局两个作用域。
+  - TUI：把 `/memories` 升级为库管理面板（作用域浏览/编辑/删除/新建笔记/按作用域重置；不再放功能开关，开关只在 `/config` 的 `features.memories`）；
+  - VS Code：在现有 Forebrain Settings 自定义编辑器页新增原生 `Memories` 页（`.fhs` 样式与现有 `forebrainApi` 记忆接口），支持当前项目/全局两个作用域；不新建独立 webview 页面，不套 Web 表格样式。
 - **术语**：本期沿用「全局记忆 / Global memory」与「项目记忆」；不使用 Shared 作为用户面名称，不修改 `global/` 工具路径和模型提示词。
 
 ### 4.2 数据模型
@@ -166,44 +176,44 @@
 |---|---|
 | `scope` | `project` / `global` |
 | `scope_key` | 内部区分同一会话树中不同项目作用域（不直接展示原始 key） |
-| `path` | 模型可见路径：`memory_summary.md`、`global/memory_summary.md`、`notes/<file>`、`global/notes/<file>`、`MEMORY.md`、`rollout_summaries/...` 等 |
+| `path` | 模型可见路径：`memory_summary.md`、`global/memory_summary.md`、`extensions/ad_hoc/notes/<file>`、`global/extensions/ad_hoc/notes/<file>`、`MEMORY.md`、`rollout_summaries/...` 等 |
 | `kind` | `summary` / `note` / `file` |
 | `source` | `injected` / `read` / `search`（`list` 不计入） |
 | `via` | `memory_summary` / `pending_notes` / `memories_read` / `memories_search` / 通用只读工具 / 子代理等（内部字段，不直接展示） |
 | `tokens` | 该条目实际进入上下文的估算内容 token（注入按渲染后包含的部分；工具结果按返回内容，若接口不提供则估算）；仅在条目详情中作为单条信息展示，不做会话级汇总 |
-| `truncated` | 注入被预算截断或工具返回 `Truncated` |
+| `truncated` | 内部状态：注入被预算截断或工具返回 `Truncated`；不向 API/UI 暴露，不渲染 `partial` 或截断标记 |
 | `excerpt` | 冻结快照或工具结果中的片段，仅用于展示，限长 |
 | `source_lines` | 用于精准溯源的源文件行快照：行号与对应文本，来自召回时的注入快照、工具读取结果或搜索上下文；带起始行号，按长度上限保存 |
 | `first_seen` | 时间 + 所属 session（main/subagent 归属） |
 
-- **注入部分**：`RenderTurnInstruction` 在渲染时产出 manifest（每个 scope 的 summary 一条、每个实际注入的 pending note 一条），记录实际包含的 token 与截断状态、片段、带原文件行号的源行快照；`memoryInstructionLLM` 冻结文本后按相同 variant 键持久化该清单。新库所有会话都必须写入清单，不保留无清单的旧会话分支。
+- **注入部分**：`RenderTurnInstruction` 在渲染时给摘要与 pending 笔记逐行加上原文件绝对行号，并在同一截断路径上产出 manifest（每个 scope 的 summary 一条、每个实际注入的 pending note 一条），记录实际包含的 token、内部截断状态、片段、只覆盖模型可见行且带原文件绝对行号的源行快照；`memoryInstructionLLM` 冻结文本后按相同 variant 键持久化该清单。新库所有会话都必须写入清单，不保留无清单的旧会话分支（plan 584；见 §8 缺口 1/2）。
 - **工具取回部分**：从持久化消息中 `memories_read` / `memories_search` 的真实结果提取路径、内容片段与行号锚点（`ReadResponse.StartLineNumber`、`SearchMatch.ContentStartLineNumber` / `MatchLineNumber`、`Content`、`Truncated`），保留源行快照；不根据查询词猜路径；`memories_list` 不计入召回。通用 `read_file` / `grep` 等只读工具如果实际读取了记忆根目录下的文件，也属于召回，必须同样记录路径、行号、内容片段与截断状态，不能只统计 `memories_*` 工具。
 - **去重**：所有来源统一走一个路径规范化函数，以所属 session 的项目作用域根目录为基准，保留 `global/` 前缀，清理 `./`、绝对路径、反斜杠以及工具已支持的 `projects/<key>/...` 别名，不做大小写折叠；同路径多次出现合并，保留首次时间与来源列表。注入清单、工具结果和 citation 匹配必须使用同一个规范化函数，否则绝对路径读取与相对路径 citation 会天然失配。
 
 #### 引用条目（used/cited）
 
-- 来源：主会话与所有后代子代理会话消息上的 `memory_citation` 条目（`path`、`line_start`、`line_end`、`note` + 消息归属/时间/代理）。
+- 来源：主会话与所有后代子代理会话消息上的 `memory_citation` 条目（`path`、`line_start`、`line_end`、`note` + 消息归属/时间/代理）；由 plan 583 的结构化引用工具写入，新回合不再解析 `<oai-mem-citation>` tag。
 - 匹配：按同一规范化函数处理后的路径与召回条目匹配；只有匹配成功的引用才记为被引用；同一路径多次引用合并计数 1 次，保留全部有效引用记录。同一条目有多条引用时每条独立保留范围与 note，供详情逐个切换高亮。多条引用合并时按引用所属 session 的作用域归属，不能把不同项目作用域下的同名 `MEMORY.md` 混成一条。
 - 错误引用过滤：模型输出不经过召回集校验，可能写错路径或引用从未召回的条目。收集器在规范化后按“所属作用域 + 路径必须存在于召回集合”校验，匹配不到的任何引用都在内部直接丢弃，不构造明细、不进入响应、不计数、不向用户提示；不尝试读取该路径的磁盘文件，也不为它生成高亮或附加状态。该过滤只处理模型错误引用，不承担采集缺口兜底；采集缺口必须按下方“采集完整性要求”全部修复。
-- citation 格式与提示词（与 `pkg/memory/templates/read_path.md:45` 对应）：
-  - 所有新引用统一使用 `path:start-end|note=[...]`，范围是记忆文件中的绝对行号，禁止省略行号；摘要与 pending 笔记也按渲染时显示的原文件行号引用。
-  - 注入渲染在摘要与 pending 笔记每行前显示原文件行号（例如 `12| 内容`），并明确行号只是定位标记；截断时保留绝对行号并标记省略行，模型不得引用未显示的行。`read_path.md` 写入同一说明，并删除“摘要已提供、不可再次打开”导致的“摘要不能引用”歧义。
-  - 解析器 `parseCitationEntry` 保持对异常无行号引用的容错：接受 `path|note=[...]` 并把范围记为 0，但记录为“无位置”状态；REST/网关/TUI 收集器返回原始范围与位置状态，不把它伪装成整篇引用。
-  - 源位置解析：对每条引用，从对应召回条目的源行快照中按绝对行号截取“引用范围前后各 2 行”的有界窗口，返回窗口内每行的绝对行号、文本与高亮范围；快照缺失、范围非法或超出快照时返回明确的不可用状态，前端显示“location not recorded”且不高亮。
-  - 需要更新 `pkg/memory/citations_test.go`、`pkg/run/memory_llm_test.go`、`pkg/run/llm_middleware_test.go` 中固定 citation 契约的用例。
+- 引用工具契约（owner 2026-12-27 裁决，plan 583；与 `pkg/memory/templates/read_path.md` 对应）：
+  - 工具入参严格 JSON：`entries: [{path, line_start, line_end, note}]`，行号为记忆文件中的绝对行号、1-indexed 闭区间；`rollout_ids` 可选。模型只在真正用了记忆文件时调用，不在可见正文里复述参数；提示词删去 `<oai-mem-citation>` 示例。
+  - 注入渲染在摘要与 pending 笔记每行前显示原文件绝对行号（例如 `12| 内容`），并说明行号只是定位标记；截断时保留绝对行号并标记不可引用的省略行，模型不得引用未显示的行。`read_path.md` 同步说明摘要与 pending 笔记可被引用，并删除“摘要已提供、不可再次打开”导致的“摘要不能引用”歧义（`:14`）。（583 实施时落地为：`read_path.md` 保留可引用摘要句、删除 tag 块；“调用 `report_memory_citations`”这一句渲染自 `pkg/memory/instruction.go` 的 `readPathToolGuidance`，仅在暴露记忆工具时出现——工具不可用时指令不得提到工具。）
+  - 校验与容错：工具参数在 agent/turn 层校验；缺字段、非法行号、未知路径的条目在内部丢弃，不显示解析错误、不进入卡片；不把“无行号引用”作为新引用的正常形态。既有 `llm.MemoryCitation` / `memory_citation` 持久化形状保持不变（`pkg/state/message_parts.go:19,320-322,398-399`），现有网关 DTO 继续返回（`pkg/gateway/api_extra_sessions.go:896,1152-1154`）。
+  - 源位置解析：对每条引用，从对应召回条目的源行快照中按绝对行号截取“引用范围前后各 2 行”的有界窗口，返回窗口内每行的绝对行号、文本与高亮范围；快照缺失、范围非法或超出快照时返回明确的不可用状态（`Available=false` + `UnavailableReason`），前端/终端显示 `Location not recorded` / `No highlight available.` 且不高亮。
+  - 测试：更新 `pkg/memory/citations_test.go`、`pkg/run/memory_llm_test.go`、`pkg/run/llm_middleware_test.go` 中固定旧 tag 契约的用例；plan 583 新增工具 schema/卡片/持久化测试，plan 584 新增收集器/源行窗口测试。
 
 #### 召回采集完整性核实结论与强制修复（2026-12-27）
 
 以下均为源码确认的本期采集缺口，不是允许保留给界面展示的正常状态。它们必须在阶段 A 修复并通过对应用例，否则功能不得进入联调验收。
 
-- **子代理 citation 与主会话隔离，必须递归收集**：citation 剥离与解析发生在各 worker 自己的模型调用上，隐藏块被移除后主会话只拿到可见文本（`pkg/run/memory_llm.go:590-623`）；worker 会话通过 `parent_session_id` 挂在主会话下（`pkg/run/subagent.go:2063-2074`）。现有会话消息接口只读取被请求 session 的消息并解析其 citation（`pkg/gateway/api_extra_sessions.go:860-864,1152-1154`）。收集器必须递归读取所有后代子代理会话的召回与 citation，并与主会话一起匹配；不得假定子代理内容会出现在主会话文本或 citation 中。
+- **子代理 citation 与主会话隔离，必须递归收集**：结构化引用工具在各自 worker 会话的模型调用中执行，引用写入该 worker 会话自己的 assistant 消息 `memory_citation` part（plan 583 替换旧 tag 过滤后归属不变）；worker 会话通过 `parent_session_id` 挂在主会话下（`pkg/run/subagent.go:2063-2074`）。现有会话消息接口只读取被请求 session 的消息并解析其 citation（`pkg/gateway/api_extra_sessions.go:860-864,1152-1154`）。收集器必须递归读取所有后代子代理会话的召回与 citation，并与主会话一起匹配；不得假定子代理内容会出现在主会话文本或 citation 中。
 - **通用只读工具能直接读取记忆根目录，必须统一记账**：默认工具注册会把项目和全局记忆根目录加入 `AdditionalReadRoots`（`pkg/tool/registry.go:106-119`），模型可以用 `read_file` / `grep` 读取记忆文件。本期保留通用工具读取能力，但必须在统一的工具结果/记忆访问层记录对记忆根目录的真实读取：抽取实际路径、返回内容片段、行号锚点与截断状态，写入同一召回记录；收集器不能只解析 `memories_read` / `memories_search`，也不能等出现引用才补记召回。
 - **路径形态可能不一致，必须共享规范化函数**：`memories_read` 返回的 `ReadResponse.Path` 直接回显调用方传入的路径（`pkg/memory/backend.go:437`），工具也明确接受绝对路径和 `./` 等写法（`pkg/memory/instruction.go:67-74`、`pkg/tool/session_tools.go:1350-1381` 还会重试 `projects/<key>/...` 等别名）；提示词却要求 citation 使用相对路径。注入清单、所有工具结果（含通用 `read_file` / `grep`）和 citation 匹配必须共用同一个规范化函数，以所属 session 的项目作用域根目录为基准，覆盖绝对路径、相对路径、`./`、反斜杠与 `projects/<key>/...` 别名，保留 `global/`，不做大小写折叠。不得依赖模型把路径写成某一种形态。
-- **模型可能输出不属于召回集的路径，必须内部过滤**：citation 解析器只校验格式，不检查路径存在或是否属于召回集合（`pkg/memory/citations.go:250-274`），解析成功后直接合并进消息（`pkg/run/memory_llm.go:631-642`）；提示词要求模型自行判断哪些记忆文件被使用（`pkg/memory/templates/read_path.md:32-47`）。收集器必须在匹配阶段以“所属作用域 + 规范化路径存在于召回集合”为唯一准入条件，把拼错路径、工作区文件或未召回内容的引用在内部丢弃；丢弃发生在响应构造之前，对用户完全透明。
+- **模型可能输出不属于召回集的路径，必须内部过滤**：结构化引用工具的参数校验只验证结构，不检查路径是否属于召回集合（plan 583；旧 tag 解析器 `pkg/memory/citations.go:250-274` 也只校验格式，且新回合移除）；提示词要求模型自行判断哪些记忆文件被使用（`pkg/memory/templates/read_path.md:32-47`）。收集器必须在匹配阶段以“所属作用域 + 规范化路径存在于召回集合”为唯一准入条件，把拼错路径、工作区文件或未召回内容的引用在内部丢弃；丢弃发生在响应构造之前，对用户完全透明。
 
 #### 采集完整性要求（本期强制）
 
-1. 注入的摘要与 pending 笔记必须产生结构化清单并持久化，逐条记录实际进入上下文的内容、截断状态与带原文件行号的快照。
+1. 注入的摘要与 pending 笔记必须按原文件绝对行号逐行渲染，并产生结构化清单持久化，逐条记录实际进入上下文的内容、内部截断状态与只覆盖模型可见行的带原文件行号快照。
 2. 所有把记忆正文带回上下文的工具结果都必须进入召回集合：`memories_read`、`memories_search`、对记忆根目录的通用 `read_file` / `grep`。`memories_list` 只有路径和类型，不计入。
 3. 收集范围覆盖主会话与全部后代子代理会话；每个条目的作用域归属按产生它的 session 解析。
 4. 注入清单、工具结果与 citation 匹配使用同一个路径规范化函数。
@@ -229,7 +239,7 @@
 - gateway 暴露 `GET /api/chat/sessions/:id/memories`：
   - 复用现有会话鉴权与 agent 作用域；
   - 由 session 记录解析 project key；
-  - 响应至少包含 `recalled`（含每条内容估算 token 与源行快照）、`cited`（仅含匹配到召回集合的引用，带 note、绝对行号范围、代理、时间及解析出的源行窗口）、`counts`、`sessions`（参与聚合的 main/子代理）；
+  - 响应至少包含 `recalled`（含每条内容估算 token 与源行快照，不含 `truncated`/`partial` 字段）、`cited`（仅含匹配到召回集合的引用，带 note、绝对行号范围、代理、时间及解析出的源行窗口）、`counts`、`sessions`（参与聚合的 main/子代理）；
   - 收集器在构造响应前完成引用准入校验：不属于召回集合的引用直接丢弃，不新增响应字段、错误状态或界面分区；该过滤不得跳过召回采集完整性修复；
   - 源行窗口字段至少包含：`path`、`line_start`、`line_end`、`window_start`、`window_end`、`lines`（每行 `number` + `text`）、`available`/`unavailable_reason`；窗口大小固定上限，范围越界或快照缺失时 `available=false`，不得猜测或高亮。
   - 所有 `excerpt`、源行文本限长并按纯文本返回；不提供任意文件读取参数；源行来自召回快照而非请求时任意读盘。
@@ -241,48 +251,48 @@
 **TUI**
 
 - footer 增加 `memories M/N`（仅当 N>0），位置在现有 model/effort/directory/peer 与右侧 token 统计之间的既有 footer 布局内，窄宽度时可省略计数或整段省略；点击区域复用 `peerCount` 的 cell span / viewportClick 机制（`pkg/tui/render.go:4615`、`pkg/tui/reducer.go:7390-7420,8242-8251`）。
-- 打开一个与 `/memories` 区分标题的只读 overlay：主标题 `Memory recall`，次级标签 `this session`（用间距/位置区分，不用圆点分隔）。键盘入口用不冲突的快捷键或 slash 命令（实现前对照 TUI 现有绑定，不能占用 composer 的 Enter）。
+- 打开一个与 `/memories` 区分标题的只读 overlay：主标题 `Memory recall`，**无二级标题/副标题**（不写 `this session`，靠位置与作用域标签表达范围）。入口以点击 footer `memories M/N` 为主；不绑定 composer 的 Enter，如现有 footer/导航键约定可直接复用则复用，否则仅点击（plan 585）。
 - overlay 内容：
   - 头部：`M cited / N recalled` 与 `P% cited`，配一条细线比例条。不显示计算公式、子代理计数、会话级 token 汇总或“每次调用”成本。
-  - 不使用 `Recalled` / `Cited` 标签页组件，面板主体直接展示召回列表：按 `Brought in automatically` 与 `Looked up by the model` 分组，分组标题已经说明来源，列表行不再重复 `auto` / `looked up`；行内只保留作用域标签、短路径、自动带入条目的类型（summary/note）、部分内容提示与 `cited` 标记。被引用条目的详情已经包含全部引用记录与准确位置，无需再设单独的 Cited 列表；不属于召回集的模型引用不会进入数据，界面不设置对应分区或提示。不把工具名或内部字段暴露给用户，不显示 token 列。
-  - 条目详情：作用域、来源、首次出现、归属代理（用留白/分行/必要时逗号组织，不用圆点串接）；单条内容 token 仅在明确归属该条目时显示（如 `742 tokens`）。被引用条目详情先显示源文件窗口：绝对行号栏、上下文行、引用范围高亮、左上角范围标签（如 `lines 12-18`）；下方列出该条目的全部引用记录（范围、时间、代理、note），多条引用可点击或左右键切换，切换后源窗口高亮同步更新。若引用无位置或快照不可用，显示 `Location not recorded` 与 `No highlight available.`，不伪造范围。未引用条目才回退展示快照/工具结果片段与“未引用”说明；底部只保留管理入口 `Manage in /memories`，放在快捷键行末尾，不再单独占一行，不写 `Read only` 之类重复声明。
+  - 不使用 `Recalled` / `Cited` 标签页组件，面板主体直接展示召回列表：按 `Brought in automatically` 与 `Looked up by the model` 分组，分组标题已经说明来源，列表行不再重复 `auto` / `looked up`；行内只保留作用域标签、短路径、自动带入条目的类型（summary/note）与 `cited` 标记；不显示 `partial`/截断标记。被引用条目的详情已经包含全部引用记录与准确位置，无需再设单独的 Cited 列表；不属于召回集的模型引用不会进入数据，界面不设置对应分区或提示。不把工具名或内部字段暴露给用户，不显示 token 列。
+  - 条目详情：作用域、来源、首次出现、归属代理（用留白/分行/必要时逗号组织，不用圆点串接）；单条内容 token 仅在明确归属该条目时显示（如 `742 tokens`）。被引用条目详情先显示源文件窗口（`Source` + 范围标签如 `lines 12-18`）：绝对行号栏、上下文行、仅引用范围高亮；下方列出该条目的全部引用记录（范围、时间、代理、note），多条引用可点击或左右键切换，切换后源窗口高亮同步更新。若引用无位置或快照不可用，显示 `Location not recorded. No highlight available.`，不伪造范围。未引用条目才回退展示快照/工具结果片段与 `Not cited. It may be unused — or simply not reported.`。底部**不放管理入口**（不写 `Manage in /memories`），不写 `Read only` 之类重复声明。
   - 面板底部快捷键行沿用 TUI slash 命令面板的 `panelBuilder.hint` 风格：小写、短语间单空格、faint（`panelHintStyle`）；列表用 `↑/↓ to navigate enter to open esc to close`，详情用 `←/→ citation esc to go back`（单条引用时只保留 `esc to go back`）。不使用 `⏎`、多空格对齐或正文亮度。
-  - 空状态：N=0 时 chip 隐藏，面板不出现；M=0 时显示 `0 cited / N recalled`、`0% cited` 与一句 `The model cited no memory.`（辅以 `It may be unused — or simply not reported.`），不把 0% 写成结论。
+  - 空状态：N=0 时 chip 隐藏，面板不出现；M=0 时头部显示 `0 cited / N recalled`、`0% cited`，不把 0% 写成结论（具体 M=0 文案与确认原型的对齐见 §8 缺口 3）。
 - 不出现管理动作；不显示 `memories_list` 作为召回条目。
 
 **Web**
 
 - 在现有 web chat composer chip 行加只读 chip + popover（组件放 `frontend/src/components/chat/` 供 VS Code 复用；VS Code 的 ComposerBar 已复用前端组件）。
 - 交互、精准溯源视图与 TUI 同一数据契约：cited 条目详情先显示源文件窗口与准确范围高亮，多条引用可点击切换；无位置/快照不可用时诚实显示不可用状态，不高亮；未引用条目保留片段与未引用说明；不属于召回集的模型引用不进入数据，不在界面出现。
-- 关闭按钮使用 Web 现有 `.forebrain-icon-btn` 与 X 图标（不使用文字 `Esc`），同时支持 Esc 关闭；补齐焦点管理、`aria-expanded`/dialog 语义；popover 锚定在 composer 上方，宽度不超过 composer，列表在浮层内部滚动，移动端窄宽布局保持不遮挡输入框。
+- popover 紧贴 chip 上方锚定（约 4–5px gap，chip wrapper `position: relative`），宽度 `min(420px, 可用宽度)`、`max-height: min(64vh, 460px)`，列表在浮层内部滚动，移动端窄宽布局保持不遮挡输入框。头部 `Memory recall` 与 X 关闭按钮垂直居中，无 `This session`；关闭按钮使用 Web 现有 `.forebrain-icon-btn` 与 X 图标（不使用文字 `Esc`），同时支持 Esc 关闭；补齐焦点管理、`aria-expanded`/dialog 语义与关闭后焦点归还原触发 chip；无 `partial`、无 `Read only`、无中点。
 - 视觉与组件样式沿用 Web 现有设计系统：`--forebrain-*` token、系统无衬线字体、白色平面表面、hairline 分隔、`--forebrain-brand-1` 品牌蓝、`.forebrain-chip-btn` 与 `--forebrain-shadow-pop` 浮层阴影；不使用衬线字体或暖色编辑风格。
-- 底部管理链接：有项目作用域时指向 `/projects/:id/memory`，并在有全局条目时提供 `/memories` 次级链接；无项目作用域时指向 `/memories`；文案明确“Manage memories”。不在 popover 内嵌入管理操作。
+- 底部管理链接按确认原型：`Project memory`（`/projects/:id/memory`）与 `Global memory`（`/memories`）两个作用域链接（无项目作用域时只显示全局链接）；使用现有术语，不写 `Manage memories`。不在 popover 内嵌入管理操作。
 - 文案与视觉与 TUI 同一极简标准：头部只给 `M cited / N recalled` 与 `P% cited`（或等价中文）加细线比例条；不写公式说明，不展示会话级 token/成本汇总，不堆叠重复提示，不使用中点分隔信息。
 
 **VS Code**
 
 - 在 `editors/vscode/webview/src/components/ComposerBar.vue` 的 chips 行放同一个只读 chip/popover 组件，数据走现有 webview RPC transport 调同一 API。文案、布局与精准溯源视图与 Web/TUI 一致：cited 详情展示源行窗口与准确高亮，多条引用可切换；无位置/快照缺失诚实提示。整体极简、无公式、无会话级 token 汇总、无圆点分隔符，不暴露内部工具名或字段。
-- 视觉与组件样式沿用 VS Code webview 现有设计系统：`--forebrain-*` token（含深色模式）、系统无衬线字体、`.wv-composer` 的 chip 尺寸、`.wv-icon-btn` 图标按钮；关闭按钮使用 `.wv-icon-btn` 与 X 图标（不使用文字 `Esc`）。popover 锚定在 composer 上方，`width:min(420px,100%)`、限制最大高度并让列表内部滚动，避免在窄侧栏中遮挡或裁切。
-- 管理页入口：扩展 `package.json` 新增命令（例如 `forebrain.openMemory`）与激活逻辑，打开独立 webview 页面/设置页；页面复用 `frontend/src/components/memory/MemoryFilesPanel.vue` 及 `/api/memories/*`，提供“当前项目 / 全局”作用域切换。当前项目 id 由现有项目列表/活动会话解析；无项目时只显示全局并说明原因。补齐 `package.nls` 文案。
+- 视觉与组件样式沿用 VS Code webview 现有设计系统：`--forebrain-*` token（含深色模式）、系统无衬线字体、`.wv-composer` 的 chip 尺寸、`.wv-icon-btn` 图标按钮；关闭按钮使用 `.wv-icon-btn` 与 X 图标（不使用文字 `Esc`）；标题 `Memory recall` 与 X 垂直居中，无 `This session`、无 `partial`、无中点。popover 紧贴 chip 上方锚定，`width:min(420px,100%)`、`max-height:min(64vh,460px)`、列表内部滚动，避免在窄侧栏中遮挡或裁切。
+- 管理页入口：footer `Manage memory` 打开现有 **Forebrain Settings 自定义编辑器页**的记忆页（`editors/vscode/src/settingsSurface.ts` 的 settings page 枚举新增 `memory`，`SettingsWorkbench.vue`/`SettingsPages.vue` 增加 `Memories` rail 项），复用 `.fhs` 原生 VS Code 主题样式与现有 `forebrainApi` 记忆接口（`memoryFilesPage`/`memoryFileRead`/`memoryFileWrite`/`memoryFilesDelete`/`memoriesReset`），提供 `Project memory` / `Global memory` 作用域页签、New note、编辑/清空核心、删除笔记、按作用域重置；无项目时只显示全局并在 `.fhs` info row 说明。不新建独立 webview 页面，不套 Web `MemoryFilesPanel.vue`/`.fb-*` 表格样式。当前项目 id 由 webview 现有项目列表/活动会话解析；补齐 `package.nls` 文案（plan 588）。
 
 ### 4.5 三端管理面
 
 - **Web（演进而不是重写）**
-  - `MemoriesView.vue` 与 `ProjectMemory.vue` 保持现有页面结构和作用域分工；`MemoryFilesPanel.vue` 增加“新建笔记”按钮/模态框，提交到 `PUT /api/memories/file?scope=...&path=notes/<UTC>-<slug>.md`（或现有 API 对应路径），沿用扩展名白名单与核心文件不可删规则；不新增通用文件创建。
+  - `MemoriesView.vue` 与 `ProjectMemory.vue` 保持现有页面结构和作用域分工；`MemoryFilesPanel.vue` 在各页 toolbar 增加 `New note`（共用模态框：Title + Content，冲突时唯一化），通过 `forebrainApi.memoryFileWrite(scope, path, content, projectId)` 写入 `extensions/ad_hoc/notes/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`（与 TUI 共用同一套文件名向量，见 587/588），沿用扩展名白名单与核心文件不可删规则；不提供创建核心文件。
   - 页面顶部/底部提供作用域说明与跳转；清空仍用现有 `/api/memories/reset` 的 `scope=global`（全局页）和 `scope=project`（项目页），不合并成新的“清全部”按钮。
   - 不使用 `in prompt` / `pending` 等会话态标记。
 - **TUI `/memories`**
-  - 从当前两行面板升级为管理面板：保留功能开关与重置，增加作用域切换（项目/全局）、文件列表（路径/大小/更新时间/核心标记/预览）、查看、编辑（核心文件可编辑/清空，笔记可编辑/删除）、新建笔记、并按作用域确认重置。
-  - 先抽取共享记忆文件规则/操作服务（从 `pkg/gateway/memories_api.go` 的路径校验、核心文件识别、扩展名白名单、大小限制、列表/读写/删除逻辑抽出），TUI 与网关共同调用，避免两套安全规则漂移。
-  - 重置操作补齐全局作用域（现有 `ResetMemories(ctx, all bool)` 需要扩展为作用域参数，并保持“全部”确认文案准确说明会清掉所有项目与全局）；默认确认落在“返回”。
+  - 从当前两行面板升级为库管理面板：**不保留功能开关**（开关只在 `/config` 的 `features.memories`），增加 `Project N` / `Global N` 作用域页签、文件列表（路径/大小/更新时间/核心标记/预览，仅库事实）、查看、编辑（核心文件可编辑/清空，笔记可编辑/删除）、独立 `Actions` 区的 `New note` 与 `Reset memory`、按作用域确认重置（`This project's memories` / `Global memory` / `Everything`，默认光标落在最不具破坏性的 `This project's memories`）。
+  - 先抽取共享记忆文件规则/操作服务（从 `pkg/gateway/memories_api.go` 的路径校验、核心文件识别、扩展名白名单、大小限制、列表/读写/删除逻辑抽出），TUI 与网关共同调用，避免两套安全规则漂移（plan 587）。
+  - 重置操作补齐全局作用域（现有 `ResetMemories(ctx, all bool)` 需要扩展为作用域参数，并保持“全部”确认文案准确说明会清掉所有项目与全局）；默认确认光标落在最不具破坏性的选项。
   - 管理面板与只读召回面板是两个独立入口与标题，互不复用对方的控件。
-- **VS Code 管理页**：见 4.4；页面事实字段与 web 一致，不含会话态，支持新建笔记与作用域重置；错误/空状态与 web 对齐。
+- **VS Code 管理页**：见 4.4；使用 Forebrain Settings 的 `.fhs` 原生设置页组件与样式，页面事实字段与 Web 一致（不含会话态），支持新建笔记、编辑/清空核心、删除笔记与按作用域重置；错误/空状态使用原生样式。
 - **三端管理面共同点**：只展示记忆库事实（路径、大小、更新时间、是否核心、预览、作用域），不展示任何会话状态；文案极简、说人话，不暴露内部实现细节；不使用中点分隔信息；核心文件可编辑/清空不可单删、笔记可编辑/删除的规则在文案中用一句平实说明即可，不堆叠提示。
 
 ### 4.6 界面文案与信息密度规范（三端通用）
 
 - **原则**：极简、有清晰的视觉层级、文案说人话、少说废话。先问“这条信息是否帮助用户判断记忆是否被用到”，不满足就不放。禁止向用户暴露底层实现细节（工具名、接口路径、内部字段、组件名、存储结构）。
-- **分隔符**：禁用中点作为信息分隔符。元信息通过标签、分行、留白或短语表达；确需行内连接时用逗号或自然语句（如 `summary, partial`、`Manage in /memories`）。分组标题已说明的信息不在每行重复（如分组已是 `Looked up by the model`，行内不再写 `looked up`）。
+- **分隔符**：禁用中点作为信息分隔符。元信息通过标签、分行、留白或短语表达；确需行内连接时用逗号或自然语句（如 `It may be unused — or simply not reported.`）；截断是内部状态，不渲染 `partial` 或截断标记。分组标题已说明的信息不在每行重复（如分组已是 `Looked up by the model`，行内不再写 `looked up`）。
 - **删废话**：界面不写 `read only` / `Read only` 这类重复声明，只读边界通过不提供编辑、删除、开关等操作体现；不用 `Recalled` / `Cited` 标签页分割列表，被引用标记与详情直接融入召回列表；已有标题说明的信息不在列表行重复。
 - **比例展示**：只显示 `M cited / N recalled` 与 `P% cited`（或等价中文）加细线比例条。不写 `cited ÷ recalled = ...`，不写 `main + N subagent`，不写未定义含义的 token 汇总（如 `≈1,410 tokens per call`、`content ≈2,064 tokens`）。
 - **token**：只允许在条目详情中显示该条目内容的估算 token，并让归属明确（例如 `742 tokens`，上下文为条目详情）；会话级成本/汇总不展示。
@@ -297,71 +307,89 @@
 - 引用溯源只从召回时持久化的源行快照解析；快照不包含的范围不得通过任意读盘补齐。响应仅返回引用范围前后固定上下文的窗口，不返回整份文件；行号必须是绝对行号，越界/非法范围直接判为不可用。
 - 响应限长：条目数、excerpt 长度、源窗口行数、citation 条数都设上限；展示时前端/TUI 均按纯文本转义，TUI 额外清理控制字符，避免记忆文件内容破坏终端渲染。
 - `ProjectOnly` 会话不额外读取全局摘要/笔记；只反映实际注入与工具取回的内容。
-- 原型与 fixture 中的真实记忆内容（个人偏好、路径、提交习惯等）替换为合成样例后再提交到仓库；本文件和后续计划不引用真实记忆正文。
+- 原型与所有 fixture 必须继续使用合成样例（2026-12-27 复核：四份原型的 fixture 已是合成样例，TUI 原型注明 `synthetic sample — no real memory content`）；后续原型、计划与测试 fixture 不得引入真实记忆内容，本文件不引用真实记忆正文。
 
 ---
 
-## 5. 四份原型的具体改法
+## 5. 四份原型的确认状态（2026-12-27 已修订）
 
-三份召回原型的“不属于召回集的引用”分区、提示与对应代码路径必须彻底删除；该类引用只在收集器内部过滤，任何终端、网页或编辑器界面都不展示。
+四份原型已按本文件评审修订并经 owner 2026-12-27 确认；三份召回原型的“不属于召回集的引用”分区、提示与对应代码路径已彻底删除（该类引用只在收集器内部过滤，任何终端、网页或编辑器界面都不展示）。后续任何原型改动必须保持以下确认状态：
 
-1. **TUI 召回原型**
-   - 保留 footer chip、只读 overlay、召回列表与详情结构，不再使用 Recalled / Cited 标签页。
-   - 改定义与文案：会话级聚合、包含子代理、`memories_list` 不进分母、注入摘要可引用、未引用不等于没用；头部只写 `M cited / N recalled` 与 `P% cited`，不写公式，不用中点分隔，文案极简。
-   - 改 token 行为：去掉 `3,300 tok per turn` 与会话级 token 汇总；单条内容估算 token 仅在详情中明确归属该条目时显示；截断只在条目上做简短标记。
-   - 改入口：去掉“按 ⏎ 打开”；补非冲突键位/命令说明；标题与 `/memories` 区分（`Memory recall` + `this session` 次级标签）。
-   - 详情改为 cited 条目先显示带绝对行号的源文件窗口与准确范围高亮，多条引用可点击/左右键切换；下方为引用记录（范围/note/代理/时间）；无位置时诚实显示不可用状态；未引用条目展示片段；元信息用分行/留白/标签组织，不用圆点分隔。
-2. **Web 召回原型**
-   - 保留 popover/chip 视觉与只读边界。
-   - 改 fixture 为合成数据；改定义/文案/token 行为；改接口为 `/api/chat/sessions/:id/memories`；管理链接按作用域明确跳转。
-   - 文案极简：头部 `M cited / N recalled` 与 `P% cited` 加细线比例条，不写公式、不显示会话级 token 汇总、不用中点分隔；不重复解释显而易见的关系。
-   - 补精准溯源详情（源行窗口、绝对行号、范围高亮、多条引用切换、无位置回退）、焦点/键盘/aria 与刷新时机说明；删除“web 只有一张文件表”“0% 本身就是结论”等不成立表述。
-3. **VS Code 召回原型**
-   - 与 web 共用同一套修订后的数据契约、精准溯源详情与文案：极简、无公式、无会话级 token 汇总、无圆点分隔、不暴露内部实现细节；改接口路径与 fixture。
-   - 增加一行真实的 VS Code 集成说明：chip 在 `ComposerBar.vue`，管理入口为扩展命令 + 独立页面（不是一句“直接复用组件”）；说明项目作用域解析与无项目状态。
-4. **管理面板原型**
-   - 删除“新建 `MemoriesPanel.vue` 重写 web”的方案，改为“web 现有页面 + 小补丁（新建笔记）”；TUI `/memories` 独立升级；VS Code 新增管理页面。
-   - 删除 `Global → Shared` 改名与相关中英文文案改动，统一沿用“全局记忆”。
-   - 删除管理面上的 `in prompt / pending / searchable` 和 `This chat` 残留代码/fixture；管理面只显示库事实。
-   - 删除按 `###` 标题解析冻结指令的“不新增记账”方案，改为渲染时持久化结构化清单。
-   - 校准重置说明：清共享、清项目、清全部的实际范围；TUI 不再写 `(p + s) files here` 这类只描述当前两端文件的文案；补 TUI `ResetMemories` 作用域扩展与共享文件服务的前置说明。
-   - 改接口为 `/api/chat/sessions/:id/memories`；fixture 换成合成内容。
-   - 管理面文案同样极简、说人话，不暴露实现细节，不用中点分隔信息。
-
----
-
-## 6. 建议实施顺序（供后续拆计划）
-
-1. **阶段 A：引擎、采集完整性修复与收集器**
-   - 记忆指令渲染返回结构化清单并随冻结值持久化（`pkg/memory/instruction.go`、`pkg/run/memory_llm.go`、状态存储新 key）；注入摘要与 pending 笔记带原文件绝对行号，截断保留行号映射与源行快照。
-   - 提示词要求所有引用带绝对行号范围，摘要/pending 笔记同样引用；摘要路径与行号成为可引用契约；解析器容错模型漏写行号但不作为新引用正常形态；更新契约测试。
-   - 在统一的工具结果/记忆访问层记录所有把记忆正文带入上下文的读取：保留 `read_file` / `grep` 对记忆根目录的读取能力，同时抽取真实路径、行号锚点、内容片段与截断状态写入召回记录；不能只统计 `memories_*`。
-   - 统一路径规范化函数，覆盖注入清单、`memories_read` / `memories_search`、通用 `read_file` / `grep` 对记忆根目录的读取以及 citation 匹配；覆盖绝对路径、相对路径、`./`、反斜杠与 `projects/<key>/...` 别名。
-   - 共享收集器解析每条 citation 的源行窗口（绝对行号、上下文、高亮范围、可用状态），递归聚合所有后代子代理 session 的召回与 citation（按引用所属 session 的作用域匹配）；只保留匹配召回集合的引用，不属于召回集的模型引用在构造响应前内部丢弃，不新增响应字段或 UI 状态；暴露 `GET /api/chat/sessions/:id/memories`。
-2. **阶段 B：只读召回入口**
-   - TUI footer chip + 只读 overlay（依赖 A），含 cited 精准溯源源窗口、多条引用切换与不可用回退。
-   - web / VS Code 共享只读 chip/popover（依赖 A），含同一精准溯源视图。
-3. **阶段 C：管理面**
-   - 抽取共享记忆文件服务（来自 gateway 现有规则）。
-   - web `MemoryFilesPanel` 补“新建笔记”与导航。
-   - TUI `/memories` 管理面板升级（依赖共享文件服务、重置作用域参数）。
-   - VS Code 记忆管理命令 + 页面 + 本地化（依赖共享 API 与前端组件）。
-4. **阶段 D：验收**
-   - 采集完整性是本期硬门禁；以下采集相关用例全部通过前，不得进入阶段 B 联调验收。
-   - 用一条含项目摘要、全局摘要、pending 笔记、`memories_read`、`memories_search`、`memories_list` 的会话验证分母和引用匹配。
-   - 验证注入摘要与 pending 笔记的模型引用带原文件绝对行号，三端详情展示的源窗口行号与文件一致、仅引用范围高亮；源文件变化后仍按召回快照展示且不漂移。
-   - 验证同一条目多条引用可逐个切换高亮、无行号的异常引用显示不可用且不伪造高亮、截断内容不出现越界或错位高亮。
-   - 用含子代理 worker session 的会话验证召回与 citation 递归聚合、归属和作用域隔离；确认只查主会话会漏掉 worker citation 与 worker 召回条目。
-   - 用绝对路径、`./`、`projects/<key>/...`、反斜杠等别名读取记忆并引用相对路径，验证全部收敛为同一条召回；验证通用 `read_file` / `grep` 读取记忆根目录也会进入召回分母。
-   - 验证模型引用不属于召回集的路径（未召回记忆、工作区文件、拼写错误路径）时，收集器内部丢弃该引用：API 响应不包含该引用，三端不出现任何条目或提示，`cited` 与比例不变。
-   - 验证空召回、全未引用、含被过滤错误引用的会话、核心文件保护、清空三档的 UI 与 API。
-   - 文案验收：确认三端界面无中点分隔符、无计算公式说明、无会话级 token 汇总、无内部工具名/字段暴露；详情中的单条 token 有明确归属；触碰到的既有记忆界面同步保持极简风格。
+1. **TUI 召回原型**（`plans/581-memory-recall-tui-prototype.html`）
+   - footer 显示可点击的 `memories M/N`（N>0 才显示）；点击打开只读浮层，不占用 composer 的 Enter。
+   - 主标题仅 `Memory recall`，无 `This session` 副标题；不使用 Recalled/Cited 标签页；面板底部无 `Manage in /memories` 与管理动作。
+   - 头部 `M cited / N recalled` 与 `P% cited` 配细线比例条；不显示公式、会话级 token 汇总或 `3,300 tok per turn`。
+   - 列表按 `Brought in automatically` / `Looked up by the model` 分组；行内为作用域、短路径、自动带入条目的类型与 `cited` 标记；不显示 `partial`/截断标记、不显示 `memories_list` 条目、不显示 token 列。
+   - 详情：引用条目先显示带绝对行号的源文件窗口（`Source` + `lines N-M`）与仅覆盖引用范围的高亮，下方 `Cited` 记录可切换（多条时 ←/→，提示 `←/→ citation esc to go back`）；无位置/快照时显示 `Location not recorded. No highlight available.`；未引用条目显示 snapshot/result 片段与 `Not cited. It may be unused — or simply not reported.`。
+   - 提示行小写、单空格、faint：列表 `↑/↓ to navigate enter to open esc to close`，详情按需带 `←/→ citation`；不使用 `⏎`、多空格对齐或正文亮度。
+   - 空召回（N=0）不显示 footer 入口；M=0 显示 `0 cited / N recalled`、`0% cited`，不把 0% 写成结论（M=0 文案与 585 的对齐见 §8 缺口 3）。
+   - 同一路径跨代理合并计数，详情显示各代理来源与首次出现时间；fixture 为合成样例（`synthetic sample — no real memory content`）。
+2. **Web 召回原型**（`plans/581-memory-recall-web-prototype.html`）
+   - composer chip 行显示只读 `memories M/N`；popover 紧贴 chip 上方，`width:min(420px,100%)`、`max-height:min(64vh,460px)`、内部滚动。
+   - 标题 `Memory recall` 与 X 关闭按钮垂直居中，无 `This session`；关闭用 `.forebrain-icon-btn` + X 图标（非 `Esc` 文本），支持 Esc；无 `partial`、无 `Read only`、无中点。
+   - 底部链接为 `Project memory` / `Global memory`，分别指向 `/projects/:id/memory` 与 `/memories`（返回列表后在底部显示）；`cited` 详情与 TUI 同一精准溯源视图（源行窗口、绝对行号、范围高亮、多条引用切换、不可用回退）；未引用条目详情显示 `Not cited in this session. It may be unused — or simply not reported.`。
+   - fixture 为合成样例；接口路径 `/api/chat/sessions/:id/memories`。
+3. **VS Code 召回原型**（`plans/581-memory-recall-vscode-prototype.html`）
+   - 与 Web 共用同一套只读 chip/popover 组件与数据契约（`ComposerBar.vue` chips 行）；文案/布局/精准溯源一致；关闭用 `.wv-icon-btn` + X 图标；无 `This session`/`partial`/中点。
+   - 底部 `Manage memory` 打开 Forebrain Settings 自定义编辑器页的记忆页（plan 588），不是独立 webview 页面；项目作用域由现有项目/会话状态解析，无项目时只显示全局并说明原因。
+4. **管理面板原型**（`plans/581-memories-panel-prototype.html`）
+   - Web 沿用现有 `MemoriesView.vue`（全局）与 `ProjectMemory.vue`（项目）及共享 `MemoryFilesPanel.vue`，只补 `New note`（仅创建笔记，不创建核心文件）；不新建重写面板。
+   - TUI `/memories` 为库管理面板：Project/Global 页签与文件列表（仅库事实）、`New note` / `Reset memory` 在独立 `Actions` 区、核心文件只能编辑/清空不可删除、笔记可删除、重置支持本作用域/全局/全部且默认光标在最不破坏选项；功能开关不在 `/memories`，只在 `/config`。
+   - VS Code 使用现有 Forebrain Settings 页（`.fhs` 原生 VS Code 主题样式）的 `Memories` 页，不走 Web 表格样式、不做独立 webview。
+   - 管理面只展示库事实（路径、大小、更新时间、是否核心、预览、作用域），不含 `in prompt / pending / searchable` 等会话态，无 `Global → Shared` 改名，无 `This chat` / `chatRows` / `ctxMode` 残留；fixture 为合成样例；不使用按 `###` 标题解析冻结指令的方案。
 
 ---
 
-## 7. 需要 owner 确认的四个决策（带推荐）
+## 6. 实施计划映射与执行顺序（已拆分为 583–592）
 
-1. **“用到的记忆”信号**：推荐 v1 复用并小幅扩展现有 `memory_citation`（不新增 `memories_report_usage`）。若必须做 `present_files` 风格工具，应同时停用 citation 指令并让工具成为唯一通道，另列成本与改动范围。
-2. **指标名称**：推荐 UI 用“被引用占比 / 引用率”，直接显示 `M cited / N recalled` 与 `P% cited` 表达口径，主面板不写计算公式（完整定义放帮助文档），避免与工业界“召回率”混淆；若必须保留“召回率”字样，需同时附未引用说明与口径帮助，不在主面板写公式。
-3. **精准溯源口径**：推荐注入摘要与 pending 笔记时按原文件绝对行号逐行渲染，引用统一 `path:start-end`，详情从召回快照解析并高亮准确范围；模型漏写行号的异常引用只匹配条目不显示高亮。备选是让模型引用原句文本再由后端匹配定位，但匹配歧义、重复句和改写会导致定位不可靠，不推荐。
-4. **作用域改名**：推荐本期不改 `Global → Shared`，三端沿用“全局记忆 / Global memory”；改名作为独立需求单独立项，且不改磁盘/工具路径 `global/`。
+本设计的落地由以下已立项计划承载；执行者以各计划文件为准（本文件不替代它们的步骤与验证命令）：
+
+| 计划 | 内容 | 依赖 |
+|---|---|---|
+| `plans/583-structured-memory-citation-tool.md` | 可见的结构化记忆引用工具 + 三端用户友好消息卡；移除新回合 `<oai-mem-citation>` tag 契约；持久化仍用 `memory_citation` | 无 |
+| `plans/584-memory-recall-collector.md` | 共享收集器 / `GET /api/chat/sessions/:id/memories`：注入清单与快照、工具读取（含通用 `read_file`/`grep`）、子代理递归、路径规范化、内部过滤不属于召回集的引用、源行窗口 | 583 |
+| `plans/585-tui-memory-recall-surface.md` | TUI footer chip + 只读 `Memory recall` overlay | 584（经 583）、587（587 先重写 `/memories`，585 的 Current state 以其后为准） |
+| `plans/586-web-vscode-memory-recall-surface.md` | Web / VS Code 共享只读 chip/popover | 584（经 583） |
+| `plans/587-tui-memories-management-panel.md` | 共享记忆文件服务 + TUI `/memories` 库管理面板（开关移出到 `/config`） | 无 |
+| `plans/588-web-vscode-memory-management.md` | Web 现有记忆页补 `New note` + VS Code Forebrain Settings 原生 `Memories` 页 | 无 |
+| `plans/590-memory-prompt-scaffolding-slimming.md` | 压缩 memory prompt 脚手架（≥30%，含字节守卫） | 583 / 584 |
+| `plans/591-pending-notes-governance.md` | pending notes 去重、逐条预算与 12 条/800 token 初始收敛 | 590（经 584） |
+| `plans/592-tiered-auto-memory-recall-design.md` | 分层自动召回设计 / Spike（不写生产代码） | 583 / 584 / 590 / 591（591 改预算常量，592 在其后测量） |
+
+推荐执行顺序：Wave 1 `583 ∥ 587 ∥ 588`；Wave 2 `584`；Wave 3 `585 ∥ 586 ∥ 590`；Wave 4 `591 → 592`。硬约束：`583 → 584 → (585 ∥ 586)`、`587 → 585`、`588 → 586`、`584 → 590 → 591 → 592`。`583` 是唯一引用通道改造，必须先于 584/590；`584` 的行号渲染/清单先于 590/591，避免同一处注入渲染与预算逻辑互相覆盖；`591` 把 pending 预算改为 800/12，`592` 的基线必须在它之后测量。（2026-12-27 跨计划契约评审 XP-01/XP-02 修正）
+
+验收要求延续 §4 的重设计方案，重点如下（具体命令与测试见各计划；未完全承接处见 §8）：
+- 采集完整性是本期硬门禁：用含项目摘要、全局摘要、pending 笔记、`memories_read`、`memories_search`、`memories_list`、通用 `read_file`/`grep` 与子代理的会话验证召回分母/分子；不属于召回集的引用不出现在 API 或任何界面。
+- 结构化引用工具在三端可见、卡片平实（无工具名/JSON/字段/内部键），新回合不再出现 tag 标记。
+- 注入摘要与 pending 笔记按原文件绝对行号渲染并可被引用；三端详情源窗口行号与文件一致、仅引用范围高亮；源文件变化后按召回快照展示不漂移；截断不产生 `partial` 标记、不出现越界/错位高亮。
+- 同一条目多条引用可逐个切换高亮；无位置/快照不可用显示诚实回退且不伪造高亮。
+- 路径别名（绝对路径、`./`、`projects/<key>/...`、反斜杠）收敛为同一条召回；主会话之外的子代理召回与 citation 不漏。
+- 管理面：Web 现有页 + `New note`；TUI `/memories` 库面板（无开关）；VS Code Forebrain Settings 原生 `Memories` 页；核心文件只能编辑/清空不可删除，重置作用域正确。
+- 文案验收：三端无中点分隔符、无计算公式、无会话级 token 汇总、无内部工具名/字段暴露；单条 token 有明确归属；触碰到的既有记忆界面保持极简。
+
+---
+
+## 7. owner 裁决记录（2026-12-27，已定）
+
+1. **“用到的记忆”信号**：已裁决——采用**可见的结构化引用工具**（plan 583，替换 `<oai-mem-citation>` tag 块）作为唯一新回合通道；工具卡片在三端可见且文案友好；不新增 `memories_report_usage`，不并存两个通道；持久化仍复用既有 `memory_citation` part。
+2. **指标名称**：已裁决——界面用 `M cited / N recalled` 与 `P% cited`（中文等价），不写“召回率”，主面板不写计算公式；未引用说明保留“可能没用，也可能只是没上报”。
+3. **精准溯源口径**：已裁决——注入摘要与 pending 笔记按原文件绝对行号逐行渲染；引用工具必须带 `line_start`/`line_end`（1-indexed 闭区间）；详情从召回快照解析并仅高亮引用范围；缺位置/快照不可用时显示诚实回退，不用文本匹配定位。
+4. **作用域改名**：已裁决——本期不做 `Global → Shared` 改名；三端沿用“全局记忆 / Global memory”，`global/` 工具路径与模型提示词不改；改名另立需求。
+
+其他同日确认的裁决：
+- 不迁移/回填旧会话；不为缺失清单保留降级界面或旧数据分支。
+- 截断是内部状态：不进入 API/UI，不显示 `partial`/截断标记，截断条目仍正常计数。
+- 不属于召回集的模型引用由收集器内部过滤，不返回、不提示、不计数。
+- 只读入口：TUI 无 `This session`、无 `Manage in /memories`、无管理动作；Web 底部 `Project memory` / `Global memory` 链接；VS Code `Manage memory` 打开 Forebrain Settings 记忆页。
+- 管理面：Web 沿用现有页面只补 `New note`；TUI `/memories` 不保留功能开关（开关只在 `/config`）；VS Code 复用 Forebrain Settings 原生 `.fhs` 页；管理面只展示库事实。
+- 四份原型已按 §5 修订并确认。
+
+---
+
+## 8. 跨计划缺口（2026-12-27 首轮 review-plan 发现；同日已同步修订 583/584/590/591/585）
+
+首轮复核发现可执行计划（583/584/590/591）尚未完全承接本设计的三处缺口；现已同步修订并落入对应计划，执行者按修订后的计划执行，无需再改设计：
+
+1. **注入摘要 / pending 笔记的可引用行号渲染（已补齐）**：583 已要求工具接受 `memory_summary.md`、`global/memory_summary.md`、`extensions/ad_hoc/notes/...`、`global/extensions/ad_hoc/notes/...` 等路径，并在 `read_path.md` 明确摘要/pending 笔记可按提示中显示的原文件行号引用、删除 `read_path.md:14` 的不可引用歧义；584 Step 2 已要求摘要/pending 笔记逐行加原文件绝对行号（含截断处不可引用省略行），清单/快照只覆盖截断后可见行；590 要求压缩模板时保留行号/引用规则；591 要求逐条预算保留原文件行号与非可引用省略间隙。
+2. **584 快照口径（已改为截断后可见行）**：584 Step 2 已改写为从 post-budget rendered content 生成清单/快照（原文件绝对行号、不重编号、中间截断记内部不可引用间隙），token 预算与内容取舍保持不变；仅行号前缀与省略间隙是本计划对注入 prompt 的允许改动。
+3. **M=0 文案（已按确认原型对齐）**：585 已改为 M=0 且 N>0 时展示正常召回列表与 `0 cited / N recalled` / `0% cited`，不显示列表级 `The model cited no memory.`；未引用条目详情用 `Not cited. It may be unused — or simply not reported.`（TUI）/ `Not cited in this session. It may be unused — or simply not reported.`（Web/VS），原型空列表分支不作为用户态。
