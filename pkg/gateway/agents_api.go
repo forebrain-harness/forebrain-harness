@@ -16,6 +16,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
+	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -190,7 +191,7 @@ func (s *Server) handlePrimaryAgentCancel(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleSubagentCancel(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(ParamsFromContext(r.Context()).ByName("id"))
-	cancelled, err := s.cancelSubagent(id)
+	cancelled, err := s.cancelSubagentByUser(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -355,29 +356,27 @@ func (s *Server) cancelPrimaryAgent(ctx context.Context, agentID string) (bool, 
 	return true, nil
 }
 
+// cancelSubagent stops one subagent without attributing it to a person's manual
+// stop: used by cancel-all and in-flight plan-review cleanup, where waking the
+// conversation with stop news would undo the operation.
 func (s *Server) cancelSubagent(id string) (bool, error) {
+	return s.stopSubagent(id, false), nil
+}
+
+// cancelSubagentByUser is the web stop button on one subagent: a person's own
+// stop of that subagent alone, reported to its main agent when unawaited.
+func (s *Server) cancelSubagentByUser(id string) (bool, error) {
+	return s.stopSubagent(id, true), nil
+}
+
+func (s *Server) stopSubagent(id string, byUser bool) bool {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return false, nil
+		return false
 	}
-	reg := agent.RegistryFor(s.stateRoot())
-	if reg.Cancel(agent.Query{TaskID: id}) {
-		return true, nil
-	}
-	if reg.Cancel(agent.Query{RunID: id}) {
-		return true, nil
-	}
-	for _, entry := range reg.List(agent.Query{Limit: 500}) {
-		if entry.AgentID == id || entry.TaskID == id || entry.RunID == id {
-			switch {
-			case entry.TaskID != "":
-				return reg.Cancel(agent.Query{TaskID: entry.TaskID}), nil
-			case entry.RunID != "":
-				return reg.Cancel(agent.Query{RunID: entry.RunID}), nil
-			}
-		}
-	}
-	return false, nil
+	return run.StopSubagent(s.stateRoot(), run.SubagentStopTarget{
+		TaskID: id, RunID: id, AgentID: id,
+	}, byUser)
 }
 
 func (s *Server) cancelAllAgents(ctx context.Context) (config.CancelSummary, error) {

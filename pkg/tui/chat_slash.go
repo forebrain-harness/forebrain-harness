@@ -814,32 +814,20 @@ func (s *ChatSession) AgentRosterSnapshot(sessionID string) AgentRosterSnapshot 
 	return AgentRosterSnapshot{Rows: rows}
 }
 
+// CancelSubagent stops one subagent at the person's own action (roster x, or
+// the second Ctrl+C in a subagent's view, which x does the same way). When the
+// main agent was not awaiting that execution, the engine reports the manual
+// stop to it so it never tries to close the same subagent again.
 func (s *ChatSession) CancelSubagent(query SubagentControlQuery) bool {
-	taskID := strings.TrimSpace(query.TaskID)
-	runID := strings.TrimSpace(query.RunID)
-	agentID := strings.TrimSpace(query.AgentID)
-	reg := agent.RegistryFor(s.stateRoot())
-	if taskID != "" && reg.Cancel(agent.Query{TaskID: taskID}) {
-		return true
-	}
-	if runID != "" && reg.Cancel(agent.Query{RunID: runID}) {
-		return true
-	}
-	if agentID == "" {
-		return false
-	}
-	for _, entry := range reg.List(agent.Query{Limit: 500}) {
-		if entry.AgentID != agentID && entry.TaskID != agentID && entry.RunID != agentID {
-			continue
-		}
-		if strings.TrimSpace(entry.TaskID) != "" && reg.Cancel(agent.Query{TaskID: entry.TaskID}) {
-			return true
-		}
-		if strings.TrimSpace(entry.RunID) != "" && reg.Cancel(agent.Query{RunID: entry.RunID}) {
-			return true
-		}
-	}
-	return false
+	return s.cancelSubagent(query, true)
+}
+
+func (s *ChatSession) cancelSubagent(query SubagentControlQuery, byUser bool) bool {
+	return run.StopSubagent(s.stateRoot(), run.SubagentStopTarget{
+		TaskID:  query.TaskID,
+		RunID:   query.RunID,
+		AgentID: query.AgentID,
+	}, byUser)
 }
 
 // CancelAllAgents stops everything this process is running: every
@@ -878,7 +866,7 @@ func (s *ChatSession) CancelAllAgents() AgentCancelSummary {
 		if query.AgentID == "" {
 			query.AgentID = query.RunID
 		}
-		if s.CancelSubagent(query) {
+		if s.cancelSubagent(query, false) {
 			out.Subagents++
 		}
 	}

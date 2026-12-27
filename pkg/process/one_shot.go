@@ -89,24 +89,30 @@ func (env *Environment) SubagentExecutionEnded(_ context.Context, end run.Subage
 //
 // Three ends are left alone. An awaited execution's dispatcher received the
 // report from the blocking call that was waiting for it, so a delivery would be
-// the same words twice. A user's cancellation is the user's decision: waking
-// the dispatcher would undo it. And a usage limit with a stated reset is the
-// subagent's own continuation to run — waking the dispatcher would report a
-// failure that is about to be resumed.
+// the same words twice. A non-user cancellation (subagent_close, parent turn
+// ending) is not reported here: waking the dispatcher would undo it. And a
+// usage limit with a stated reset is the subagent's own continuation to run —
+// waking the dispatcher would report a failure that is about to be resumed.
+//
+// A manual stop by the person on an unawaited subagent IS reported even though
+// it is a cancellation: the dispatcher did not ask for it and otherwise only
+// finds out by calling subagent_close and getting "running subagent not found".
 func (env *Environment) deliverSubagentReport(end run.SubagentExecutionEnd) {
 	sessionID := strings.TrimSpace(end.ConversationSessionID)
 	agentKey := strings.TrimSpace(end.AgentKey)
 	switch {
 	case end.AwaitedByDispatcher, sessionID == "":
 		return
-	case end.DispatcherWaiting:
+	case end.DispatcherWaiting && !end.StoppedByUser:
 		// A dispatcher already owed this report through its own blocking call
 		// receives it there — a subagent_wait blocked on the subagent, or an
 		// awaited continuation queued behind it that carries the report
 		// forward. A peer message here would be the same report a second time,
-		// late and out of order (plan 338).
+		// late and out of order (plan 338). A manual user stop still goes
+		// through, because subagent_wait's record says only "cancelled", not
+		// who stopped it.
 		return
-	case errors.Is(end.Err, context.Canceled):
+	case errors.Is(end.Err, context.Canceled) && !end.StoppedByUser:
 		return
 	case subagentEndWaitsForItsContinuation(end.Err):
 		return
@@ -135,10 +141,11 @@ func (env *Environment) deliverSubagentReport(end run.SubagentExecutionEnd) {
 		// One attempt, no retry: the conversation may have moved on, and the
 		// report is a courtesy to a dispatcher that is no longer waiting.
 		slog.Debug("subagent report was not delivered", "session_id", sessionID, "agent", agentKey, "reason", refusal)
-	} else {
+	} else if !end.StoppedByUser {
 		// Only a delivered report is marked: a later subagent_wait reads this
 		// latch and omits the body. A refused delivery stays unmarked so the
-		// wait still returns the whole result (plan 338).
+		// wait still returns the whole result (plan 338). A manual-stop notice
+		// carries no final report, so it never marks the partial output handed.
 		run.MarkSubagentReportHanded(end.ExecutionID)
 	}
 }
@@ -172,6 +179,12 @@ func subagentReportEnvelope(end run.SubagentExecutionEnd) string {
 	agentKey := strings.TrimSpace(end.AgentKey)
 	report := strings.TrimSpace(end.Output)
 	var b strings.Builder
+	if end.StoppedByUser {
+		fmt.Fprintf(&b, "The user stopped your subagent %s before it finished.", agentKey)
+		b.WriteString("\n\nIt is already stopped: do not call subagent_close for it, and do not continue it, redo its task, " +
+			"or dispatch a replacement unless the user asks you to. Take the user's decision into account for the remaining work.")
+		return `<agent-message from="` + agentKey + `">` + b.String() + `</agent-message>`
+	}
 	if end.Err == nil {
 		fmt.Fprintf(&b, "Your subagent %s finished successfully.", agentKey)
 		if report != "" {

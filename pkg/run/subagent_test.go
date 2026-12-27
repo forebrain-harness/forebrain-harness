@@ -2417,7 +2417,7 @@ func (s *stoppingSubagentExecutor) RunSubagentExec(ctx context.Context, req Suba
 	}
 	reg := agent.RegistryFor(s.root)
 	for _, entry := range reg.List(agent.Query{Limit: -1}) {
-		reg.Cancel(agent.Query{TaskID: entry.TaskID})
+		StopSubagent(s.root, SubagentStopTarget{TaskID: entry.TaskID}, true)
 	}
 	<-ctx.Done()
 	return "", ctx.Err()

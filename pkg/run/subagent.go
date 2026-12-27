@@ -366,9 +366,9 @@ type subagentExecResult struct {
 type preparedSubagent struct {
 	ctx    context.Context
 	cancel context.CancelFunc
-	// stop cancels ctx as a stop of the subagent (errSubagentStopped): what
+	// stop cancels ctx with a stop cause (default errSubagentStopped): what
 	// its live registry handle runs.
-	stop            func()
+	stop            context.CancelCauseFunc
 	detach          func()
 	entry           agent.HistoryEntry
 	superviseRunID  string
@@ -1614,7 +1614,7 @@ func runSubagentExecution(ctx context.Context, fac Factory, record agent.History
 		// behind this one and will carry it — a peer message now would be the
 		// same words late and out of order.
 		dispatcherWaiting := ch.hasLiveWait() || (!awaited && ch.hasAwaitedExecution())
-		reportSubagentExecutionEnded(fac, record, err, awaited, dispatcherWaiting, out)
+		reportSubagentExecutionEnded(ctx, fac, record, err, awaited, dispatcherWaiting, out)
 		return out, err
 	}
 }
@@ -1644,7 +1644,7 @@ func reportSubagentExecutionStarting(fac Factory, record agent.HistoryEntry) {
 // one cut every report goes through — so the composition root hands its
 // dispatcher the head plus the path to the whole of an over-budget one instead
 // of growing a truncation of its own.
-func reportSubagentExecutionEnded(fac Factory, record agent.HistoryEntry, err error, awaited, dispatcherWaiting bool, output string) {
+func reportSubagentExecutionEnded(ctx context.Context, fac Factory, record agent.HistoryEntry, err error, awaited, dispatcherWaiting bool, output string) {
 	exec := subagentExecutorOf(fac)
 	if exec == nil {
 		return
@@ -1660,6 +1660,9 @@ func reportSubagentExecutionEnded(fac Factory, record agent.HistoryEntry, err er
 		AwaitedByDispatcher:   awaited,
 		ExecutionID:           strings.TrimSpace(record.ExecutionID),
 		DispatcherWaiting:     dispatcherWaiting,
+		// The attempt's own error is often a bare context.Canceled that dropped
+		// the context cause; the execution context still carries it.
+		StoppedByUser: errors.Is(context.Cause(ctx), errSubagentStoppedByUser),
 	})
 }
 
@@ -2439,7 +2442,7 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	return preparedSubagent{
 		ctx:             cctx,
 		cancel:          cancel,
-		stop:            func() { cancelCause(errSubagentStopped) },
+		stop:            cancelCause,
 		detach:          detach,
 		entry:           entry,
 		superviseRunID:  childRunID,
@@ -3414,7 +3417,7 @@ func startSubagentContinuation(ctx context.Context, fac Factory, ch *subagentCha
 	// nothing still answered that it had.
 	runCtx, cancelRun := context.WithCancelCause(hostCtx)
 	defer cancelRun(nil)
-	handle := agent.RegistryFor(scopeRoot).Start(lifecycle, func() { cancelRun(errSubagentStopped) })
+	handle := agent.RegistryFor(scopeRoot).StartWithCancelCause(lifecycle, cancelRun, errSubagentStopped)
 	if own.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
 		_ = own.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning)
 	}
@@ -3847,7 +3850,7 @@ func openSubagentContinuationRun(ctx context.Context, fac Factory, prep subagent
 	// the execution's own context, so it stops it while it waits for the
 	// channel as surely as in any attempt.
 	runCtx, cancelRun := context.WithCancelCause(hostCtx)
-	handle := agent.RegistryFor(fac.subagentScopeRoot()).Start(prep.lifecycle, func() { cancelRun(errSubagentStopped) })
+	handle := agent.RegistryFor(fac.subagentScopeRoot()).StartWithCancelCause(prep.lifecycle, cancelRun, errSubagentStopped)
 	if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(prep.record.RunID) != "" {
 		_ = fac.Owner.RunRT.SetStatus(hostCtx, prep.record.RunID, state.RunStatusRunning)
 	}
@@ -4595,13 +4598,24 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 		return err
 	}
 	return addSubagentLifecycleTool(a, fac, cat, "subagent_close",
-		"Use when cancelling a running async subagent you no longer need: closes it by task_id or run_id (one is required — unlike status/wait there is no latest-scoped fallback). Returns not-found if the subagent has already finished.",
+		"Use when cancelling a running async subagent you no longer need: closes it by task_id or run_id (one is required — unlike status/wait there is no latest-scoped fallback). Returns its cancelled record if already stopped, and not-found if the subagent finished normally or does not exist.",
 		func(ctx context.Context, in *SubagentLookupInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_close"); err != nil {
 				return "", err
 			}
 			query := lookupQueryFromContext(ctx, in)
 			if !agent.RegistryFor(fac.subagentScopeRoot()).Cancel(query) {
+				// Idempotent for an already-cancelled subagent: a call that was
+				// already in flight when the user pressed x must not fail or
+				// trigger another repair round.
+				if record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, in); err == nil && ok && record.Status == agent.StatusCancelled {
+					b, _ := json.Marshal(map[string]any{
+						"status": "already_stopped",
+						"record": record,
+						"next":   subagentStoppedAdvice,
+					})
+					return string(b), nil
+				}
 				return "", fmt.Errorf("running subagent not found")
 			}
 			record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, in)
@@ -4757,7 +4771,7 @@ func startSubagent(ctx context.Context, fac Factory, d subagentDispatch) (prepar
 	if root := fac.subagentScopeRoot(); root != "" {
 		_ = agent.AppendHistory(root, prep.entry)
 	}
-	handle := agent.RegistryFor(fac.subagentScopeRoot()).Start(prep.entry, prep.stop)
+	handle := agent.RegistryFor(fac.subagentScopeRoot()).StartWithCancelCause(prep.entry, prep.stop, errSubagentStopped)
 	return prep, handle, nil
 }
 
@@ -4797,6 +4811,58 @@ func subagentAwaitedFromContext(ctx context.Context) bool {
 // roster, cancel-all, subagent_close — rather than the dispatching turn ending.
 // It wraps context.Canceled, so every check for a cancellation still sees one.
 var errSubagentStopped = fmt.Errorf("subagent stopped: %w", context.Canceled)
+
+// errSubagentStoppedByUser marks a subagent stop initiated by the person, not by
+// a tool call or by the dispatching turn ending. It wraps errSubagentStopped so
+// every existing subagentStoppedBy / context.Canceled check still holds.
+var errSubagentStoppedByUser = fmt.Errorf("subagent stopped by user: %w", errSubagentStopped)
+
+// SubagentStopTarget addresses one live subagent the way surfaces do: by task
+// id, run id, or roster agent id (matched against live handles).
+type SubagentStopTarget struct {
+	TaskID  string
+	RunID   string
+	AgentID string
+}
+
+// StopSubagent stops the live executions target names and reports whether one
+// was still running to stop. byUser distinguishes a person's own manual stop
+// (which the dispatching agent is later told about when it was not awaiting the
+// execution) from internal or tool-driven stops such as subagent_close and
+// cancel-all. All lookups use the exact resolution the terminal roster has
+// always used.
+func StopSubagent(workspaceRoot string, target SubagentStopTarget, byUser bool) bool {
+	reg := agent.RegistryFor(workspaceRoot)
+	cause := errSubagentStopped
+	if byUser {
+		cause = errSubagentStoppedByUser
+	}
+	cancel := func(q agent.Query) bool { return reg.CancelCause(q, cause) }
+	taskID := strings.TrimSpace(target.TaskID)
+	runID := strings.TrimSpace(target.RunID)
+	agentID := strings.TrimSpace(target.AgentID)
+	if taskID != "" && cancel(agent.Query{TaskID: taskID}) {
+		return true
+	}
+	if runID != "" && cancel(agent.Query{RunID: runID}) {
+		return true
+	}
+	if agentID == "" {
+		return false
+	}
+	for _, entry := range reg.List(agent.Query{Limit: 500}) {
+		if entry.AgentID != agentID && entry.TaskID != agentID && entry.RunID != agentID {
+			continue
+		}
+		if strings.TrimSpace(entry.TaskID) != "" && cancel(agent.Query{TaskID: entry.TaskID}) {
+			return true
+		}
+		if strings.TrimSpace(entry.RunID) != "" && cancel(agent.Query{RunID: entry.RunID}) {
+			return true
+		}
+	}
+	return false
+}
 
 // subagentStoppedBy reports whether ctx was cancelled by a stop of its
 // subagent (errSubagentStopped) rather than by anything above it.
@@ -5851,6 +5917,12 @@ type SubagentExecutionEnd struct {
 	// AwaitedByDispatcher it carries no continuation ownership — a usage-limit
 	// failure must still arm the subagent's own continuation.
 	DispatcherWaiting bool
+	// StoppedByUser is true when a person manually stopped this subagent
+	// (roster x, subagent view's second Ctrl+C, or the surface's stop control),
+	// rather than subagent_close or a parent-turn cancellation. Unlike other
+	// cancellations, a non-awaited execution's stop is reported to the
+	// dispatcher so it never calls subagent_close for a subagent already gone.
+	StoppedByUser bool
 }
 
 // SubagentTurn is what one subagent execution produced, handed to the

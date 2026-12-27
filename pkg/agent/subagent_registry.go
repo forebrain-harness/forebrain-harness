@@ -10,11 +10,12 @@ import (
 )
 
 type Handle struct {
-	mu     sync.RWMutex
-	entry  HistoryEntry
-	cancel context.CancelFunc
-	done   chan struct{}
-	once   sync.Once
+	mu           sync.RWMutex
+	entry        HistoryEntry
+	cancel       context.CancelCauseFunc
+	defaultCause error
+	done         chan struct{}
+	once         sync.Once
 
 	reg  *Registry
 	keys []string
@@ -61,10 +62,20 @@ func (h *Handle) Wait(ctx context.Context) (HistoryEntry, error) {
 }
 
 func (h *Handle) Cancel() bool {
+	if h == nil {
+		return false
+	}
+	return h.CancelCause(h.defaultCause)
+}
+
+// CancelCause cancels the execution with an explicit cause, so a caller that
+// distinguishes who asked for the stop (for example a person's manual stop)
+// can carry that fact on the context without changing ordinary Cancel calls.
+func (h *Handle) CancelCause(cause error) bool {
 	if h == nil || h.cancel == nil {
 		return false
 	}
-	h.cancel()
+	h.cancel(cause)
 	return true
 }
 
@@ -138,6 +149,15 @@ func registryKey(workspaceRoot string) string {
 }
 
 func (r *Registry) Start(entry HistoryEntry, cancel context.CancelFunc) *Handle {
+	if cancel == nil {
+		return r.StartWithCancelCause(entry, nil, context.Canceled)
+	}
+	return r.StartWithCancelCause(entry, func(error) { cancel() }, context.Canceled)
+}
+
+// StartWithCancelCause registers an execution whose handle cancels a
+// context.WithCancelCause context, with defaultCause used by plain Cancel.
+func (r *Registry) StartWithCancelCause(entry HistoryEntry, cancel context.CancelCauseFunc, defaultCause error) *Handle {
 	if r == nil {
 		return nil
 	}
@@ -160,11 +180,12 @@ func (r *Registry) Start(entry HistoryEntry, cancel context.CancelFunc) *Handle 
 		}
 	}
 	h := &Handle{
-		entry:  entry,
-		cancel: cancel,
-		done:   make(chan struct{}),
-		reg:    r,
-		keys:   keys,
+		entry:        entry,
+		cancel:       cancel,
+		defaultCause: defaultCause,
+		done:         make(chan struct{}),
+		reg:          r,
+		keys:         keys,
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -281,13 +302,23 @@ func (r *Registry) List(q Query) []HistoryEntry {
 // for all of its executions in flight, so stopping it leaves none of them
 // running. It reports false when none was left to stop.
 func (r *Registry) Cancel(q Query) bool {
+	return r.CancelCause(q, nil)
+}
+
+// CancelCause is Cancel with an explicit cause for the executions it stops; a
+// nil cause falls back to each handle's default cause.
+func (r *Registry) CancelCause(q Query, cause error) bool {
 	cancelled := false
 	for _, handle := range r.matching(q) {
 		// A subagent that has already finished is not reported as cancelled.
 		if handle.IsDone() {
 			continue
 		}
-		if handle.Cancel() {
+		if cause != nil {
+			if handle.CancelCause(cause) {
+				cancelled = true
+			}
+		} else if handle.Cancel() {
 			cancelled = true
 		}
 	}

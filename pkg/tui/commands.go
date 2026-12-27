@@ -2916,10 +2916,19 @@ func (c *commandController) stopBackgroundConversation(bg BackgroundConversation
 		canceler.CancelSessionRun(bg.SessionID)
 	}
 	for _, sub := range bg.Subagents {
-		c.session.CancelSubagent(SubagentControlQuery{
+		query := SubagentControlQuery{
 			TaskID: sub.TaskID,
 			RunID:  sub.RunID,
-		})
+		}
+		// The background conversation's own run is being stopped above; its
+		// subagents' teardown must not wake it back up as a user stop.
+		if stopper, ok := c.session.(interface {
+			cancelSubagent(SubagentControlQuery, bool) bool
+		}); ok {
+			stopper.cancelSubagent(query, false)
+		} else {
+			c.session.CancelSubagent(query)
+		}
 	}
 }
 

@@ -2324,8 +2324,45 @@ func TestFanoutCardShowsWhyTheCallFailed(t *testing.T) {
 		t.Fatalf("call error = %q, want %q", card.FanoutCallError, why)
 	}
 	painted := renderFanoutForTest(card)
-	if got := strings.TrimSpace(painted[1]); got != why {
-		t.Fatalf("first body line = %q, want the call error:\n%s", got, strings.Join(painted, "\n"))
+	if len(painted) < 2 || painted[1] != "  └ "+why {
+		t.Fatalf("first body line must be the corner plus the call error:\n%s", strings.Join(painted, "\n"))
+	}
+}
+
+// A failed subagent_close draws its header and then the call error on a body
+// row opening on "  └ ", like every other tool card's output block — never a
+// bare four-space line detached from the header.
+func TestFailedSubagentCloseCardDrawsCorner(t *testing.T) {
+	input := map[string]any{"task_id": "subagent-dead"}
+	var r Reducer
+	_ = r.Reduce(NewMessageMsg{Msg: subagentStepMessage("close-fail", tool.StepEvent{
+		Kind: tool.StepKindToolStarted, ToolName: "subagent_close", Input: input,
+	})})
+	card := lastFanoutFrame(t, r.Reduce(NewMessageMsg{Msg: subagentStepMessage("close-fail", tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, ToolName: "subagent_close", Input: input,
+		Error: "running subagent not found",
+	})}))
+	if card.Summary != "Failed to stop 1 task" {
+		t.Fatalf("summary = %q, want Failed to stop 1 task", card.Summary)
+	}
+	painted := renderFanoutForTest(card)
+	if len(painted) < 2 || painted[1] != "  └ running subagent not found" {
+		t.Fatalf("body must open with the └ corner:\n%s", strings.Join(painted, "\n"))
+	}
+
+	multi := renderFanoutForTest(Frame{
+		Kind: FrameFanout, Final: true, Summary: "Failed to stop 1 task",
+		FanoutCallStatus: "failed", FanoutCallError: "first reason\nsecond detail",
+	})
+	if len(multi) < 3 || multi[1] != "  └ first reason" || multi[2] != "    second detail" {
+		t.Fatalf("multi-line call error must keep continuation indent under the corner:\n%s", strings.Join(multi, "\n"))
+	}
+
+	empty := renderFanoutForTest(Frame{
+		Kind: FrameFanout, Final: true, Summary: "Listed 0 tasks", FanoutQuery: true,
+	})
+	if len(empty) < 2 || empty[1] != "  └ (no output)" {
+		t.Fatalf("empty body placeholder must also open with the └ corner:\n%s", strings.Join(empty, "\n"))
 	}
 }
 
@@ -3014,8 +3051,8 @@ func TestPlanReviewCardUsesTheDispatchVerbs(t *testing.T) {
 		t.Fatalf("call error = %q, want %q", failed.FanoutCallError, why)
 	}
 	painted := renderFanoutForTest(failed)
-	if got := strings.TrimSpace(painted[1]); got != why {
-		t.Fatalf("first body line = %q, want the error:\n%s", got, strings.Join(painted, "\n"))
+	if len(painted) < 2 || painted[1] != "  └ "+why {
+		t.Fatalf("first body line must be the corner plus the error:\n%s", strings.Join(painted, "\n"))
 	}
 }
 

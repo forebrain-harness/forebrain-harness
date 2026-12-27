@@ -5868,11 +5868,17 @@ func (r *Renderer) renderFanout(f Frame) {
 		owner(-1, strings.Count(headerLine, "\n")+1)
 	}
 	// The call's own failure sits under the header, above every task row: it
-	// belongs to no task, and a copy on each row would say it N times.
+	// belongs to no task, and a copy on each row would say it N times. Its
+	// first row opens on "  └ " like every tool card's body; later lines
+	// indent underneath it.
 	callErr := strings.TrimSpace(f.FanoutCallError)
 	if callErr != "" {
-		for _, line := range strings.Split(callErr, "\n") {
-			_, _ = fmt.Fprintln(r.out, "    "+strings.TrimRight(line, "\r"))
+		for i, line := range strings.Split(callErr, "\n") {
+			prefix := "    "
+			if i == 0 {
+				prefix = "  └ "
+			}
+			_, _ = fmt.Fprintln(r.out, prefix+strings.TrimRight(line, "\r"))
 			owner(-1, 1)
 		}
 	}
@@ -5882,7 +5888,7 @@ func (r *Renderer) renderFanout(f Frame) {
 		// call's error line already says everything — "(no output)" under it
 		// would be noise.
 		if f.Final && summary != "" && callErr == "" {
-			_, _ = fmt.Fprintln(r.out, "    "+toolNoOutputText)
+			_, _ = fmt.Fprintln(r.out, "  └ "+toolNoOutputText)
 			owner(-1, 1)
 		}
 		_, _ = fmt.Fprintln(r.out)
