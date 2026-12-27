@@ -2174,3 +2174,201 @@ func manifestEntriesOfKind(t *testing.T, manifest *InstructionManifest, kind str
 func tokenMarkerContents() string {
 	return " tokens truncated…"
 }
+
+// TestSummarySectionAccountingSplitsHeadingsAndPreamble pins the split: only a
+// column-0 `## ` opens a section, every line before the first one is the
+// preamble, `### ` subheadings and indented text stay with the section that is
+// open, names keep their case, and the heading line belongs to its section.
+func TestSummarySectionAccountingSplitsHeadingsAndPreamble(t *testing.T) {
+	lines := []string{
+		"v1 summary",
+		"written by consolidation",
+		"## User Profile",
+		"- tone: concise",
+		"### Subheading is not a section",
+		"  ## indented heading is body text",
+		"## User preferences",
+		"- no defensive code",
+		"## General Tips",
+		"",
+		"## what's in memory",
+		"### Older Memory Topics",
+		"   - an indented topic line",
+	}
+	want := []struct {
+		name string
+		from int
+		to   int
+	}{
+		{"preamble", 0, 2},
+		{"User Profile", 2, 6},
+		{"User preferences", 6, 8},
+		{"General Tips", 8, 10},
+		{"what's in memory", 10, 13},
+	}
+	sections := splitSummarySections(lines)
+	if len(sections) != len(want) {
+		t.Fatalf("sections = %d, want %d: %+v", len(sections), len(want), sections)
+	}
+	total := 0
+	for i, w := range want {
+		got := sections[i]
+		if got.name != w.name {
+			t.Fatalf("section %d name = %q, want %q", i, got.name, w.name)
+		}
+		if got.start != w.from || len(got.lines) != w.to-w.from {
+			t.Fatalf("section %d (%s) covers [%d,%d), want [%d,%d)", i, w.name, got.start, got.start+len(got.lines), w.from, w.to)
+		}
+		for j, line := range got.lines {
+			if line != lines[w.from+j] {
+				t.Fatalf("section %d line %d = %q, want %q", i, j, line, lines[w.from+j])
+			}
+		}
+		total += len(got.lines)
+	}
+	if total != len(lines) {
+		t.Fatalf("sections hold %d lines, want every one of the %d input lines", total, len(lines))
+	}
+
+	// Accounting the whole file counts each section's own lines, heading line
+	// included, with the same estimate the manifest's Tokens uses.
+	accounts := sectionTokenAccounts(lines, len(lines), len(lines))
+	if len(accounts) != len(want) {
+		t.Fatalf("full account sections = %d, want %d: %+v", len(accounts), len(want), accounts)
+	}
+	for i, w := range want {
+		account := accounts[i]
+		if account.Name != w.name || account.Lines != w.to-w.from {
+			t.Fatalf("account %d = %+v, want %q with %d lines", i, account, w.name, w.to-w.from)
+		}
+		if wantTokens := approxTokens(len(strings.Join(lines[w.from:w.to], "\n"))); account.Tokens != wantTokens {
+			t.Fatalf("account %d (%s) tokens = %d, want %d", i, w.name, account.Tokens, wantTokens)
+		}
+	}
+}
+
+// TestSummarySectionAccountingCountsVisibleHeadAndTail pins the manifest
+// account: each section reports only the lines the budget kept, in file order,
+// a section with no visible line is left out, and a section whose heading fell
+// into the gap still owns the tail lines it kept.
+func TestSummarySectionAccountingCountsVisibleHeadAndTail(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	var lines []string
+	lines = append(lines, "v1 summary", "written by consolidation")
+	addSection := func(heading, prefix string, count int) {
+		lines = append(lines, heading)
+		for i := 0; i < count; i++ {
+			lines = append(lines, fmt.Sprintf("%s item %02d %s", prefix, i, strings.Repeat("x", 80)))
+		}
+	}
+	addSection("## User Profile", "profile", 10)
+	addSection("## User preferences", "pref", 10)
+	addSection("## General Tips", "tip", 40)
+	addSection("## What's in Memory", "index", 20)
+	addSection("## Appendix", "app", 60)
+	writeSummary(t, roots.Scope(Scope{Kind: ScopeProject, Key: projectKey}), strings.Join(lines, "\n"))
+
+	_, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := manifestEntriesOfKind(t, manifest, RecallKindSummary)[0]
+
+	fullLines := map[string][]string{}
+	order := []string{}
+	for _, section := range splitSummarySections(lines) {
+		fullLines[section.name] = section.lines
+		order = append(order, section.name)
+	}
+	headCount, tailStart, _ := middleLines(lines, ReadPathProjectTokenBudget)
+	if headCount >= len(lines) || tailStart <= headCount {
+		t.Fatalf("fixture must force a middle cut: head=%d tail=%d lines=%d", headCount, tailStart, len(lines))
+	}
+	if len(entry.Gaps) != 1 {
+		t.Fatalf("a cut summary must record one gap: %+v", entry.Gaps)
+	}
+
+	visible := map[string]ManifestSection{}
+	for _, section := range entry.Sections {
+		visible[section.Name] = section
+	}
+	// Section order is the file's, minus the sections the cut hid entirely.
+	wantOrder := []string{"preamble", "User Profile", "User preferences", "General Tips", "Appendix"}
+	if len(entry.Sections) != len(wantOrder) {
+		t.Fatalf("visible sections = %+v, want %v", entry.Sections, wantOrder)
+	}
+	for i, name := range wantOrder {
+		if entry.Sections[i].Name != name {
+			t.Fatalf("visible section %d = %q, want %q: %+v", i, entry.Sections[i].Name, name, entry.Sections)
+		}
+	}
+	if _, ok := visible["What's in Memory"]; ok {
+		t.Fatalf("a section with no visible line must be left out: %+v", entry.Sections)
+	}
+	// The head keeps the first two sections whole, cuts the third; the last
+	// section comes back through the tail with its heading hidden.
+	for _, name := range []string{"preamble", "User Profile", "User preferences"} {
+		if got, want := visible[name].Lines, len(fullLines[name]); got != want {
+			t.Fatalf("%s visible lines = %d, want all %d", name, got, want)
+		}
+	}
+	for _, name := range []string{"General Tips", "Appendix"} {
+		got, want := visible[name].Lines, len(fullLines[name])
+		if got <= 0 || got >= want {
+			t.Fatalf("%s visible lines = %d, want a partial cut of %d", name, got, want)
+		}
+	}
+	sum := 0
+	for _, section := range entry.Sections {
+		if section.Tokens <= 0 {
+			t.Fatalf("visible section %s has %d tokens", section.Name, section.Tokens)
+		}
+		sum += section.Lines
+	}
+	if want := headCount + (len(lines) - tailStart); sum != want {
+		t.Fatalf("visible lines across sections = %d, want head + tail = %d", sum, want)
+	}
+	// A section kept whole reports the whole section's tokens.
+	if got, want := visible["User Profile"].Tokens, approxTokens(len(strings.Join(fullLines["User Profile"], "\n"))); got != want {
+		t.Fatalf("User Profile tokens = %d, want %d", got, want)
+	}
+	if len(order) != 6 {
+		t.Fatalf("fixture sections = %v, want preamble plus five headings", order)
+	}
+}
+
+// TestManifestSectionsFieldStaysOutOfTheAPI pins the boundary: section
+// accounting rides on the manifest entry only. The collector maps a manifest
+// entry onto RecalledEntry field by field, so a manifest carrying sections
+// still yields a MemoryRecall whose JSON has no "sections" key anywhere.
+func TestManifestSectionsFieldStaysOutOfTheAPI(t *testing.T) {
+	ctx, _, collector, projectKey := newRecallFixture(t)
+	manifest := &InstructionManifest{Entries: []ManifestEntry{{
+		Scope:  string(ScopeProject),
+		Path:   "memory_summary.md",
+		Kind:   RecallKindSummary,
+		Source: RecallSourceInjected,
+		Tokens: 9,
+		Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{
+			{Number: 1, Text: "## User Profile"},
+			{Number: 2, Text: "- tone: concise"},
+		}},
+		Sections: []ManifestSection{{Name: "User Profile", Tokens: 9, Lines: 2}},
+	}}}
+	freezeManifest(t, collector.store, "s-main", "rct0|"+projectKey, "instruction bytes", manifest)
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one summary entry: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	encoded, err := json.Marshal(recall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "sections") {
+		t.Fatalf("manifest section accounting leaked into the API: %s", encoded)
+	}
+}

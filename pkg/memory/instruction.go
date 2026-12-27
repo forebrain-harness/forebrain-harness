@@ -349,6 +349,77 @@ func snapshotLinesOf(lines []RecallSnapshotLine) []string {
 	return out
 }
 
+// summarySection is one `## `-delimited section of a summary: the heading's
+// text, the index of its first line in the input, and every line it owns,
+// heading line included.
+type summarySection struct {
+	name  string
+	start int
+	lines []string
+}
+
+// summarySectionHeading reports whether a summary line opens a section and, if
+// so, its name. Only a `## ` at column 0 is a section heading: the lines come
+// from numberedLines, which trims the file as a whole and leaves indentation
+// inside it alone, so an indented `## ` is body text and a `### ` subheading
+// belongs to the section that is open. The name is the heading's text with its
+// `## ` prefix dropped, case preserved.
+func summarySectionHeading(line string) (string, bool) {
+	rest, found := strings.CutPrefix(line, "## ")
+	if !found {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+// splitSummarySections groups summary lines by their column-0 `## ` headings,
+// in file order. Every line before the first heading belongs to a section
+// named "preamble"; each heading opens the section it names and owns its own
+// heading line. No line is dropped or moved: the sections partition the input.
+func splitSummarySections(lines []string) []summarySection {
+	var sections []summarySection
+	for i, line := range lines {
+		if name, isHeading := summarySectionHeading(line); isHeading {
+			sections = append(sections, summarySection{name: name, start: i})
+		} else if len(sections) == 0 {
+			sections = append(sections, summarySection{name: "preamble", start: i})
+		}
+		last := len(sections) - 1
+		sections[last].lines = append(sections[last].lines, line)
+	}
+	return sections
+}
+
+// sectionTokenAccounts accounts, per section, the lines selected by
+// middleLines' cut — the head lines before headCount plus the tail lines from
+// tailStart — as one ManifestSection each, in file order: the estimated tokens
+// of its selected lines joined as rendered (no line-number prefix), and how
+// many of its lines are selected. A section with no selected line is left out,
+// so the list reads as what the model saw rather than as the file's outline.
+// Passing (len(lines), len(lines)) selects everything and accounts the whole
+// file.
+func sectionTokenAccounts(lines []string, headCount, tailStart int) []ManifestSection {
+	selected := func(i int) bool { return i < headCount || i >= tailStart }
+	var accounts []ManifestSection
+	for _, section := range splitSummarySections(lines) {
+		var kept []string
+		for offset, line := range section.lines {
+			if selected(section.start + offset) {
+				kept = append(kept, line)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		accounts = append(accounts, ManifestSection{
+			Name:   section.name,
+			Tokens: approxTokens(len(strings.Join(kept, "\n"))),
+			Lines:  len(kept),
+		})
+	}
+	return accounts
+}
+
 // readSummaryWithManifest renders one scope's summary the model is injected:
 // visible lines under their absolute file numbers, plus the manifest entry
 // that records exactly those lines.
@@ -373,7 +444,9 @@ func readSummaryWithManifest(root Root, scope ScopeKind, budget int) (string, *M
 	if scope == ScopeGlobal {
 		scopePath = "global/" + scopePath
 	}
-	return content, summaryManifestEntry(scope, scopePath, lines, lineOffset, headCount, tailStart, snapshot), nil
+	entry := summaryManifestEntry(scope, scopePath, lines, lineOffset, headCount, tailStart, snapshot)
+	entry.Sections = sectionTokenAccounts(lines, headCount, tailStart)
+	return content, entry, nil
 }
 
 // renderCaptureSection renders the write half. Unlike recall it does not depend

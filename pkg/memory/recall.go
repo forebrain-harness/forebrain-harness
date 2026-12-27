@@ -181,14 +181,27 @@ type InstructionManifest struct {
 // line range — internal accounting for citation validation, never an exposed
 // truncation marker.
 type ManifestEntry struct {
-	Scope    string          `json:"scope"`
-	Path     string          `json:"path"`
-	Kind     string          `json:"kind"`
-	Source   string          `json:"source"`
-	Tokens   int             `json:"tokens"`
-	Excerpt  string          `json:"excerpt,omitempty"`
-	Snapshot *RecallSnapshot `json:"snapshot,omitempty"`
-	Gaps     []ManifestGap   `json:"gaps,omitempty"`
+	Scope    string            `json:"scope"`
+	Path     string            `json:"path"`
+	Kind     string            `json:"kind"`
+	Source   string            `json:"source"`
+	Tokens   int               `json:"tokens"`
+	Excerpt  string            `json:"excerpt,omitempty"`
+	Snapshot *RecallSnapshot   `json:"snapshot,omitempty"`
+	Gaps     []ManifestGap     `json:"gaps,omitempty"`
+	Sections []ManifestSection `json:"sections,omitempty"`
+}
+
+// ManifestSection is one summary section's token account of what the budget
+// kept: the heading's text without its leading "## ", the estimated tokens of
+// the visible lines it owns as rendered (unprefixed), and how many of its lines
+// are visible. The heading line itself belongs to its section. It is manifest
+// accounting only — the collector maps ManifestEntry onto RecalledEntry field
+// by field, so nothing here reaches the API.
+type ManifestSection struct {
+	Name   string `json:"name"`
+	Tokens int    `json:"tokens"`
+	Lines  int    `json:"lines"`
 }
 
 // ManifestGap is one hidden absolute line range [FromLine, ToLine].
