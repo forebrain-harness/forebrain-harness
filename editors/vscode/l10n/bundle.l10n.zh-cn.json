@@ -52,6 +52,7 @@
   "Forebrain wants to read the browser": "Forebrain 要读取你的浏览器",
   "Forebrain wants to read saved output": "Forebrain 要读取已保存的输出",
   "Forebrain wants to read this file": "Forebrain 要读取这个文件",
+  "Forebrain wants to record the memories this answer used": "Forebrain 要记录这次回答使用的记忆",
   "Forebrain wants to run JavaScript in the page": "Forebrain 要在页面里运行 JavaScript",
   "Forebrain wants to run this command": "Forebrain 要运行这条命令",
   "Forebrain wants to run this command with full access": "Forebrain 要以完全访问运行这条命令",
