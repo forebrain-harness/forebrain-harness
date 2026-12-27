@@ -1,0 +1,1132 @@
+// recall.go is the session memory-recall view: the shared types plans 585
+// (TUI) and 586 (Web/VS Code) render, the one path normalizer every recall
+// surface shares, and the collector that aggregates one session tree's
+// injected memory, memory tool reads, generic memory-file reads and structured
+// citations out of persisted rows alone.
+//
+// The collector never reads a live memory file at request time — every
+// snapshot it returns was captured when the memory entered the model context
+// (the frozen instruction manifest, or the tool result itself). A citation
+// whose path never entered the recalled set is a fabrication: it is dropped
+// internally and produces no field, no error and no UI branch.
+package memory
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+)
+
+// MemoryRecall is one session tree's recall view: what entered the model
+// context (Recalled), what the model said it used (Cited — already filtered
+// against the recalled set), the counts a surface summarizes, and the
+// sessions the view was aggregated from. The JSON shape is fixed: plans 585
+// and 586 are written against it.
+type MemoryRecall struct {
+	Recalled []RecalledEntry  `json:"recalled"`
+	Cited    []CitationRecord `json:"cited"`
+	Counts   RecallCounts     `json:"counts"`
+	Sessions []SessionRef     `json:"sessions"`
+}
+
+// RecallCounts summarizes the two lists. CitedPercent is an integer 0-100
+// (round(100·cited/recalled), half away from zero; 0 when nothing was
+// recalled). There is deliberately no "cited but not in this recall" count:
+// out-of-set citations are dropped before the response is built.
+type RecallCounts struct {
+	Recalled     int `json:"recalled"`
+	Cited        int `json:"cited"`
+	CitedPercent int `json:"cited_percent"`
+}
+
+// RecalledEntry is one memory artifact that entered a session tree's model
+// context. Scope/Path identify it (the same normalization every recall source
+// goes through); Kind and Source say what it is and how it arrived; FirstSeen
+// is the earliest recorded arrival; Snapshot holds the source lines exactly as
+// they were visible to the model (post-budget, absolute file line numbers,
+// gaps removed). A truncated entry carries no marker — it counts as recalled
+// like any other.
+type RecalledEntry struct {
+	ID        string          `json:"id"`
+	Scope     string          `json:"scope"`
+	Path      string          `json:"path"`
+	Kind      string          `json:"kind"`
+	Source    string          `json:"source"`
+	FirstSeen RecallFirstSeen `json:"first_seen"`
+	Tokens    int             `json:"tokens"`
+	Excerpt   string          `json:"excerpt,omitempty"`
+	Snapshot  *RecallSnapshot `json:"snapshot,omitempty"`
+}
+
+// RecallFirstSeen is when and where a memory first entered context. Agent is
+// "main" for the requested session and "subagent" for any descendant.
+type RecallFirstSeen struct {
+	At        string `json:"at"`
+	SessionID string `json:"session_id"`
+	Agent     string `json:"agent"`
+}
+
+// RecallSnapshotLine is one source line with its absolute file number.
+type RecallSnapshotLine struct {
+	Number int    `json:"number"`
+	Text   string `json:"text"`
+}
+
+// RecallSnapshot holds post-budget visible source lines. Lines are absolute
+// file numbers, so a middle budget cut shows up as a jump between consecutive
+// numbers rather than as any exposed truncation marker.
+type RecallSnapshot struct {
+	StartLine int                  `json:"start_line"`
+	Lines     []RecallSnapshotLine `json:"lines"`
+}
+
+// CitationWindow is the source window a citation names, intersected with the
+// recalled snapshot: only lines the model actually saw, with their absolute
+// file numbers.
+type CitationWindow struct {
+	StartLine int                  `json:"start_line"`
+	EndLine   int                  `json:"end_line"`
+	Lines     []RecallSnapshotLine `json:"lines"`
+}
+
+// CitationRecord is one distinct (path, range, note) citation per citing
+// session. Available=false means the cited position cannot be vouched for from
+// the recalled snapshot — the record stays, UnavailableReason says why, no
+// window is fabricated, and the surface falls back honestly.
+type CitationRecord struct {
+	RecalledID        string          `json:"recalled_id"`
+	Path              string          `json:"path"`
+	LineStart         int             `json:"line_start"`
+	LineEnd           int             `json:"line_end"`
+	Note              string          `json:"note"`
+	At                string          `json:"at"`
+	SessionID         string          `json:"session_id"`
+	Agent             string          `json:"agent"`
+	Window            *CitationWindow `json:"window,omitempty"`
+	Available         bool            `json:"available"`
+	UnavailableReason string          `json:"unavailable_reason,omitempty"`
+}
+
+// SessionRef names one session the view was aggregated over.
+type SessionRef struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
+	Name string `json:"name,omitempty"`
+}
+
+// Recall scope/kind/source vocabulary. One spelling, shared with the manifest
+// writer and the collector, so nothing drifts.
+const (
+	RecallScopeProject = "project"
+	RecallScopeGlobal  = "global"
+
+	RecallKindSummary = "summary"
+	RecallKindNote    = "note"
+	RecallKindFile    = "file"
+
+	RecallSourceInjected = "injected"
+	RecallSourceRead     = "read"
+	RecallSourceSearch   = "search"
+
+	RecallAgentMain     = "main"
+	RecallAgentSubagent = "subagent"
+
+	RecallRoleMain     = "main"
+	RecallRoleSubagent = "subagent"
+)
+
+// MemoryInstructionStateKey is the fb_session_prompt_state key prefix of the
+// frozen memory instruction. pkg/run freezes under it; the collector lists
+// by it. The manifest rides on a sibling row whose key is this prefix plus the
+// freeze's variant key plus MemoryInstructionManifestSuffix.
+const MemoryInstructionStateKey = "memory_instruction"
+
+// MemoryInstructionManifestSuffix ends the manifest row's key.
+const MemoryInstructionManifestSuffix = "|manifest"
+
+// Collector bounds. Everything the collector stores or returns is bounded by
+// these constants; the model-facing artifacts they trim (a 20k-token read, a
+// wide grep) were larger than any surface renders anyway.
+const (
+	// RecallMaxSnapshotLines caps one entry's stored snapshot.
+	RecallMaxSnapshotLines = 500
+	// RecallMaxLineRunes caps one snapshot line; the tail is replaced by an
+	// ellipsis so a stored line is never a megabyte-scale string.
+	RecallMaxLineRunes = 2000
+	// RecallExcerptMaxRunes caps an entry's excerpt line.
+	RecallExcerptMaxRunes = 240
+	// RecallMaxSessions caps the session-tree BFS: a tree wider than this is
+	// truncated, not unbounded.
+	RecallMaxSessions = 200
+)
+
+// InstructionManifest is the structured record of one frozen memory
+// instruction: what it actually injected, line by line, after budgets. It is
+// persisted next to the instruction row (never inside it — the instruction's
+// bytes are prompt-cache state) and read back by the collector.
+type InstructionManifest struct {
+	Entries []ManifestEntry `json:"entries"`
+}
+
+// ManifestEntry is one injected artifact: a project/global summary or a
+// pending note that survived the budgets. Gaps record a middle budget cut as
+// the hidden absolute line range — internal accounting for citation
+// validation, never an exposed truncation marker.
+type ManifestEntry struct {
+	Scope    string          `json:"scope"`
+	Path     string          `json:"path"`
+	Kind     string          `json:"kind"`
+	Source   string          `json:"source"`
+	Tokens   int             `json:"tokens"`
+	Excerpt  string          `json:"excerpt,omitempty"`
+	Snapshot *RecallSnapshot `json:"snapshot,omitempty"`
+	Gaps     []ManifestGap   `json:"gaps,omitempty"`
+}
+
+// ManifestGap is one hidden absolute line range [FromLine, ToLine].
+type ManifestGap struct {
+	FromLine int `json:"from_line"`
+	ToLine   int `json:"to_line"`
+}
+
+// NormalizeMemoryPath resolves one raw path against an agent's memory roots
+// into (scope, normalized path) — the one alias map behind manifests, tool
+// results and citation matching. Accepted forms: project-relative
+// (`MEMORY.md`, `extensions/ad_hoc/notes/<file>.md`), `global/`-prefixed,
+// absolute paths under either scope's memory root, and the
+// `projects/<key>/...` alias for the session's own project. `./`, backslash
+// and duplicate-slash forms are cleaned; case is preserved and `global/` is
+// kept. ok=false for anything else — the caller skips it, never guesses.
+func NormalizeMemoryPath(roots Roots, projectKey, raw string) (scope ScopeKind, path string, ok bool) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if trimmed == "" {
+		return "", "", false
+	}
+	projectRoot, globalRoot := scopeMemoryRoots(roots, projectKey)
+	if strings.HasPrefix(trimmed, "/") {
+		// Absolute: containment under one of the two roots decides the scope.
+		// projects/<key> under the memories base is the same file as the
+		// project root's copy — the alias form of the layout comment.
+		base := roots.Base()
+		switch {
+		case projectRoot != nil && underDir(trimmed, projectRoot.MemoryRoot):
+			return ScopeProject, relSlash(projectRoot.MemoryRoot, trimmed), true
+		case underDir(trimmed, globalRoot.MemoryRoot):
+			return ScopeGlobal, relSlash(globalRoot.MemoryRoot, trimmed), true
+		case underDir(trimmed, base) && projectKey != "":
+			rel := relSlash(base, trimmed)
+			if rest, found := cutDirAlias(rel, "projects", projectKey); found {
+				return ScopeProject, rest, true
+			}
+			return "", "", false
+		default:
+			return "", "", false
+		}
+	}
+	cleaned := pathClean(trimmed)
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "../") || cleaned == ".." || strings.HasPrefix(cleaned, "/") {
+		return "", "", false
+	}
+	if rest, found := cutDirAlias(cleaned, "global", ""); found {
+		if rest == "" {
+			return "", "", false
+		}
+		return ScopeGlobal, rest, true
+	}
+	if projectKey != "" {
+		if rest, found := cutDirAlias(cleaned, "projects", projectKey); found && rest != "" {
+			return ScopeProject, rest, true
+		}
+	}
+	// A projects/... path that did not match this session's key names another
+	// scope's tree, not a file of this project — never guessed into a
+	// project-relative file.
+	if _, found := cutDirAlias(cleaned, "projects", ""); found {
+		return "", "", false
+	}
+	// Everything else is project-relative by the memories_* tools' addressing.
+	return ScopeProject, cleaned, true
+}
+
+// underDir reports whether path is root itself or lives under it.
+func underDir(path, root string) bool {
+	root = strings.TrimSuffix(root, "/")
+	return path == root || strings.HasPrefix(path, root+"/")
+}
+
+// relSlash returns path relative to root as a slash path, cleaned.
+func relSlash(root, path string) string {
+	rel := strings.TrimPrefix(strings.TrimPrefix(path, strings.TrimSuffix(root, "/")), "/")
+	return pathClean(rel)
+}
+
+// cutDirAlias strips a leading "<dir>/" (and, when key is non-empty, the
+// following "<key>/") segment pair from a cleaned slash path.
+func cutDirAlias(cleaned, dir, key string) (string, bool) {
+	rest, found := strings.CutPrefix(cleaned, dir+"/")
+	if !found {
+		if cleaned != dir {
+			return "", false
+		}
+		rest = ""
+	}
+	if key == "" {
+		return rest, true
+	}
+	alias, found := strings.CutPrefix(rest, key+"/")
+	if !found {
+		return "", false
+	}
+	return alias, true
+}
+
+// pathClean normalizes a slash path: `.` segments, `./` prefixes and
+// duplicate slashes collapse; case is preserved.
+func pathClean(p string) string {
+	segments := strings.Split(p, "/")
+	out := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		switch segment {
+		case "", ".":
+			continue
+		default:
+			out = append(out, segment)
+		}
+	}
+	return strings.Join(out, "/")
+}
+
+// RecallKindForPath classifies a normalized memory path: the injected summary,
+// an ad-hoc note, or any other memory file.
+func RecallKindForPath(path string) string {
+	switch {
+	case path == "memory_summary.md":
+		return RecallKindSummary
+	case strings.HasPrefix(path, AdHocNotesDir+"/"):
+		return RecallKindNote
+	default:
+		return RecallKindFile
+	}
+}
+
+// snapshotFromLines builds a bounded snapshot from consecutive source lines
+// starting at startLine. Lines longer than RecallMaxLineRunes are cut with an
+// ellipsis; past RecallMaxSnapshotLines lines the snapshot stops (a citation
+// naming a line beyond the cap validates against nothing and reports
+// unavailable — honest, never fabricated).
+func snapshotFromLines(startLine int, lines []string) *RecallSnapshot {
+	if len(lines) == 0 {
+		return nil
+	}
+	capped := make([]RecallSnapshotLine, 0, len(lines))
+	for i, text := range lines {
+		if len(capped) >= RecallMaxSnapshotLines {
+			break
+		}
+		capped = append(capped, RecallSnapshotLine{Number: startLine + i, Text: clipLine(text)})
+	}
+	return &RecallSnapshot{StartLine: capped[0].Number, Lines: capped}
+}
+
+// snapshotBounds returns the first and last absolute line numbers of a
+// snapshot; false when it is nil or empty.
+func snapshotBounds(snapshot *RecallSnapshot) (int, int, bool) {
+	if snapshot == nil || len(snapshot.Lines) == 0 {
+		return 0, 0, false
+	}
+	return snapshot.Lines[0].Number, snapshot.Lines[len(snapshot.Lines)-1].Number, true
+}
+
+// clipLine caps one line's runes.
+func clipLine(text string) string {
+	runes := []rune(text)
+	if len(runes) <= RecallMaxLineRunes {
+		return text
+	}
+	return string(runes[:RecallMaxLineRunes]) + "…"
+}
+
+// excerptOf is an entry's one-line excerpt: its first non-empty snapshot line,
+// clipped.
+func excerptOf(lines []string) string {
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		return clipLine(trimmed)
+	}
+	return ""
+}
+
+// rfc3339 formats stored unix seconds the gateway's convention: RFC3339 UTC.
+func rfc3339(seconds int64) string {
+	if seconds <= 0 {
+		return ""
+	}
+	return time.Unix(seconds, 0).UTC().Format(time.RFC3339)
+}
+
+// RecallCollector aggregates one session tree's memory recall out of persisted
+// rows: the frozen instruction manifests, the persisted tool calls and
+// results, and the structured citations plan 583 stores on assistant messages.
+// Both surfaces — the gateway handler and the TUI — run this one collector, so
+// the numbers cannot drift between them.
+type RecallCollector struct {
+	store *state.SessionStore
+	roots Roots
+}
+
+// NewRecallCollector builds the collector over one primary agent's session
+// store and memory roots. roots must be the agent's own (ResolveRootsForAgent),
+// never the shared home.
+func NewRecallCollector(store *state.SessionStore, roots Roots) (*RecallCollector, error) {
+	if store == nil || store.DB() == nil {
+		return nil, fmt.Errorf("recall collector needs a session store")
+	}
+	if strings.TrimSpace(roots.workspaceRoot) == "" {
+		return nil, fmt.Errorf("recall collector needs the agent's memory roots")
+	}
+	return &RecallCollector{store: store, roots: roots}, nil
+}
+
+// Collect returns the recall view of sessionID's tree: the session itself as
+// "main" plus every descendant found by a breadth-first walk over
+// fb_sessions.parent_session_id, same primary agent only.
+func (c *RecallCollector) Collect(ctx context.Context, sessionID string) (*MemoryRecall, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return &MemoryRecall{Recalled: []RecalledEntry{}, Cited: []CitationRecord{}, Sessions: []SessionRef{}}, nil
+	}
+	owned, err := c.store.HasSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, fmt.Errorf("%w: %s", state.ErrSessionNotOwned, sessionID)
+	}
+	cwd, _, _, err := c.store.SessionWorkingDir(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	projectKey := ProjectKey(cwd)
+
+	tree, err := c.sessionTree(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	merged := make(map[string]*recalledSeed)
+	var citations []citationSeed
+	for _, node := range tree {
+		records, sessionCitations, err := c.collectSession(ctx, node, projectKey)
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range records {
+			mergeRecalled(merged, record)
+		}
+		citations = append(citations, sessionCitations...)
+	}
+
+	recall := &MemoryRecall{
+		Recalled: []RecalledEntry{},
+		Cited:    []CitationRecord{},
+		Sessions: sessionRefs(tree),
+	}
+	entries := sortedRecalled(merged)
+	for _, entry := range entries {
+		recall.Recalled = append(recall.Recalled, entry)
+	}
+	byName := make(map[string]RecalledEntry, len(entries))
+	for _, entry := range entries {
+		byName[entry.Scope+"|"+entry.Path] = entry
+	}
+	c.matchCitations(citations, projectKey, byName)
+	recall.Cited = filterCitations(citations, entries)
+	recall.Counts = countsOf(len(recall.Recalled), recall.Cited)
+	return recall, nil
+}
+
+// sessionNode is one session in the walk: its id, its role in the tree and its
+// row title (a subagent's persisted name, when one exists).
+type sessionNode struct {
+	id    string
+	role  string
+	title string
+}
+
+// sessionTree enumerates the session's tree breadth-first, same agent only
+// (ListChildSessions filters on the store's agent). Bounded by
+// RecallMaxSessions; a cycle-safe visited set guards a malformed tree.
+func (c *RecallCollector) sessionTree(ctx context.Context, rootID string) ([]sessionNode, error) {
+	tree := []sessionNode{{id: rootID, role: RecallRoleMain}}
+	visited := map[string]bool{rootID: true}
+	for i := 0; i < len(tree) && len(tree) < RecallMaxSessions; i++ {
+		children, err := c.store.ListChildSessions(ctx, tree[i].id)
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			if visited[child.ID] || len(tree) >= RecallMaxSessions {
+				continue
+			}
+			visited[child.ID] = true
+			tree = append(tree, sessionNode{id: child.ID, role: RecallRoleSubagent, title: strings.TrimSpace(child.Title)})
+		}
+	}
+	return tree, nil
+}
+
+// sessionRefs carries the walked sessions into the response.
+func sessionRefs(tree []sessionNode) []SessionRef {
+	refs := make([]SessionRef, 0, len(tree))
+	for _, node := range tree {
+		ref := SessionRef{ID: node.id, Role: node.role}
+		if node.role == RecallRoleSubagent && node.title != "" {
+			ref.Name = node.title
+		}
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+// recalledSeed is the merge key's value: the entry being built plus the raw
+// first-seen instant used to keep the earliest arrival.
+type recalledSeed struct {
+	entry RecalledEntry
+	at    int64
+}
+
+// mergeRecalled keeps one entry per normalized (scope, path); the earliest
+// arrival wins first-seen and its source. A duplicate read of the same file
+// never grows the recalled total.
+func mergeRecalled(merged map[string]*recalledSeed, record recalledSeed) {
+	name := record.entry.Scope + "|" + record.entry.Path
+	existing, ok := merged[name]
+	if !ok {
+		merged[name] = &record
+		return
+	}
+	if record.at > 0 && (existing.at <= 0 || record.at < existing.at) {
+		existing.entry.FirstSeen = record.entry.FirstSeen
+		existing.entry.Source = record.entry.Source
+		existing.entry.Kind = record.entry.Kind
+		existing.entry.Tokens = record.entry.Tokens
+		existing.entry.Excerpt = record.entry.Excerpt
+		existing.entry.Snapshot = record.entry.Snapshot
+		existing.at = record.at
+	}
+}
+
+// sortedRecalled finalizes entries: deterministic order (scope, path) and
+// stable response ids off that order.
+func sortedRecalled(merged map[string]*recalledSeed) []RecalledEntry {
+	seeds := make([]*recalledSeed, 0, len(merged))
+	for _, seed := range merged {
+		seeds = append(seeds, seed)
+	}
+	sort.Slice(seeds, func(i, j int) bool {
+		if seeds[i].entry.Scope != seeds[j].entry.Scope {
+			return seeds[i].entry.Scope < seeds[j].entry.Scope
+		}
+		return seeds[i].entry.Path < seeds[j].entry.Path
+	})
+	entries := make([]RecalledEntry, 0, len(seeds))
+	for i, seed := range seeds {
+		seed.entry.ID = "r" + strconv.Itoa(i+1)
+		entries = append(entries, seed.entry)
+	}
+	return entries
+}
+
+// collectSession gathers one session's contributions: its manifest rows and
+// its persisted messages.
+func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, projectKey string) ([]recalledSeed, []citationSeed, error) {
+	records, err := c.collectManifests(ctx, node)
+	if err != nil {
+		return nil, nil, err
+	}
+	messages, err := c.store.ListAllMessages(ctx, node.id, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var citations []citationSeed
+	results := toolResultsOf(messages)
+	for _, msg := range messages {
+		agent := RecallAgentSubagent
+		if node.role == RecallRoleMain {
+			agent = RecallAgentMain
+		}
+		parsed, ok := state.ParseMessage(msg.Role, msg.Content, msg.PartsJSON)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(parsed.Role) == llm.RoleAssistant {
+			citations = append(citations, citationsOfMessage(parsed, msg.CreatedAt, node, agent)...)
+			for _, call := range parsed.ToolCalls {
+				records = append(records, c.recordOfToolCall(ctx, node, projectKey, agent, call, results[call.ID], msg.CreatedAt)...)
+			}
+		}
+	}
+	return records, citations, nil
+}
+
+// collectManifests reads the session's frozen instruction manifests and turns
+// every entry into an injected-recall record. The manifest row's updated_at is
+// the freeze instant — when the content entered context.
+func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode) ([]recalledSeed, error) {
+	rows, err := c.store.ListSessionPromptStateByPrefix(ctx, node.id, MemoryInstructionStateKey+"|")
+	if err != nil {
+		return nil, err
+	}
+	var records []recalledSeed
+	for _, row := range rows {
+		if !strings.HasSuffix(row.Key, MemoryInstructionManifestSuffix) {
+			continue // the instruction row itself: bytes, not entries
+		}
+		var manifest InstructionManifest
+		if err := json.Unmarshal([]byte(row.Value), &manifest); err != nil {
+			continue // a row the writer never wrote: skip, not guess
+		}
+		for _, entry := range manifest.Entries {
+			scope := entry.Scope
+			path := entry.Path
+			if scope == "" || path == "" {
+				continue
+			}
+			lines := make([]string, 0, len(entry.Snapshot.Lines))
+			for _, line := range entry.Snapshot.Lines {
+				lines = append(lines, line.Text)
+			}
+			records = append(records, recalledSeed{
+				entry: RecalledEntry{
+					Scope:  scope,
+					Path:   path,
+					Kind:   entry.Kind,
+					Source: entry.Source,
+					FirstSeen: RecallFirstSeen{
+						At:        rfc3339(row.UpdatedAt),
+						SessionID: node.id,
+						Agent:     agentOfRole(node.role),
+					},
+					Tokens:   entry.Tokens,
+					Excerpt:  entry.Excerpt,
+					Snapshot: boundedSnapshot(entry.Snapshot),
+				},
+				at: row.UpdatedAt,
+			})
+		}
+	}
+	return records, nil
+}
+
+// agentOfRole maps the tree role to the response's agent vocabulary.
+func agentOfRole(role string) string {
+	if role == RecallRoleMain {
+		return RecallAgentMain
+	}
+	return RecallAgentSubagent
+}
+
+// boundedSnapshot caps a stored snapshot to the collector's limits (the
+// manifest writer already bounds its own; this guards rows from other eras).
+func boundedSnapshot(snapshot *RecallSnapshot) *RecallSnapshot {
+	if snapshot == nil || len(snapshot.Lines) == 0 {
+		return nil
+	}
+	if len(snapshot.Lines) <= RecallMaxSnapshotLines {
+		return snapshot
+	}
+	lines := make([]string, 0, RecallMaxSnapshotLines)
+	for _, line := range snapshot.Lines[:RecallMaxSnapshotLines] {
+		lines = append(lines, line.Text)
+	}
+	return snapshotFromLines(snapshot.Lines[0].Number, lines)
+}
+
+// toolResultsOf maps tool_call_id → result text for one session's transcript.
+func toolResultsOf(messages []state.Message) map[string]string {
+	results := make(map[string]string)
+	for _, msg := range messages {
+		if strings.TrimSpace(msg.Role) != llm.RoleTool {
+			continue
+		}
+		parsed, ok := state.ParseMessage(msg.Role, msg.Content, msg.PartsJSON)
+		if !ok || strings.TrimSpace(parsed.ToolCallID) == "" {
+			continue
+		}
+		text := parsed.TextContent()
+		if text != "" {
+			results[parsed.ToolCallID] = text
+		}
+	}
+	return results
+}
+
+// recordOfToolCall turns one persisted tool call into recall records. Only
+// reads and searches of memory count: memories_list shows paths, not content,
+// and is explicitly not a recalled entry.
+func (c *RecallCollector) recordOfToolCall(ctx context.Context, node sessionNode, projectKey string, agent string, call llm.ToolCall, result string, at int64) []recalledSeed {
+	name := strings.TrimSpace(call.Function.Name)
+	switch name {
+	case "memories_read":
+		return c.recordMemoryRead(node, projectKey, agent, call.Function.Arguments, result, at)
+	case "memories_search":
+		return c.recordMemorySearch(node, projectKey, agent, result, at)
+	case "read_file":
+		return c.recordFileRead(ctx, node, projectKey, agent, call.Function.Arguments, result, at)
+	case "shell":
+		return c.recordShellGrep(ctx, node, projectKey, agent, call.Function.Arguments, result, at)
+	default:
+		return nil
+	}
+}
+
+// seed is the shared constructor for one tool-sourced recall record.
+func (c *RecallCollector) seed(node sessionNode, agent string, scope ScopeKind, path, source string, at int64, contentLines []string, contentStart int) recalledSeed {
+	kind := RecallKindForPath(path)
+	return recalledSeed{
+		entry: RecalledEntry{
+			Scope:  string(scope),
+			Path:   path,
+			Kind:   kind,
+			Source: source,
+			FirstSeen: RecallFirstSeen{
+				At:        rfc3339(at),
+				SessionID: node.id,
+				Agent:     agent,
+			},
+			Tokens:   approxTokens(len(strings.Join(contentLines, "\n"))),
+			Excerpt:  excerptOf(contentLines),
+			Snapshot: snapshotFromLines(contentStart, contentLines),
+		},
+		at: at,
+	}
+}
+
+// recordMemoryRead folds a memories_read result: the response's own path and
+// start line anchor the content the model saw.
+func (c *RecallCollector) recordMemoryRead(node sessionNode, projectKey string, agent, args, result string, at int64) []recalledSeed {
+	var response struct {
+		Path            string `json:"path"`
+		StartLineNumber int    `json:"start_line_number"`
+		Content         string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(result), &response); err != nil || response.Content == "" {
+		return nil
+	}
+	// The result's own path is what the model was shown; prefer it when it
+	// normalizes (retryMemoryPath may have resolved a different alias than
+	// the argument named).
+	scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, response.Path)
+	if !ok {
+		scope, path, ok = NormalizeMemoryPath(c.roots, projectKey, readArgPath(args))
+	}
+	if !ok {
+		return nil
+	}
+	lines := strings.Split(response.Content, "\n")
+	return []recalledSeed{c.seed(node, agent, scope, path, RecallSourceRead, at, lines, response.StartLineNumber)}
+}
+
+// recordMemorySearch folds a memories_search result: one entry per file, the
+// first match's shown window as the snapshot.
+func (c *RecallCollector) recordMemorySearch(node sessionNode, projectKey string, agent, result string, at int64) []recalledSeed {
+	var response struct {
+		Matches []struct {
+			Path                   string `json:"path"`
+			MatchLineNumber        int    `json:"match_line_number"`
+			ContentStartLineNumber int    `json:"content_start_line_number"`
+			Content                string `json:"content"`
+		} `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(result), &response); err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var records []recalledSeed
+	for _, match := range response.Matches {
+		scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, match.Path)
+		if !ok || seen[string(scope)+"|"+path] {
+			continue
+		}
+		seen[string(scope)+"|"+path] = true
+		lines := strings.Split(match.Content, "\n")
+		records = append(records, c.seed(node, agent, scope, path, RecallSourceSearch, at, lines, match.ContentStartLineNumber))
+	}
+	return records
+}
+
+// recordFileRead folds a generic read_file whose result carries `NN| text`
+// absolute-numbered lines. Only paths that name a memory root count.
+func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64) []recalledSeed {
+	scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, readArgPath(args))
+	if !ok {
+		return nil
+	}
+	start, lines, parsed := parseNumberedLines(result)
+	if !parsed {
+		return nil
+	}
+	return []recalledSeed{c.seed(node, agent, scope, path, RecallSourceRead, at, lines, start)}
+}
+
+// recordShellGrep folds a shell grep's shown hits. The command text decides
+// whether the result is grep output at all (the persisted arguments are the
+// only evidence); relative hit paths resolve against the calling session's
+// own project directory read from its persisted row — never the workspace
+// root — and a hit that cannot be resolved from persisted data is skipped,
+// never guessed. Only the hits the result actually shows are recorded: the
+// sampling caps mean everything else never entered context.
+func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64) []recalledSeed {
+	var input struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(args), &input); err != nil || !looksLikeGrepCommand(input.Command) {
+		return nil
+	}
+	hits := parseGrepHits(result)
+	if len(hits) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var records []recalledSeed
+	cwdCache := map[string]bool{}
+	for _, hit := range hits {
+		scope, path, ok := c.resolveGrepHit(ctx, node, projectKey, hit.file, cwdCache)
+		if !ok || seen[string(scope)+"|"+path] {
+			continue
+		}
+		seen[string(scope)+"|"+path] = true
+		records = append(records, recalledSeed{
+			entry: RecalledEntry{
+				Scope:  string(scope),
+				Path:   path,
+				Kind:   RecallKindForPath(path),
+				Source: RecallSourceSearch,
+				FirstSeen: RecallFirstSeen{
+					At:        rfc3339(at),
+					SessionID: node.id,
+					Agent:     agent,
+				},
+				Excerpt: clipLine(hit.text),
+			},
+			at: at,
+		})
+	}
+	return records
+}
+
+// resolveGrepHit resolves one grep hit path against the session's persisted
+// working directory; absolute and already-normalized forms go straight through
+// the shared normalizer. The cwd is read once per session and only when a
+// relative path actually needs it.
+func (c *RecallCollector) resolveGrepHit(ctx context.Context, node sessionNode, projectKey, hitPath string, cache map[string]bool) (ScopeKind, string, bool) {
+	if scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, hitPath); ok {
+		return scope, path, true
+	}
+	// Relative to the session's project directory: the session row's cwd is
+	// the persisted base (written at session birth), never the workspace root.
+	if cache[node.id] {
+		return "", "", false
+	}
+	cache[node.id] = true
+	cwd, _, _, err := c.store.SessionWorkingDir(ctx, node.id)
+	if err != nil || strings.TrimSpace(cwd) == "" {
+		return "", "", false
+	}
+	joined := cwd + "/" + strings.ReplaceAll(hitPath, "\\", "/")
+	if scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, joined); ok {
+		return scope, path, true
+	}
+	return "", "", false
+}
+
+// looksLikeGrepCommand mirrors the semantic filter's own match: grep, egrep,
+// fgrep, ack, or ripgrep with a pattern. pkg/tool cannot be imported here (it
+// imports this package), so the small predicate is restated.
+func looksLikeGrepCommand(command string) bool {
+	fields := strings.Fields(strings.TrimSpace(command))
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "grep", "egrep", "fgrep", "ack":
+		return true
+	case "rg":
+		return len(fields) > 1
+	default:
+		return false
+	}
+}
+
+// grepHit is one shown `file:line:text` hit.
+type grepHit struct {
+	file string
+	line int
+	text string
+}
+
+// parseGrepHits reads both shapes FilterGrep leaves in a tool result: the raw
+// `file:line:text` lines (single file or few hits) and the grouped
+// `N matches in M files` / `file (k)` / `  line: text` form. Only shown hits
+// come back — the `… +N more` tails are counts, not context.
+func parseGrepHits(result string) []grepHit {
+	if strings.Contains(result, "matches in ") && strings.Contains(result, " files") {
+		return parseGroupedGrepHits(result)
+	}
+	return parseRawGrepHits(result)
+}
+
+// parseRawGrepHits reads raw `file:line:text` lines; anything else on the way
+// (a header, a summary, an error) is skipped rather than guessed at.
+func parseRawGrepHits(result string) []grepHit {
+	var hits []grepHit
+	for _, line := range strings.Split(result, "\n") {
+		if hit, ok := parseGrepHitLine(line); ok {
+			hits = append(hits, hit)
+		}
+	}
+	return hits
+}
+
+// parseGroupedGrepHits reads the grouped form: a `file (count)` header names
+// the file its indented `line: text` hits belong to.
+func parseGroupedGrepHits(result string) []grepHit {
+	var hits []grepHit
+	file := ""
+	for _, line := range strings.Split(result, "\n") {
+		if strings.HasPrefix(line, "  ") {
+			if file == "" {
+				continue
+			}
+			numberText, text, ok := strings.Cut(strings.TrimSpace(line), ": ")
+			if !ok {
+				continue
+			}
+			number, err := strconv.Atoi(strings.TrimSpace(numberText))
+			if err != nil || number < 1 {
+				continue
+			}
+			hits = append(hits, grepHit{file: file, line: number, text: text})
+			continue
+		}
+		if header, ok := strings.CutSuffix(line, ")"); ok {
+			if idx := strings.LastIndex(header, " ("); idx >= 0 {
+				file = strings.TrimSpace(header[:idx])
+				continue
+			}
+		}
+		if !strings.Contains(line, ": ") && !strings.HasPrefix(line, "…") && line != "" {
+			// A raw hit outside the grouped form (small outputs mix shapes).
+			if hit, ok := parseGrepHitLine(line); ok {
+				hits = append(hits, hit)
+			}
+		}
+	}
+	return hits
+}
+
+// parseGrepHitLine reads one `file:line:text` line.
+func parseGrepHitLine(line string) (grepHit, bool) {
+	file, rest, ok := strings.Cut(line, ":")
+	if !ok || file == "" || strings.Contains(file, " ") {
+		return grepHit{}, false
+	}
+	numberText, text, ok := strings.Cut(rest, ":")
+	if !ok {
+		return grepHit{}, false
+	}
+	number, err := strconv.Atoi(strings.TrimSpace(numberText))
+	if err != nil || number < 1 {
+		return grepHit{}, false
+	}
+	return grepHit{file: file, line: number, text: text}, true
+}
+
+// readArgPath reads the path argument a persisted tool call carries:
+// memories_* name it `path`, read_file `file_path`.
+func readArgPath(args string) string {
+	var decoded struct {
+		Path     string `json:"path"`
+		FilePath string `json:"file_path"`
+	}
+	if err := json.Unmarshal([]byte(args), &decoded); err != nil {
+		return ""
+	}
+	if strings.TrimSpace(decoded.FilePath) != "" {
+		return decoded.FilePath
+	}
+	return decoded.Path
+}
+
+// citationSeed is one persisted citation part entry waiting to be matched
+// against the recalled set.
+type citationSeed struct {
+	recalledName string // scope|path after normalization; "" until matched
+	path         string
+	lineStart    int
+	lineEnd      int
+	note         string
+	at           int64
+	sessionID    string
+	agent        string
+}
+
+// citationsOfMessage reads one assistant message's structured memory_citation
+// part (plan 583's persisted record — never tags, never tool arguments) and
+// normalizes each entry against the requested session's roots.
+func citationsOfMessage(msg llm.Message, at int64, node sessionNode, agent string) []citationSeed {
+	if msg.MemoryCitation == nil || len(msg.MemoryCitation.Entries) == 0 {
+		return nil
+	}
+	seeds := make([]citationSeed, 0, len(msg.MemoryCitation.Entries))
+	for _, entry := range msg.MemoryCitation.Entries {
+		seeds = append(seeds, citationSeed{
+			path:      entry.Path,
+			lineStart: entry.LineStart,
+			lineEnd:   entry.LineEnd,
+			note:      entry.Note,
+			at:        at,
+			sessionID: node.id,
+			agent:     agent,
+		})
+	}
+	return seeds
+}
+
+// matchCitations normalizes every citation against the recalled set. A
+// citation whose normalized path names no recalled entry is a fabrication:
+// dropped here, with no record, no error and no response field.
+func (c *RecallCollector) matchCitations(seeds []citationSeed, projectKey string, entries map[string]RecalledEntry) {
+	for i := range seeds {
+		scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, seeds[i].path)
+		if !ok {
+			continue
+		}
+		name := string(scope) + "|" + path
+		if _, recalled := entries[name]; recalled {
+			seeds[i].recalledName = name
+		}
+	}
+}
+
+// filterCitations turns matched citation seeds into the response's records:
+// one per distinct (path, range, note) per citing session, the first `at`
+// kept, each carrying its source window intersected with the recalled
+// snapshot or an honest unavailable answer.
+func filterCitations(seeds []citationSeed, entries []RecalledEntry) []CitationRecord {
+	byName := make(map[string]RecalledEntry, len(entries))
+	for _, entry := range entries {
+		byName[entry.Scope+"|"+entry.Path] = entry
+	}
+	seen := make(map[string]bool)
+	records := make([]CitationRecord, 0, len(seeds))
+	for _, seed := range seeds {
+		if seed.recalledName == "" {
+			continue
+		}
+		key := seed.recalledName + "|" + seed.sessionID + "|" +
+			strconv.Itoa(seed.lineStart) + "-" + strconv.Itoa(seed.lineEnd) + "|" + seed.note
+		if seen[key] {
+			continue // an identical re-citation adds nothing
+		}
+		seen[key] = true
+		entry := byName[seed.recalledName]
+		record := CitationRecord{
+			RecalledID: entry.ID,
+			Path:       entry.Path,
+			LineStart:  seed.lineStart,
+			LineEnd:    seed.lineEnd,
+			Note:       seed.note,
+			At:         rfc3339(seed.at),
+			SessionID:  seed.sessionID,
+			Agent:      seed.agent,
+		}
+		record.Window, record.Available, record.UnavailableReason = citationWindow(entry, seed.lineStart, seed.lineEnd)
+		records = append(records, record)
+	}
+	sort.SliceStable(records, func(i, j int) bool {
+		if records[i].RecalledID != records[j].RecalledID {
+			return records[i].RecalledID < records[j].RecalledID
+		}
+		if records[i].LineStart != records[j].LineStart {
+			return records[i].LineStart < records[j].LineStart
+		}
+		return records[i].SessionID < records[j].SessionID
+	})
+	return records
+}
+
+// citationWindow intersects a citation's range with the entry's snapshot.
+// Only lines the snapshot holds come back; an empty intersection — a range
+// the model never saw, or an entry with no snapshot at all — is position
+// unavailable, never a fabricated highlight.
+func citationWindow(entry RecalledEntry, lineStart, lineEnd int) (*CitationWindow, bool, string) {
+	if entry.Snapshot == nil || len(entry.Snapshot.Lines) == 0 {
+		return nil, false, "no source snapshot was recorded for this entry"
+	}
+	if lineStart < 1 || lineEnd < lineStart {
+		return nil, false, "cited line range is not a valid 1-indexed range"
+	}
+	first, last, _ := snapshotBounds(entry.Snapshot)
+	from, to := max(lineStart, first), min(lineEnd, last)
+	window := &CitationWindow{StartLine: from, EndLine: to}
+	for _, line := range entry.Snapshot.Lines {
+		if line.Number >= from && line.Number <= to {
+			window.Lines = append(window.Lines, line)
+		}
+	}
+	if len(window.Lines) == 0 {
+		return nil, false, "cited range falls outside the lines this session was shown"
+	}
+	window.StartLine = window.Lines[0].Number
+	window.EndLine = window.Lines[len(window.Lines)-1].Number
+	return window, true, ""
+}
+
+// countsOf sums the response counts: cited counts entries, not records, and
+// cited_percent is round(100·cited/recalled), half away from zero.
+func countsOf(recalled int, cited []CitationRecord) RecallCounts {
+	counts := RecallCounts{Recalled: recalled}
+	citedEntries := make(map[string]bool)
+	for _, record := range cited {
+		citedEntries[record.RecalledID] = true
+	}
+	counts.Cited = len(citedEntries)
+	if recalled > 0 {
+		counts.CitedPercent = (100*counts.Cited*2 + recalled) / (recalled * 2)
+	}
+	return counts
+}
+
+// parseNumberedLines reads a read_file result's leading `NN| text` lines and
+// returns their absolute numbers. Anything past the first non-numbered line
+// (a budget note, a refusal) is not file content.
+func parseNumberedLines(result string) (int, []string, bool) {
+	var lines []string
+	start := 0
+	for _, line := range strings.Split(result, "\n") {
+		numberText, text, ok := strings.Cut(line, "|")
+		number, err := strconv.Atoi(strings.TrimSpace(numberText))
+		if !ok || err != nil || number < 1 {
+			break
+		}
+		if start == 0 {
+			start = number
+		}
+		lines = append(lines, text)
+	}
+	if start == 0 {
+		return 0, nil, false
+	}
+	return start, lines, true
+}

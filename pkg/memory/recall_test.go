@@ -1,0 +1,821 @@
+package memory
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	state "github.com/forebrain-harness/forebrain-harness/pkg/state"
+)
+
+// newRecallFixture is the collector's end-to-end harness: a real state store,
+// an agent workspace with one project scope, and a session born in a real
+// project directory whose ProjectKey names that scope.
+func newRecallFixture(t *testing.T) (context.Context, *state.SessionStore, *RecallCollector, string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	roots, err := ResolveRootsForAgent(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	projectKey := ProjectKey(cwd)
+	root := roots.Scope(ProjectScopeOrSkip(t, projectKey))
+	if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureAt(ctx, "s-main", "Main", state.SessionBirth{Cwd: cwd}); err != nil {
+		t.Fatal(err)
+	}
+	collector, err := NewRecallCollector(store, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, store, collector, projectKey
+}
+
+// ProjectScopeOrSkip wraps ProjectScope for fixtures: a key that does not
+// resolve is a fixture bug, not an empty case.
+func ProjectScopeOrSkip(t *testing.T, key string) Scope {
+	t.Helper()
+	scope, ok := ProjectScope(key)
+	if !ok {
+		t.Fatalf("fixture project key %q does not resolve", key)
+	}
+	return scope
+}
+
+func appendStoredMessage(t *testing.T, store *state.SessionStore, session string, msg llm.Message) {
+	t.Helper()
+	parts := state.MessagePartsJSON(msg, msg.TextContent())
+	if _, err := store.AppendStructuredMessageForRun(context.Background(), session, "", strings.TrimSpace(msg.Role), msg.TextContent(), "", parts, "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// freezeManifest seeds a session's frozen instruction pair the way pkg/run's
+// freeze does, without pulling the run layer into the fixture.
+func freezeManifest(t *testing.T, store *state.SessionStore, session, variant, instruction string, manifest *InstructionManifest) {
+	t.Helper()
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := MemoryInstructionStateKey + "|" + variant
+	if _, ok, err := store.FreezeSessionPromptStateWithManifest(context.Background(), session, key, instruction, key+MemoryInstructionManifestSuffix, string(encoded)); err != nil || !ok {
+		t.Fatalf("freeze manifest pair: ok=%v err=%v", ok, err)
+	}
+}
+
+func assistantWithCall(t *testing.T, name, arguments, callID string) llm.Message {
+	t.Helper()
+	msg := llm.AssistantMessage(nil, llm.ToolCall{ID: callID, Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: name, Arguments: arguments}})
+	msg.Parts = []llm.ContentPart{llm.Text("calling")}
+	return msg
+}
+
+func toolResult(t *testing.T, callID, text string) llm.Message {
+	t.Helper()
+	return llm.ToolResultMessage(callID, llm.Text(text))
+}
+
+// recallScopeRoot resolves the fixture's project or global memory root.
+func recallScopeRoot(t *testing.T, roots Roots, projectKey string, global bool) string {
+	t.Helper()
+	if global {
+		return roots.Scope(GlobalScope()).MemoryRoot
+	}
+	return roots.Scope(ProjectScopeOrSkip(t, projectKey)).MemoryRoot
+}
+
+func TestMemoryRecallTypesJSONShape(t *testing.T) {
+	recall := MemoryRecall{
+		Recalled: []RecalledEntry{{
+			ID:     "r1",
+			Scope:  RecallScopeProject,
+			Path:   "memory_summary.md",
+			Kind:   RecallKindSummary,
+			Source: RecallSourceInjected,
+			FirstSeen: RecallFirstSeen{
+				At:        "2026-12-27T10:00:00Z",
+				SessionID: "s-main",
+				Agent:     RecallAgentMain,
+			},
+			Tokens:   42,
+			Excerpt:  "first line",
+			Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{{Number: 1, Text: "first line"}}},
+		}},
+		Cited: []CitationRecord{{
+			RecalledID: "r1",
+			Path:       "memory_summary.md",
+			LineStart:  1,
+			LineEnd:    2,
+			Note:       "used the rule",
+			At:         "2026-12-27T10:01:00Z",
+			SessionID:  "s-main",
+			Agent:      RecallAgentMain,
+			Window: &CitationWindow{StartLine: 1, EndLine: 2, Lines: []RecallSnapshotLine{
+				{Number: 1, Text: "first"}, {Number: 2, Text: "second"},
+			}},
+			Available: true,
+		}},
+		Counts:   RecallCounts{Recalled: 1, Cited: 1, CitedPercent: 100},
+		Sessions: []SessionRef{{ID: "s-main", Role: RecallRoleMain}},
+	}
+	encoded, err := json.Marshal(recall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	assertKeys(t, decoded, "recalled", "cited", "counts", "sessions")
+	recalled := decoded["recalled"].([]any)
+	entry := recalled[0].(map[string]any)
+	for _, key := range []string{"id", "scope", "path", "kind", "source", "first_seen", "tokens", "excerpt", "snapshot"} {
+		if _, ok := entry[key]; !ok {
+			t.Fatalf("recalled[] missing %q in %s", key, encoded)
+		}
+	}
+	firstSeen := entry["first_seen"].(map[string]any)
+	for _, key := range []string{"at", "session_id", "agent"} {
+		if _, ok := firstSeen[key]; !ok {
+			t.Fatalf("first_seen missing %q in %s", key, encoded)
+		}
+	}
+	snapshot := entry["snapshot"].(map[string]any)
+	if _, ok := snapshot["start_line"]; !ok {
+		t.Fatalf("snapshot missing start_line in %s", encoded)
+	}
+	line := snapshot["lines"].([]any)[0].(map[string]any)
+	for _, key := range []string{"number", "text"} {
+		if _, ok := line[key]; !ok {
+			t.Fatalf("snapshot line missing %q in %s", key, encoded)
+		}
+	}
+	cited := decoded["cited"].([]any)
+	record := cited[0].(map[string]any)
+	for _, key := range []string{"recalled_id", "path", "line_start", "line_end", "note", "at", "session_id", "agent", "window", "available"} {
+		if _, ok := record[key]; !ok {
+			t.Fatalf("cited[] missing %q in %s", key, encoded)
+		}
+	}
+	window := record["window"].(map[string]any)
+	for _, key := range []string{"start_line", "end_line"} {
+		if _, ok := window[key]; !ok {
+			t.Fatalf("window missing %q in %s", key, encoded)
+		}
+	}
+	windowLine := window["lines"].([]any)[0].(map[string]any)
+	for _, key := range []string{"number", "text"} {
+		if _, ok := windowLine[key]; !ok {
+			t.Fatalf("window line missing %q in %s", key, encoded)
+		}
+	}
+	counts := decoded["counts"].(map[string]any)
+	for _, key := range []string{"recalled", "cited", "cited_percent"} {
+		if _, ok := counts[key]; !ok {
+			t.Fatalf("counts missing %q in %s", key, encoded)
+		}
+	}
+
+	// Unavailable carries the reason and no window; empty optional fields are
+	// omitted.
+	unavailable := MemoryRecall{
+		Recalled: []RecalledEntry{{ID: "r1", Scope: RecallScopeGlobal, Path: "global/MEMORY.md", Kind: RecallKindFile, Source: RecallSourceRead,
+			FirstSeen: RecallFirstSeen{At: "2026-12-27T10:00:00Z", SessionID: "s", Agent: RecallAgentSubagent}, Tokens: 3}},
+		Cited: []CitationRecord{{RecalledID: "r1", Path: "global/MEMORY.md", LineStart: 1, LineEnd: 1, At: "2026-12-27T10:01:00Z",
+			SessionID: "s", Agent: RecallAgentSubagent, Available: false, UnavailableReason: "no source snapshot was recorded for this entry"}},
+		Counts: RecallCounts{Recalled: 1, Cited: 0},
+	}
+	encoded, err = json.Marshal(unavailable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	record = decoded["cited"].([]any)[0].(map[string]any)
+	if _, ok := record["window"]; ok {
+		t.Fatalf("unavailable citation carries a window: %s", encoded)
+	}
+	if _, ok := record["unavailable_reason"]; !ok {
+		t.Fatalf("unavailable citation misses unavailable_reason: %s", encoded)
+	}
+	entry = decoded["recalled"].([]any)[0].(map[string]any)
+	if _, ok := entry["snapshot"]; ok {
+		t.Fatalf("empty snapshot is not omitted: %s", encoded)
+	}
+	if _, ok := entry["excerpt"]; ok {
+		t.Fatalf("empty excerpt is not omitted: %s", encoded)
+	}
+	if _, ok := decoded["cited"].([]any)[0].(map[string]any)["available"]; !ok {
+		t.Fatalf("available key must always be present: %s", encoded)
+	}
+}
+
+func assertKeys(t *testing.T, decoded map[string]any, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("response missing %q", key)
+		}
+	}
+}
+
+func TestMemoryRecallNormalizerAliases(t *testing.T) {
+	roots, err := ResolveRootsForAgent(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "-Users-ada-work-api"
+	project := roots.Scope(ProjectScopeOrSkip(t, key)).MemoryRoot
+	global := roots.Scope(GlobalScope()).MemoryRoot
+	base := roots.Base()
+
+	cases := []struct {
+		name   string
+		raw    string
+		scope  ScopeKind
+		path   string
+		wantOK bool
+	}{
+		{"project relative", "MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"project note", "extensions/ad_hoc/notes/2026-01-01T00-00-00-a.md", ScopeProject, "extensions/ad_hoc/notes/2026-01-01T00-00-00-a.md", true},
+		{"dot prefix", "./extensions/ad_hoc/notes/a.md", ScopeProject, "extensions/ad_hoc/notes/a.md", true},
+		{"backslash form", `extensions\ad_hoc\notes\a.md`, ScopeProject, "extensions/ad_hoc/notes/a.md", true},
+		{"global prefix", "global/MEMORY.md", ScopeGlobal, "MEMORY.md", true},
+		{"global note", "global/extensions/ad_hoc/notes/a.md", ScopeGlobal, "extensions/ad_hoc/notes/a.md", true},
+		{"absolute project root", project + "/memory_summary.md", ScopeProject, "memory_summary.md", true},
+		{"absolute global root", global + "/skills/x/SKILL.md", ScopeGlobal, "skills/x/SKILL.md", true},
+		{"absolute projects alias", base + "/projects/" + key + "/MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"relative projects alias", "projects/" + key + "/MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"absolute global alias", base + "/global/MEMORY.md", ScopeGlobal, "MEMORY.md", true},
+		{"other project refused", base + "/projects/-Users-ada-other/MEMORY.md", "", "", false},
+		{"relative other project refused", "projects/-Users-ada-other/MEMORY.md", "", "", false},
+		{"escape refused", "../secrets.md", "", "", false},
+		{"outside roots refused", "/etc/passwd", "", "", false},
+		{"bare global dir refused", "global", "", "", false},
+		{"empty refused", "   ", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scope, path, ok := NormalizeMemoryPath(roots, key, tc.raw)
+			if ok != tc.wantOK {
+				t.Fatalf("NormalizeMemoryPath(%q) ok=%v, want %v", tc.raw, ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if string(scope) != string(tc.scope) || path != tc.path {
+				t.Fatalf("NormalizeMemoryPath(%q) = (%s, %s), want (%s, %s)", tc.raw, scope, path, tc.scope, tc.path)
+			}
+		})
+	}
+}
+
+func TestMemoryRecallKindForPath(t *testing.T) {
+	if got := RecallKindForPath("memory_summary.md"); got != RecallKindSummary {
+		t.Fatalf("summary kind = %s", got)
+	}
+	if got := RecallKindForPath("extensions/ad_hoc/notes/a.md"); got != RecallKindNote {
+		t.Fatalf("note kind = %s", got)
+	}
+	if got := RecallKindForPath("MEMORY.md"); got != RecallKindFile {
+		t.Fatalf("file kind = %s", got)
+	}
+}
+
+// TestMemoryRecallCollectInstruction reads back a frozen manifest: the
+// injected entries are recalled, with the post-budget visible lines and the
+// freeze instant as first-seen.
+func TestMemoryRecallCollectInstruction(t *testing.T) {
+	ctx, _, collector, projectKey := newRecallFixture(t)
+	manifest := &InstructionManifest{Entries: []ManifestEntry{{
+		Scope:  string(ScopeProject),
+		Path:   "memory_summary.md",
+		Kind:   RecallKindSummary,
+		Source: RecallSourceInjected,
+		Tokens: 9,
+		Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{
+			{Number: 1, Text: "line one"},
+			{Number: 2, Text: "line two"},
+		}},
+	}}}
+	freezeManifest(t, collector.store, "s-main", "rct0|"+projectKey, "instruction bytes", manifest)
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d entries, want the one injected summary", len(recall.Recalled))
+	}
+	entry := recall.Recalled[0]
+	if entry.Scope != string(ScopeProject) || entry.Path != "memory_summary.md" || entry.Kind != RecallKindSummary || entry.Source != RecallSourceInjected {
+		t.Fatalf("entry fields wrong: %+v", entry)
+	}
+	if entry.FirstSeen.SessionID != "s-main" || entry.FirstSeen.Agent != RecallAgentMain || entry.FirstSeen.At == "" {
+		t.Fatalf("first_seen wrong: %+v", entry.FirstSeen)
+	}
+	if entry.Snapshot == nil || len(entry.Snapshot.Lines) != 2 || entry.Snapshot.Lines[1].Number != 2 {
+		t.Fatalf("snapshot wrong: %+v", entry.Snapshot)
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 0 || recall.Counts.CitedPercent != 0 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+	if len(recall.Sessions) != 1 || recall.Sessions[0].ID != "s-main" || recall.Sessions[0].Role != RecallRoleMain {
+		t.Fatalf("sessions wrong: %+v", recall.Sessions)
+	}
+}
+
+// TestMemoryRecallCollectMemoriesRead counts a memories_read result: the
+// returned content is the recalled content, anchored at the response's own
+// start line.
+func TestMemoryRecallCollectMemoriesRead(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"extensions/ad_hoc/notes/n1.md"}`, "c1"))
+	result, err := json.Marshal(ReadResponse{Path: "extensions/ad_hoc/notes/n1.md", StartLineNumber: 3, Content: "third\nfourth", Truncated: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(result)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want 1: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Kind != RecallKindNote || entry.Source != RecallSourceRead {
+		t.Fatalf("entry kind/source wrong: %+v", entry)
+	}
+	if entry.Snapshot == nil || entry.Snapshot.StartLine != 3 || entry.Snapshot.Lines[0].Number != 3 || entry.Snapshot.Lines[1].Number != 4 {
+		t.Fatalf("snapshot anchors wrong: %+v", entry.Snapshot)
+	}
+}
+
+// TestMemoryRecallCollectMemoriesSearch folds a search result: one entry per
+// file even when several matches hit it, the first shown window as snapshot.
+func TestMemoryRecallCollectMemoriesSearch(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_search", `{"queries":["rule"]}`, "c1"))
+	result, err := json.Marshal(SearchResponse{Queries: []string{"rule"}, Matches: []SearchMatch{
+		{Path: "extensions/ad_hoc/notes/n1.md", MatchLineNumber: 2, ContentStartLineNumber: 1, Content: "one\ntwo\nthree"},
+		{Path: "extensions/ad_hoc/notes/n1.md", MatchLineNumber: 5, ContentStartLineNumber: 4, Content: "four\nfive\nsix"},
+		{Path: "global/MEMORY.md", MatchLineNumber: 1, ContentStartLineNumber: 1, Content: "global line"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(result)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("recalled = %d, want one per matched file: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	var note, globalFile *RecalledEntry
+	for i := range recall.Recalled {
+		switch recall.Recalled[i].Path {
+		case "extensions/ad_hoc/notes/n1.md":
+			note = &recall.Recalled[i]
+		case "MEMORY.md":
+			globalFile = &recall.Recalled[i]
+		}
+	}
+	if note == nil || globalFile == nil {
+		t.Fatalf("entries wrong: %+v", recall.Recalled)
+	}
+	if note.Scope != string(ScopeProject) || note.Source != RecallSourceSearch {
+		t.Fatalf("note entry wrong: %+v", note)
+	}
+	if globalFile.Scope != string(ScopeGlobal) {
+		t.Fatalf("global entry wrong: %+v", globalFile)
+	}
+	if note.Snapshot.StartLine != 1 || len(note.Snapshot.Lines) != 3 {
+		t.Fatalf("note snapshot should be the first match's window: %+v", note.Snapshot)
+	}
+}
+
+// TestMemoryRecallCollectReadFile folds a generic read_file whose path names
+// a memory root and whose result carries absolute-numbered lines; a
+// non-memory path is not recalled.
+func TestMemoryRecallCollectReadFile(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryPath := recallScopeRoot(t, collector.roots, projectKey, false) + "/MEMORY.md"
+	args, err := json.Marshal(map[string]any{"file_path": memoryPath, "offset": 0, "limit": 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", "1| alpha\n2| beta\n\nnote: this read was shortened to the 20000-token budget: lines 1-2 are shown."))
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", `{"file_path":"/etc/hosts"}`, "c2"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", "1| localhost"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want only the memory file: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Path != "MEMORY.md" || entry.Source != RecallSourceRead || entry.Snapshot.Lines[1].Text != " beta" {
+		t.Fatalf("memory read entry wrong: %+v", entry)
+	}
+}
+
+// TestMemoryRecallCollectShellGrep covers both FilterGrep output shapes: raw
+// `file:line:text` lines and the grouped form with its sampling caps. Only the
+// shown hits count, and only paths that resolve into a memory root.
+func TestMemoryRecallCollectShellGrep(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryPath := recallScopeRoot(t, collector.roots, projectKey, false)
+	shellArgs := func(command string) string {
+		encoded, err := json.Marshal(map[string]any{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", shellArgs("grep -rn standalone "+memoryPath), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1",
+		memoryPath+"/MEMORY.md:4:standalone rule here\n"+memoryPath+"/memory_summary.md:2:also standalone\n"))
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("raw shape: recalled = %d, want 2: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	for _, entry := range recall.Recalled {
+		if entry.Source != RecallSourceSearch {
+			t.Fatalf("grep entries are search-sourced: %+v", entry)
+		}
+	}
+
+	// Grouped shape: the per-file header names the sampled hits; the `… more`
+	// tails are counts, not hits, and a non-memory path is skipped.
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", shellArgs("grep -rn standalone "+memoryPath+" /etc"), "c2"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2",
+		"3 matches in 2 files\n"+
+			fmt.Sprintf("%s (2)\n", memoryPath+"/MEMORY.md")+
+			"  7: grouped hit one\n"+
+			"  9: grouped hit two\n"+
+			"  … +1 more matches\n"+
+			"/etc/hosts (1)\n"+
+			"  3: nameserver\n"))
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("grouped shape: recalled = %d, want the same 2 memory files: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	var summaryEntry *RecalledEntry
+	for i := range recall.Recalled {
+		if recall.Recalled[i].Path == "memory_summary.md" {
+			summaryEntry = &recall.Recalled[i]
+		}
+	}
+	if summaryEntry == nil || summaryEntry.Excerpt != "also standalone" {
+		t.Fatalf("grep excerpt should name the shown hit: %+v", summaryEntry)
+	}
+
+	// A non-grep shell result is not grep evidence at all.
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", shellArgs("echo "+memoryPath+"/MEMORY.md:4:standalone rule here"), "c3"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c3", memoryPath+"/MEMORY.md:4:standalone rule here"))
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("echo must not count: recalled = %d", len(recall.Recalled))
+	}
+}
+
+// TestMemoryRecallCollectListExcluded pins the boundary: memories_list returns
+// paths only, so it is never a recalled entry.
+func TestMemoryRecallCollectListExcluded(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_list", `{}`, "c1"))
+	result, err := json.Marshal(ListResponse{Entries: []Entry{{Path: "MEMORY.md", EntryType: EntryFile}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(result)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 0 || recall.Counts.Recalled != 0 {
+		t.Fatalf("memories_list must not recall: %+v", recall.Recalled)
+	}
+}
+
+// TestMemoryRecallSubagentTree walks parent_session_id: the child's reads are
+// recalled with subagent attribution, and both sessions appear in the refs.
+func TestMemoryRecallSubagentTree(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	if err := store.EnsureAt(ctx, "s-sub", "explore agent", state.SessionBirth{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetParentSessionID(ctx, "s-sub", "s-main"); err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-sub", assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, "c9"))
+	result, err := json.Marshal(ReadResponse{Path: "MEMORY.md", StartLineNumber: 1, Content: "registry line"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-sub", toolResult(t, "c9", string(result)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the subagent's read", len(recall.Recalled))
+	}
+	if recall.Recalled[0].FirstSeen.Agent != RecallAgentSubagent || recall.Recalled[0].FirstSeen.SessionID != "s-sub" {
+		t.Fatalf("attribution wrong: %+v", recall.Recalled[0].FirstSeen)
+	}
+	if len(recall.Sessions) != 2 || recall.Sessions[0].Role != RecallRoleMain || recall.Sessions[1].Role != RecallRoleSubagent || recall.Sessions[1].Name != "explore agent" {
+		t.Fatalf("session refs wrong: %+v", recall.Sessions)
+	}
+}
+
+// TestMemoryRecallDedupe merges every duplicate arrival of one file into one
+// entry: two reads plus a grep hit plus an injection stay one recalled entry
+// with the earliest arrival's shape.
+func TestMemoryRecallDedupe(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	manifest := &InstructionManifest{Entries: []ManifestEntry{{
+		Scope: string(ScopeProject), Path: "MEMORY.md", Kind: RecallKindFile, Source: RecallSourceInjected, Tokens: 5,
+		Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{{Number: 1, Text: "registry line"}}},
+	}}}
+	freezeManifest(t, collector.store, "s-main", "rb0|"+projectKey, "i", manifest)
+	for _, callID := range []string{"c1", "c2"} {
+		appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, callID))
+		result, err := json.Marshal(ReadResponse{Path: "MEMORY.md", StartLineNumber: 1, Content: "registry line"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendStoredMessage(t, store, "s-main", toolResult(t, callID, string(result)))
+	}
+	memoryPath := recallScopeRoot(t, collector.roots, projectKey, false)
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", fmt.Sprintf(`{"command":"grep -rn rule %q"}`, memoryPath), "c3"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c3", memoryPath+"/MEMORY.md:1:registry line\n"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want one deduped entry: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	if recall.Recalled[0].Source != RecallSourceInjected {
+		t.Fatalf("earliest arrival (the injection) should win: %+v", recall.Recalled[0])
+	}
+}
+
+// TestMemoryRecallSnapshotLimits bounds what one entry stores: a huge read
+// collapses to the capped window, and every line stays within the line cap.
+func TestMemoryRecallSnapshotLimits(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, "c1"))
+	var lines []string
+	for i := 1; i <= RecallMaxSnapshotLines+200; i++ {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
+	result, err := json.Marshal(ReadResponse{Path: "MEMORY.md", StartLineNumber: 1, Content: strings.Join(lines, "\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(result)))
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"extensions/ad_hoc/notes/long.md"}`, "c2"))
+	result, err = json.Marshal(ReadResponse{Path: "extensions/ad_hoc/notes/long.md", StartLineNumber: 1, Content: strings.Repeat("x", RecallMaxLineRunes+500)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", string(result)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("recalled = %d", len(recall.Recalled))
+	}
+	for _, entry := range recall.Recalled {
+		if entry.Snapshot == nil {
+			t.Fatalf("entry %s lost its snapshot", entry.Path)
+		}
+		if len(entry.Snapshot.Lines) > RecallMaxSnapshotLines {
+			t.Fatalf("snapshot unbounded: %d lines", len(entry.Snapshot.Lines))
+		}
+		for _, line := range entry.Snapshot.Lines {
+			if len([]rune(line.Text)) > RecallMaxLineRunes+1 {
+				t.Fatalf("line unbounded: %d runes", len([]rune(line.Text)))
+			}
+		}
+	}
+}
+
+func citationMessage(t *testing.T, path string, start, end int, note string) llm.Message {
+	t.Helper()
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	msg.MemoryCitation = &llm.MemoryCitation{Entries: []llm.MemoryCitationEntry{{Path: path, LineStart: start, LineEnd: end, Note: note}}}
+	return msg
+}
+
+func manifestWithLines(start, end int) *InstructionManifest {
+	lines := make([]RecallSnapshotLine, 0, end-start+1)
+	for i := start; i <= end; i++ {
+		lines = append(lines, RecallSnapshotLine{Number: i, Text: fmt.Sprintf("line %d", i)})
+	}
+	return &InstructionManifest{Entries: []ManifestEntry{{
+		Scope: string(ScopeProject), Path: "memory_summary.md", Kind: RecallKindSummary, Source: RecallSourceInjected,
+		Snapshot: &RecallSnapshot{StartLine: start, Lines: lines},
+	}}}
+}
+
+// TestMemoryRecallCitationMatchedAndClamped covers the citation contract: a
+// matched citation carries its window; a range partly off the snapshot clamps
+// to the shown lines; a wholly unseen range is honest unavailable; a
+// fabricated path is dropped without any output field; and counts count
+// entries, not records.
+func TestMemoryRecallCitationMatchedAndClamped(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	freezeManifest(t, collector.store, "s-main", "rc0|"+projectKey, "i", manifestWithLines(1, 4))
+
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 1, 2, "used intro"))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 4, 6, "clamped tail"))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 40, 44, "unseen"))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "made_up_file.md", 1, 1, "fabricated"))
+	// An identical re-citation (same path, range and note) later in the same
+	// session adds nothing.
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 1, 2, "used intro"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Counts.Recalled != 1 {
+		t.Fatalf("recalled = %+v", recall.Recalled)
+	}
+	if len(recall.Cited) != 3 {
+		t.Fatalf("cited = %d records, want 3 (fabricated dropped, re-citation deduped): %+v", len(recall.Cited), recall.Cited)
+	}
+	var clamped, unseen *CitationRecord
+	for i := range recall.Cited {
+		switch recall.Cited[i].Note {
+		case "used intro":
+			if i > 0 {
+				t.Fatalf("re-citation leaked a second record: %+v", recall.Cited[i])
+			}
+		case "clamped tail":
+			clamped = &recall.Cited[i]
+		case "unseen":
+			unseen = &recall.Cited[i]
+		}
+	}
+	if clamped == nil || !clamped.Available || clamped.Window.StartLine != 4 || clamped.Window.EndLine != 4 {
+		t.Fatalf("clamped window wrong: %+v", clamped)
+	}
+	if unseen == nil || unseen.Available || unseen.Window != nil || unseen.UnavailableReason == "" {
+		t.Fatalf("unseen range must be honest unavailable: %+v", unseen)
+	}
+	if recall.Cited[0].RecalledID != recall.Recalled[0].ID {
+		t.Fatalf("cited records must reference the recalled id: %+v vs %+v", recall.Cited[0], recall.Recalled[0])
+	}
+	if recall.Counts.Cited != 1 || recall.Counts.CitedPercent != 100 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+}
+
+// TestMemoryRecallCitationAliasMatch matches a citation written in the tools'
+// global addressing against the entry the manifest injected.
+func TestMemoryRecallCitationAliasMatch(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	manifest := &InstructionManifest{Entries: []ManifestEntry{{
+		Scope: string(ScopeGlobal), Path: "memory_summary.md", Kind: RecallKindSummary, Source: RecallSourceInjected,
+		Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{{Number: 1, Text: "global rule"}}},
+	}}}
+	freezeManifest(t, collector.store, "s-main", "rg0|global", "i", manifest)
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "global/memory_summary.md", 1, 1, "global rule used"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available || recall.Counts.CitedPercent != 100 {
+		t.Fatalf("alias citation must match: %+v", recall)
+	}
+}
+
+// TestMemoryRecallCitationSubagentAttributionAndRecitation keeps one record
+// per (range, note) per citing session: the same citation from main and its
+// subagent are two records with their own attribution, a repeat inside one
+// session adds nothing.
+func TestMemoryRecallCitationSubagentAttributionAndRecitation(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	if err := store.EnsureAt(ctx, "s-sub", "the worker", state.SessionBirth{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetParentSessionID(ctx, "s-sub", "s-main"); err != nil {
+		t.Fatal(err)
+	}
+	freezeManifest(t, collector.store, "s-main", "rs0|"+projectKey, "i", manifestWithLines(1, 2))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 1, 1, "the rule"))
+	appendStoredMessage(t, store, "s-sub", citationMessage(t, "memory_summary.md", 1, 1, "the rule"))
+	appendStoredMessage(t, store, "s-sub", citationMessage(t, "memory_summary.md", 1, 1, "the rule"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Cited) != 2 {
+		t.Fatalf("cited = %d, want one per citing session: %+v", len(recall.Cited), recall.Cited)
+	}
+	agents := map[string]string{}
+	for _, record := range recall.Cited {
+		agents[record.Agent] = record.SessionID
+	}
+	if agents[RecallAgentMain] != "s-main" || agents[RecallAgentSubagent] != "s-sub" {
+		t.Fatalf("attribution wrong: %+v", recall.Cited)
+	}
+	if recall.Counts.Cited != 1 || recall.Counts.CitedPercent != 100 {
+		t.Fatalf("one cited entry of one recalled: %+v", recall.Counts)
+	}
+}
+
+// TestMemoryRecallCitationZeroCited keeps the empty case honest: recalled
+// without any citation stays zero-cited at zero percent.
+func TestMemoryRecallCitationZeroCited(t *testing.T) {
+	ctx, _, collector, projectKey := newRecallFixture(t)
+	freezeManifest(t, collector.store, "s-main", "rz0|"+projectKey, "i", manifestWithLines(1, 2))
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 0 || recall.Counts.CitedPercent != 0 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+	if len(recall.Cited) != 0 {
+		t.Fatalf("cited should be empty: %+v", recall.Cited)
+	}
+}
+
+// TestMemoryRecallForeignSessionRefused keeps the tenant boundary: another
+// primary agent's session is not collectible.
+func TestMemoryRecallForeignSessionRefused(t *testing.T) {
+	ctx, _, collector, _ := newRecallFixture(t)
+	if _, err := collector.Collect(ctx, "ghost"); err == nil {
+		t.Fatalf("an unknown session must refuse")
+	}
+}
+
+// TestMemoryRecallCountsPercentRounding pins the half-away-from-zero rule.
+func TestMemoryRecallCountsPercentRounding(t *testing.T) {
+	cases := []struct {
+		recalled, cited, want int
+	}{
+		{0, 0, 0},
+		{1, 0, 0},
+		{2, 1, 50},
+		{8, 1, 13}, // 12.5 rounds half away from zero
+		{3, 2, 67}, // 66.67
+		{6, 1, 17}, // 16.67
+		{4, 3, 75}, // 75
+	}
+	for _, tc := range cases {
+		records := make([]CitationRecord, 0, tc.cited)
+		for i := 0; i < tc.cited; i++ {
+			records = append(records, CitationRecord{RecalledID: "r" + strconv.Itoa(i+1)})
+		}
+		if got := countsOf(tc.recalled, records); got.CitedPercent != tc.want || got.Recalled != tc.recalled || got.Cited != tc.cited {
+			t.Fatalf("countsOf(%d, %d cited entries) = %+v, want percent %d", tc.recalled, tc.cited, got, tc.want)
+		}
+	}
+}

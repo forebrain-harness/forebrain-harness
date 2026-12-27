@@ -1873,6 +1873,56 @@ func (s *Server) handleSessionPlans(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"plans": rows})
 }
 
+// handleSessionMemories serves one conversation's memory-recall view: what
+// memory entered its model context, what the model cited from it, and the
+// counts between. The numbers come from the shared pkg/memory collector —
+// the same one the TUI calls — over persisted rows alone, so a surface never
+// recomputes (and never drifts from) them, and a memory file is never read
+// live to answer a question about what a past session saw.
+func (s *Server) handleSessionMemories(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	sid := strings.TrimSpace(ParamsFromContext(r.Context()).ByName("id"))
+	if sid == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if s.Sessions == nil {
+		http.Error(w, "session memories unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	// An unknown or foreign id is 404, like every other per-session read
+	// here: an empty recall would read as "this session recalled nothing".
+	owned, err := s.Sessions.HasSession(r.Context(), sid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !owned {
+		http.NotFound(w, r)
+		return
+	}
+	roots, err := memory.ResolveRootsForAgent(s.stateRoot())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	collector, err := memory.NewRecallCollector(s.Sessions, roots)
+	if err != nil {
+		http.Error(w, "session memories unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	recall, err := collector.Collect(r.Context(), sid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(recall)
+}
+
 // handleChatToolOutput serves a shell call's full spooled output — the whole
 // text a truncated card's "open the output" drawer shows — for the
 // conversation that ran it. Another conversation's output is not this

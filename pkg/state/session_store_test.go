@@ -3553,3 +3553,119 @@ func TestProjectionAfterHealingIsBackToCheckpointPlusNewRows(t *testing.T) {
 		t.Fatalf("healed projection = %d tokens, want at most a third of the leaked %d", healedTokens, leakedTokens)
 	}
 }
+
+// TestSessionPromptStateManifestPairFreezesAtomically pins the pair freeze:
+// both rows land together, the manifest is written only by the request whose
+// instruction won, and a session the store refuses leaves neither row.
+func TestSessionPromptStateManifestPairFreezesAtomically(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "main")
+	if err := store.Ensure(ctx, "s-pair", "s-pair"); err != nil {
+		t.Fatal(err)
+	}
+	key := "memory_instruction|rc00|-proj"
+	frozen, ok, err := store.FreezeSessionPromptStateWithManifest(ctx, "s-pair", key, "instruction bytes", key+"|manifest", `{"entries":[]}`)
+	if err != nil || !ok || frozen != "instruction bytes" {
+		t.Fatalf("freeze: ok=%v frozen=%q err=%v", ok, frozen, err)
+	}
+	if value, ok, err := store.SessionPromptState(ctx, "s-pair", key+"|manifest"); err != nil || !ok || value != `{"entries":[]}` {
+		t.Fatalf("manifest row missing: ok=%v value=%q err=%v", ok, value, err)
+	}
+
+	// A second freeze of the same key loses the race: neither the instruction
+	// nor its manifest changes.
+	frozen, ok, err = store.FreezeSessionPromptStateWithManifest(ctx, "s-pair", key, "newer bytes", key+"|manifest", `{"entries":["other"]}`)
+	if err != nil || !ok || frozen != "instruction bytes" {
+		t.Fatalf("re-freeze must keep the winner: ok=%v frozen=%q err=%v", ok, frozen, err)
+	}
+	if value, _, err := store.SessionPromptState(ctx, "s-pair", key+"|manifest"); err != nil || value != `{"entries":[]}` {
+		t.Fatalf("manifest must not be overwritten by the losing request: %q err=%v", value, err)
+	}
+
+	// A ghost session: nothing frozen, nothing written.
+	if _, ok, err := store.FreezeSessionPromptStateWithManifest(ctx, "ghost", "memory_instruction|x", "bytes", "memory_instruction|x|manifest", "{}"); err != nil || ok {
+		t.Fatalf("ghost freeze: ok=%v err=%v", ok, err)
+	}
+	if rows, err := store.ListSessionPromptStateByPrefix(ctx, "ghost", "memory_instruction|"); err != nil || len(rows) != 0 {
+		t.Fatalf("ghost rows = %+v err=%v", rows, err)
+	}
+}
+
+// func TestSessionPromptStateManifestPrefixListing pins the prefix listing:
+// it returns the rows of one family in key order, and the prefix's `_` is the
+// character, not a wildcard — a sibling family that differs by one character
+// stays out.
+func TestSessionPromptStateManifestPrefixListing(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "main")
+	if err := store.Ensure(ctx, "s-prefix", "s-prefix"); err != nil {
+		t.Fatal(err)
+	}
+	freeze := func(key, value string) {
+		t.Helper()
+		if _, ok, err := store.FreezeSessionPromptState(ctx, "s-prefix", key, value); err != nil || !ok {
+			t.Fatalf("freeze %s: ok=%v err=%v", key, ok, err)
+		}
+	}
+	freeze("memory_instruction|rc00|-proj", "instruction")
+	freeze("memory_instruction|rc00|-proj|manifest", `{"entries":[]}`)
+	freeze("memoryXinstruction|rc00|-proj", "sibling")
+	freeze("skill_catalog", "catalog")
+
+	rows, err := store.ListSessionPromptStateByPrefix(ctx, "s-prefix", "memory_instruction|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want the instruction pair only: %+v", len(rows), rows)
+	}
+	if rows[0].Key != "memory_instruction|rc00|-proj" || rows[1].Key != "memory_instruction|rc00|-proj|manifest" {
+		t.Fatalf("rows out of key order or wrong keys: %+v", rows)
+	}
+	if rows[0].Value != "instruction" || rows[0].UpdatedAt <= 0 {
+		t.Fatalf("row values wrong: %+v", rows[0])
+	}
+}
+
+// func TestMemoryRecallSessionTreeQueries pins the tree query: children of one
+// parent, oldest first, same primary agent only, whatever their source.
+func TestMemoryRecallSessionTreeQueries(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	owner := NewSessionStore(db, "owner")
+	stranger := NewSessionStore(db, "stranger")
+	if err := owner.Ensure(ctx, "parent", "parent"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"child-a", "child-b"} {
+		if err := owner.EnsureAt(ctx, id, id, SessionBirth{Source: SessionSourceSubagent}); err != nil {
+			t.Fatal(err)
+		}
+		if err := owner.SetParentSessionID(ctx, id, "parent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stranger.EnsureAt(ctx, "stranger-child", "stranger-child", SessionBirth{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stranger.SetParentSessionID(ctx, "stranger-child", "parent"); err != nil {
+		t.Fatal(err)
+	}
+	children, err := owner.ListChildSessions(ctx, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 2 || children[0].ID != "child-a" || children[1].ID != "child-b" {
+		t.Fatalf("children = %+v", children)
+	}
+	if cwd, _, ok, err := owner.SessionWorkingDir(ctx, "parent"); err != nil || !ok {
+		t.Fatalf("working dir: ok=%v err=%v", ok, err)
+	} else if cwd != "" {
+		t.Fatalf("a session born without a cwd carries an empty one, got %q", cwd)
+	}
+	if _, _, ok, err := stranger.SessionWorkingDir(ctx, "parent"); err != nil || ok {
+		t.Fatalf("another agent's session row is not readable: ok=%v err=%v", ok, err)
+	}
+}

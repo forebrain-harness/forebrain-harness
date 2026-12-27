@@ -1236,3 +1236,243 @@ func TestRenderTurnInstructionProjectOnlyRecall(t *testing.T) {
 		t.Fatalf("project_only must not recall the global scope:\n%s", projectOnly)
 	}
 }
+
+// TestInstructionManifestSummariesCarryAbsoluteLineNumbers pins the injected
+// summary's rendering: every visible line is prefixed with its original
+// absolute file number, and the manifest stores exactly those visible lines.
+func TestInstructionManifestSummariesCarryAbsoluteLineNumbers(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	var lines []string
+	for i := 1; i <= 12; i++ {
+		lines = append(lines, fmt.Sprintf("summary line %d", i))
+	}
+	writeSummary(t, roots.Scope(Scope{Kind: ScopeProject, Key: projectKey}), strings.Join(lines, "\n"))
+
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(instruction, "1| summary line 1") || !strings.Contains(instruction, "12| summary line 12") {
+		t.Fatalf("summary lines must carry absolute numbers:\n%s", instruction)
+	}
+	if strings.Contains(instruction, "13|") {
+		t.Fatalf("numbering must not run past the file:\n%s", instruction)
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindSummary)
+	if len(entries) != 1 {
+		t.Fatalf("manifest entries = %d, want the one summary: %+v", len(entries), manifest.Entries)
+	}
+	entry := entries[0]
+	if entry.Scope != string(ScopeProject) || entry.Path != "memory_summary.md" || entry.Source != RecallSourceInjected {
+		t.Fatalf("entry identity wrong: %+v", entry)
+	}
+	if entry.Snapshot == nil || len(entry.Snapshot.Lines) != 12 {
+		t.Fatalf("snapshot must hold every visible line: %+v", entry.Snapshot)
+	}
+	for i, line := range entry.Snapshot.Lines {
+		if line.Number != i+1 || line.Text != lines[i] {
+			t.Fatalf("snapshot line %d = (%d, %q), want (%d, %q)", i, line.Number, line.Text, i+1, lines[i])
+		}
+	}
+	if len(entry.Gaps) != 0 {
+		t.Fatalf("an uncut summary must record no gap: %+v", entry.Gaps)
+	}
+}
+
+// TestInstructionManifestSummaryCutRecordsGap pins the line-snapped middle
+// cut: head and tail keep whole lines under the same byte budgets, the
+// `… tokens truncated …` marker stays in the prompt between them, and the
+// manifest records the hidden range as a gap — never as an exposed marker.
+func TestInstructionManifestSummaryCutRecordsGap(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	var lines []string
+	for i := 1; i <= 150; i++ {
+		lines = append(lines, fmt.Sprintf("%03d %s", i, strings.Repeat("x", 100)))
+	}
+	writeSummary(t, roots.Scope(Scope{Kind: ScopeProject, Key: projectKey}), strings.Join(lines, "\n"))
+
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("a middle cut must keep the marker in the prompt:\n%s", instruction)
+	}
+	entry := manifestEntriesOfKind(t, manifest, RecallKindSummary)[0]
+	if len(entry.Gaps) != 1 {
+		t.Fatalf("a cut summary must record one gap: %+v", entry.Gaps)
+	}
+	gap := entry.Gaps[0]
+	if gap.FromLine <= 1 || gap.ToLine >= 150 || gap.ToLine < gap.FromLine {
+		t.Fatalf("gap bounds wrong: %+v", gap)
+	}
+	// The visible snapshot is head + tail around the gap, with no line inside
+	// it, and every number is the file's absolute number.
+	numbers := map[int]bool{}
+	for _, line := range entry.Snapshot.Lines {
+		numbers[line.Number] = true
+	}
+	for n := gap.FromLine; n <= gap.ToLine; n++ {
+		if numbers[n] {
+			t.Fatalf("gap line %d is visible in the snapshot", n)
+		}
+	}
+	if !numbers[1] || !numbers[150] {
+		t.Fatalf("head and tail must survive a middle cut: first=%v last=%v", numbers[1], numbers[150])
+	}
+	if entry.Snapshot.Lines[0].Number != 1 {
+		t.Fatalf("snapshot start must be the file's first line: %+v", entry.Snapshot.Lines[0])
+	}
+	// The rendered prompt prefixes the visible lines with absolute numbers.
+	if !strings.Contains(instruction, "1| 001 ") || !strings.Contains(instruction, fmt.Sprintf("%d| 150 ", 150)) {
+		t.Fatalf("head and tail lines must be numbered in the prompt:\n%s", instruction)
+	}
+}
+
+// TestInstructionManifestPendingNotesCarryOwnLineNumbers pins the pending-note
+// rendering: each note renders under its own header with its body numbered
+// from the note file's first line, headers carry no number.
+func TestInstructionManifestPendingNotesCarryOwnLineNumbers(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	writeNote(t, root, "2026-08-20T09-00-00-alpha.md", "alpha rule line\nsecond alpha line", time.Now())
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(instruction, "### extensions/ad_hoc/notes/2026-08-20T09-00-00-alpha.md") {
+		t.Fatalf("note header missing:\n%s", instruction)
+	}
+	if !strings.Contains(instruction, "1| alpha rule line") || !strings.Contains(instruction, "2| second alpha line") {
+		t.Fatalf("note body must be numbered from the file's first line:\n%s", instruction)
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 1 {
+		t.Fatalf("note manifest entries = %d: %+v", len(entries), manifest.Entries)
+	}
+	if entries[0].Path != "extensions/ad_hoc/notes/2026-08-20T09-00-00-alpha.md" || entries[0].Scope != string(ScopeProject) {
+		t.Fatalf("note entry identity wrong: %+v", entries[0])
+	}
+	if entries[0].Snapshot == nil || len(entries[0].Snapshot.Lines) != 2 || entries[0].Snapshot.Lines[0].Number != 1 {
+		t.Fatalf("note snapshot wrong: %+v", entries[0].Snapshot)
+	}
+}
+
+// TestInstructionManifestNoteCutLeavesGapInThatNote pins the mid-note cut: a
+// note the budget cuts keeps its earlier and later lines around a gap that
+// belongs to it, notes fully hidden are absent, and the kept notes are the
+// same set today's whole-concatenation cut would keep (head notes, cut note,
+// tail notes).
+func TestInstructionManifestNoteCutLeavesGapInThatNote(t *testing.T) {
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	// Newest first. Head ~2.0k bytes, cut-note ~2.4k bytes straddling the
+	// budget's midpoint, tail ~0.4k bytes; 1200-token budget = 4800 bytes.
+	writeNote(t, root, "2026-08-20T09-00-00-head.md", strings.TrimSuffix(strings.Repeat(strings.Repeat("a", 49)+"\n", 40), "\n"), time.Now())
+	writeNote(t, root, "2026-08-20T09-00-01-cut.md", strings.TrimSuffix(strings.Repeat(strings.Repeat("b", 59)+"\n", 40), "\n"), time.Now())
+	writeNote(t, root, "2026-08-20T09-00-02-tail.md", strings.TrimSuffix(strings.Repeat(strings.Repeat("c", 19)+"\n", 20), "\n"), time.Now())
+
+	instruction, manifest, err := RenderTurnInstructionWithManifest(roots, projectKey, InstructionOptions{Recall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(instruction, tokenMarkerContents()) {
+		t.Fatalf("the budget cut must keep the marker:\n%s", instruction)
+	}
+	if !strings.Contains(instruction, "head note marker") && !strings.Contains(instruction, "aaaaaaaa") {
+		t.Fatalf("head note must survive:\n%s", instruction)
+	}
+	entries := manifestEntriesOfKind(t, manifest, RecallKindNote)
+	if len(entries) != 3 {
+		t.Fatalf("kept notes = %d, want head, cut and tail notes: %+v", len(entries), manifest.Entries)
+	}
+	var cutEntry *ManifestEntry
+	for i := range entries {
+		if entries[i].Path == "extensions/ad_hoc/notes/2026-08-20T09-00-01-cut.md" {
+			cutEntry = &entries[i]
+		} else if len(entries[i].Gaps) != 0 {
+			t.Fatalf("only the cut note may carry a gap: %+v", entries[i])
+		}
+	}
+	if cutEntry == nil {
+		t.Fatalf("the cut note must be present: %+v", manifest.Entries)
+	}
+	if len(cutEntry.Gaps) != 1 || cutEntry.Gaps[0].FromLine >= cutEntry.Gaps[0].ToLine {
+		t.Fatalf("cut note gap wrong: %+v", cutEntry.Gaps)
+	}
+	numbers := map[int]bool{}
+	for _, line := range cutEntry.Snapshot.Lines {
+		numbers[line.Number] = true
+	}
+	for n := cutEntry.Gaps[0].FromLine; n <= cutEntry.Gaps[0].ToLine; n++ {
+		if numbers[n] {
+			t.Fatalf("gap line %d visible in the cut note's snapshot", n)
+		}
+	}
+	if !numbers[1] || !numbers[40] {
+		t.Fatalf("a mid-note cut keeps that note's head and tail lines: %+v", cutEntry.Snapshot)
+	}
+}
+
+// TestInstructionManifestNoteBlockHelpers pins the block accounting the note
+// renderer leans on: a block whose body the cut hid entirely is reported as
+// not kept (the note is dropped, header and all), and a partially kept block
+// reports its hidden range.
+func TestInstructionManifestNoteBlockHelpers(t *testing.T) {
+	// A synthetic block: header, blank, three body lines, blank separator.
+	block := []injectedLine{
+		{number: 0, text: "### extensions/ad_hoc/notes/n.md"},
+		{number: 0, text: ""},
+		{number: 1, text: "one"},
+		{number: 2, text: "two"},
+		{number: 3, text: "three"},
+		{number: 0, text: ""},
+	}
+	nothingVisible := []bool{false, false, false, false, false, false}
+	if blockKeptFor(0, nothingVisible, len(block)) {
+		t.Fatalf("a fully hidden body must not be kept")
+	}
+	if firstFileNumber(block, 0, nothingVisible) != 0 {
+		t.Fatalf("no kept body line means no snapshot anchor")
+	}
+
+	headOnly := []bool{true, true, true, false, false, false}
+	if !blockKeptFor(0, headOnly, len(block)) {
+		t.Fatalf("a head-kept body is kept")
+	}
+	if firstFileNumber(block, 0, headOnly) != 1 {
+		t.Fatalf("first kept number wrong")
+	}
+	gap := noteGap(block, 0, headOnly)
+	if gap == nil || gap.FromLine != 2 || gap.ToLine != 3 {
+		t.Fatalf("hidden range wrong: %+v", gap)
+	}
+
+	allVisible := []bool{true, true, true, true, true, true}
+	if gap := noteGap(block, 0, allVisible); gap != nil {
+		t.Fatalf("an uncut note records no gap: %+v", gap)
+	}
+	if firstFileNumber(block, 0, allVisible) != 1 {
+		t.Fatalf("first kept number wrong")
+	}
+}
+
+func manifestEntriesOfKind(t *testing.T, manifest *InstructionManifest, kind string) []ManifestEntry {
+	t.Helper()
+	var out []ManifestEntry
+	for _, entry := range manifest.Entries {
+		if entry.Kind == kind {
+			out = append(out, entry)
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("no %s entries in manifest: %+v", kind, manifest.Entries)
+	}
+	return out
+}
+
+// tokenMarkerContents is the marker text the truncation marker renders with
+// (its N varies with the hidden byte count, so tests match the frame).
+func tokenMarkerContents() string {
+	return " tokens truncated…"
+}

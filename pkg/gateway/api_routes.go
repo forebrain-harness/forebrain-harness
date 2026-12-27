@@ -176,6 +176,10 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	chatSessions.Get("/:id/cost-summary", s.handleSessionCostSummary)
 	chatSessions.Get("/:id/subagent-history", s.handleSessionSubagentHistory)
 	chatSessions.Get("/:id/todos", s.handleSessionTodos)
+	// The session's memory-recall view (plan 584): what memory entered this
+	// conversation's context, what the model cited from it, and the counts
+	// between — computed once, by the shared collector, over persisted rows.
+	chatSessions.Get("/:id/memories", s.handleSessionMemories)
 	chatSessions.Get("/:id/plan-md", s.handleSessionPlanMarkdown)
 	chatSessions.Get("/:id/plans", s.handleSessionPlans)
 	chatSessions.Get("/:id/tool-output/:retrieve", s.handleChatToolOutput)

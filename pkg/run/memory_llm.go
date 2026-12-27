@@ -486,7 +486,22 @@ func (w *memoryInstructionLLM) instructionForSession(ctx context.Context, projec
 	} else if err != nil {
 		slog.DebugContext(ctx, "memory instruction: read frozen instruction", "session", sessionID, "err", err)
 	}
-	frozen, ok, err := w.sessions.FreezeSessionPromptState(ctx, sessionID, key, w.renderInstruction(projectKey, opts))
+	// Instruction and manifest freeze together: the row that documents what
+	// the instruction injected lands in the same transaction as the bytes
+	// themselves, so a session's manifest can never describe an instruction
+	// that is not on the wire (and never an instruction that lost the race —
+	// only the request whose bytes won writes the manifest).
+	rendered, manifest, err := w.renderInstructionWithManifest(projectKey, opts)
+	if err != nil {
+		slog.DebugContext(ctx, "memory instruction unavailable", "err", err)
+		return w.instructionForVariant(variant, projectKey, opts)
+	}
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		slog.DebugContext(ctx, "memory instruction: encode manifest", "err", err)
+		return w.instructionForVariant(variant, projectKey, opts)
+	}
+	frozen, ok, err := w.sessions.FreezeSessionPromptStateWithManifest(ctx, sessionID, key, rendered, key+memory.MemoryInstructionManifestSuffix, string(manifestJSON))
 	if err != nil {
 		slog.DebugContext(ctx, "memory instruction: freeze instruction", "session", sessionID, "err", err)
 	}
@@ -529,17 +544,22 @@ func (w *memoryInstructionLLM) instructionForVariant(variant, projectKey string,
 }
 
 func (w *memoryInstructionLLM) renderInstruction(projectKey string, opts memory.InstructionOptions) string {
-	roots, err := memory.ResolveRootsForAgent(w.workspaceRoot)
+	instruction, _, err := w.renderInstructionWithManifest(projectKey, opts)
 	if err != nil {
-		slog.Debug("memory instruction root unavailable", "err", err)
-		return ""
-	}
-	instruction, err := memory.RenderTurnInstruction(roots, projectKey, opts)
-	if err != nil {
-		slog.Debug("memory instruction unavailable", "err", err)
 		return ""
 	}
 	return instruction
+}
+
+// renderInstructionWithManifest renders the instruction and the manifest of
+// what it injected in one pass, so the two can never disagree about what a
+// session was shown.
+func (w *memoryInstructionLLM) renderInstructionWithManifest(projectKey string, opts memory.InstructionOptions) (string, *memory.InstructionManifest, error) {
+	roots, err := memory.ResolveRootsForAgent(w.workspaceRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	return memory.RenderTurnInstructionWithManifest(roots, projectKey, opts)
 }
 
 func memoryInstructionVariantKey(projectKey string, opts memory.InstructionOptions) string {

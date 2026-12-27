@@ -620,3 +620,111 @@ func TestConsolidateMemoryWorkspaceMirrorsTheNowContract(t *testing.T) {
 		t.Fatalf("workspace consolidation failed: %v", err)
 	}
 }
+
+// TestInstructionManifestFreezesWithTheInstruction pins the pair freeze: the
+// manifest row lands in the same transaction as the instruction row, carries
+// one entry per injected summary with the visible lines, and a second request
+// of the same session re-reads the frozen pair instead of rewriting either.
+func TestInstructionManifestFreezesWithTheInstruction(t *testing.T) {
+	workspace := t.TempDir()
+	roots, err := memory.ResolveRootsForAgent(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := roots.Scope(memory.Scope{Kind: memory.ScopeProject, Key: memoryTestProjectKey})
+	if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("line one\nline two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inner := &instructionCaptureLLM{}
+	sessions := newPromptStateStore(t)
+	if err := sessions.Ensure(context.Background(), "session-m", "session-m"); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := wrapMemoryInstructionLLM(inner, workspace, memoryTestProjectKey, memoryTestConfig(), sessions, false)
+	ctx := llm.WithAgentSessionID(WithQuerySource(context.Background(), "repl_main_thread"), "session-m")
+	if _, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	variant := memoryInstructionVariantKey(memoryTestProjectKey, memory.InstructionOptionsFromConfig(memoryTestConfig()))
+	key := sessionPromptStateMemoryInstruction + "|" + variant
+	manifestKey := key + memory.MemoryInstructionManifestSuffix
+	instruction, ok, err := sessions.SessionPromptState(ctx, "session-m", key)
+	if err != nil || !ok {
+		t.Fatalf("instruction not frozen: ok=%v err=%v", ok, err)
+	}
+	rows, err := sessions.ListSessionPromptStateByPrefix(ctx, "session-m", sessionPromptStateMemoryInstruction+"|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifestRow *state.SessionPromptStateRow
+	for i := range rows {
+		if rows[i].Key == manifestKey {
+			manifestRow = &rows[i]
+		}
+	}
+	if manifestRow == nil {
+		t.Fatalf("no manifest row under %s: %+v", manifestKey, rows)
+	}
+	var manifest memory.InstructionManifest
+	if err := json.Unmarshal([]byte(manifestRow.Value), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Entries) != 1 || manifest.Entries[0].Path != "memory_summary.md" || manifest.Entries[0].Kind != memory.RecallKindSummary {
+		t.Fatalf("manifest entries wrong: %+v", manifest.Entries)
+	}
+	if manifest.Entries[0].Snapshot == nil || len(manifest.Entries[0].Snapshot.Lines) != 2 ||
+		manifest.Entries[0].Snapshot.Lines[1].Number != 2 || manifest.Entries[0].Snapshot.Lines[1].Text != "line two" {
+		t.Fatalf("manifest snapshot must hold the file's numbered lines: %+v", manifest.Entries[0].Snapshot)
+	}
+	if !strings.Contains(instruction, "1| line one") || !strings.Contains(instruction, "2| line two") {
+		t.Fatalf("frozen instruction must carry the numbered lines:\n%s", instruction)
+	}
+
+	// The store changes underneath: the frozen pair must stay frozen.
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("rewritten"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inner.messages = nil
+	if _, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi again"))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	again, ok, err := sessions.SessionPromptState(ctx, "session-m", key)
+	if err != nil || !ok || again != instruction {
+		t.Fatalf("frozen instruction changed: ok=%v err=%v", ok, err)
+	}
+	rows, err = sessions.ListSessionPromptStateByPrefix(ctx, "session-m", sessionPromptStateMemoryInstruction+"|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range rows {
+		if rows[i].Key == manifestKey && rows[i].Value != manifestRow.Value {
+			t.Fatalf("frozen manifest changed mid-session")
+		}
+	}
+}
+
+// TestInstructionManifestRefusedFreezeWritesNothing pins the transactional
+// boundary: a session the store refuses to freeze for leaves neither row
+// behind, so the next request re-renders both together.
+func TestInstructionManifestRefusedFreezeWritesNothing(t *testing.T) {
+	workspace := t.TempDir()
+	inner := &instructionCaptureLLM{}
+	sessions := newPromptStateStore(t)
+	wrapped := wrapMemoryInstructionLLM(inner, workspace, memoryTestProjectKey, memoryTestConfig(), sessions, false)
+	ctx := llm.WithAgentSessionID(WithQuerySource(context.Background(), "repl_main_thread"), "ghost-session")
+	if _, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := sessions.ListSessionPromptStateByPrefix(ctx, "ghost-session", sessionPromptStateMemoryInstruction+"|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("a refused freeze must write neither row: %+v", rows)
+	}
+}

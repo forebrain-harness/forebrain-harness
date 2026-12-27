@@ -29,8 +29,10 @@ const sessionPromptStateSkillCatalog = "skill_catalog"
 
 // sessionPromptStateMemoryInstruction keys the frozen memory instruction. One
 // session can drive runs of different kinds, so the variant it was rendered for
-// is part of the key (see memoryInstructionVariantKey).
-const sessionPromptStateMemoryInstruction = "memory_instruction"
+// is part of the key (see memoryInstructionVariantKey). The spelling is the
+// memory package's — its recall collector lists rows by the same prefix, so
+// the freeze and the reads cannot drift apart.
+const sessionPromptStateMemoryInstruction = memory.MemoryInstructionStateKey
 
 // skillCatalogLLM injects the skills catalog ahead of the conversation.
 //

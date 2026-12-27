@@ -411,6 +411,26 @@ SELECT CASE WHEN EXISTS(
 		MySQL:    `SELECT value FROM fb_session_prompt_state WHERE session_id=? AND ` + "`key`" + `=?`,
 		Postgres: `SELECT value FROM fb_session_prompt_state WHERE session_id=$1 AND key=$2`,
 	}
+	// sessionPromptStatePrefixSQL lists the prompt-state rows whose key starts
+	// with a prefix (the memory instruction and its manifest rows are read as a
+	// family, never one at a time). The prefix is a literal: LIKE wildcards in
+	// it are escaped, and `_` — which the memory_instruction prefix itself
+	// carries — must not become a wildcard.
+	sessionPromptStatePrefixSQL = dbx.SQL{
+		SQLite:   `SELECT key, value, updated_at FROM fb_session_prompt_state WHERE session_id=? AND key LIKE ? ESCAPE '\' ORDER BY key`,
+		MySQL:    `SELECT key, value, updated_at FROM fb_session_prompt_state WHERE session_id=? AND ` + "`key`" + ` LIKE ? ESCAPE '\\' ORDER BY ` + "`key`",
+		Postgres: `SELECT key, value, updated_at FROM fb_session_prompt_state WHERE session_id=$1 AND key LIKE $2 ESCAPE '\' ORDER BY key`,
+	}
+	childSessionsSelectSQL = dbx.SQL{
+		SQLite:   `SELECT id, title FROM fb_sessions WHERE parent_session_id=? AND agent_id=? ORDER BY id LIMIT 500`,
+		MySQL:    `SELECT id, title FROM fb_sessions WHERE parent_session_id=? AND agent_id=? ORDER BY id LIMIT 500`,
+		Postgres: `SELECT id, title FROM fb_sessions WHERE parent_session_id=$1 AND agent_id=$2 ORDER BY id LIMIT 500`,
+	}
+	sessionWorkingDirSelectSQL = dbx.SQL{
+		SQLite:   `SELECT cwd, title FROM fb_sessions WHERE id=? AND agent_id=?`,
+		MySQL:    `SELECT cwd, title FROM fb_sessions WHERE id=? AND agent_id=?`,
+		Postgres: `SELECT cwd, title FROM fb_sessions WHERE id=$1 AND agent_id=$2`,
+	}
 	freezeSessionPromptStateSQL = dbx.SQL{
 		SQLite: `INSERT OR IGNORE INTO fb_session_prompt_state (session_id, key, value, updated_at)
 		 SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM fb_sessions WHERE id=? AND agent_id=?)`,
@@ -1548,6 +1568,58 @@ type SessionSummary struct {
 	// SessionSourceWorkshop, or SessionSourceCron. The chat drawer filters
 	// on it.
 	Source string
+}
+
+// ListChildSessions returns this agent's sessions whose parent_session_id is
+// parentSessionID, oldest first — the session-tree walk the memory-recall
+// collector descends. Every child counts whatever its source: the tree is
+// defined by the parent link alone.
+func (s *SessionStore) ListChildSessions(ctx context.Context, parentSessionID string) ([]SessionSummary, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return []SessionSummary{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, childSessionsSelectSQL.For(dbx.DialectOf(s.db)),
+		parentSessionID, s.AgentID())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SessionSummary, 0, 8)
+	for rows.Next() {
+		var r SessionSummary
+		if err := rows.Scan(&r.ID, &r.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SessionWorkingDir returns the working directory and title a session was
+// born with (state.SessionBirth's cwd): the persisted base relative shell
+// output is resolved against, and the name a surface may show. ok=false for
+// an id this agent does not own.
+func (s *SessionStore) SessionWorkingDir(ctx context.Context, sessionID string) (cwd string, title string, ok bool, err error) {
+	if s == nil || s.db == nil {
+		return "", "", false, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", "", false, nil
+	}
+	err = s.db.QueryRowContext(ctx, sessionWorkingDirSelectSQL.For(dbx.DialectOf(s.db)),
+		sessionID, s.AgentID()).Scan(&cwd, &title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return cwd, title, true, nil
 }
 
 func (s *SessionStore) ListChildSessionsRecent(ctx context.Context, parentSessionID string, limit int) ([]SessionSummary, error) {
@@ -4146,6 +4218,117 @@ func (s *SessionStore) FreezeSessionPromptState(ctx context.Context, sessionID, 
 		return candidate, false, nil
 	}
 	return frozen, true, nil
+}
+
+// SessionPromptStateRow is one prompt-state row with its key, so a prefix
+// listing can tell the rows of a family apart.
+type SessionPromptStateRow struct {
+	Key       string
+	Value     string
+	UpdatedAt int64
+}
+
+// ListSessionPromptStateByPrefix returns the prompt-state rows whose key
+// starts with prefix, ordered by key. The prefix is matched literally: `%`
+// and `_` in it are data, not wildcards.
+func (s *SessionStore) ListSessionPromptStateByPrefix(ctx context.Context, sessionID, prefix string) ([]SessionPromptStateRow, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	sessionID, prefix = strings.TrimSpace(sessionID), strings.TrimSpace(prefix)
+	if sessionID == "" || prefix == "" {
+		return []SessionPromptStateRow{}, nil
+	}
+	var b strings.Builder
+	for _, r := range prefix {
+		switch r {
+		case '\\', '%', '_':
+			b.WriteRune('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('%')
+	rows, err := s.db.QueryContext(ctx, sessionPromptStatePrefixSQL.For(dbx.DialectOf(s.db)), sessionID, b.String())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SessionPromptStateRow, 0, 4)
+	for rows.Next() {
+		var row SessionPromptStateRow
+		if err := rows.Scan(&row.Key, &row.Value, &row.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// FreezeSessionPromptStateWithManifest freezes a session's prompt-state value
+// and a sibling row (the manifest that documents what the value injected) in
+// one transaction: both land or neither does. The freeze semantics are
+// FreezeSessionPromptState's — first write wins, and the sibling is written
+// only by the request whose value actually won, so the manifest always
+// describes the bytes that are on the wire.
+func (s *SessionStore) FreezeSessionPromptStateWithManifest(ctx context.Context, sessionID, key, candidate, manifestKey, manifestValue string) (string, bool, error) {
+	if s == nil || s.db == nil {
+		return candidate, false, nil
+	}
+	sessionID, key = strings.TrimSpace(sessionID), strings.TrimSpace(key)
+	manifestKey = strings.TrimSpace(manifestKey)
+	if sessionID == "" || key == "" {
+		return candidate, false, nil
+	}
+	tx, err := dbx.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return "", false, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err := tx.ExecContext(ctx, freezeSessionPromptStateSQL.For(tx.Dialect()),
+		sessionID, key, candidate, time.Now().Unix(), sessionID, s.AgentID(),
+	); err != nil {
+		return "", false, err
+	}
+	frozen, ok, err := s.sessionPromptStateInTx(ctx, tx, sessionID, key)
+	if err != nil {
+		return "", false, err
+	}
+	if ok && frozen == candidate && manifestKey != "" {
+		if _, err := tx.ExecContext(ctx, freezeSessionPromptStateSQL.For(tx.Dialect()),
+			sessionID, manifestKey, manifestValue, time.Now().Unix(), sessionID, s.AgentID(),
+		); err != nil {
+			// A failed manifest write fails the freeze: the caller re-renders
+			// next request instead of carrying an instruction whose provenance
+			// never landed.
+			return "", false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	committed = true
+	if !ok {
+		return candidate, false, nil
+	}
+	return frozen, true, nil
+}
+
+// sessionPromptStateInTx reads one prompt-state row inside a transaction.
+func (s *SessionStore) sessionPromptStateInTx(ctx context.Context, q dbtx, sessionID, key string) (string, bool, error) {
+	var value string
+	err := q.QueryRowContext(ctx, sessionPromptStateSelectSQL.For(dbx.DialectOf(q)), sessionID, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return value, true, nil
 }
 
 // SessionModelSelection is one session's own effective primary-model choice.
