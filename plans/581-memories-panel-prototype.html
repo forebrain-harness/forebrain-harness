@@ -1,0 +1,2056 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>581 记忆管理</title>
+<style>
+:root{
+  --forebrain-bg:#FFFFFF;
+  --forebrain-page-bg:#FFFFFF;
+  --forebrain-surface:#FFFFFF;
+  --forebrain-surface-alt:#F7F8FA;
+  --forebrain-bg-alt:#F7F8FA;
+  --forebrain-input-bg:#FFFFFF;
+  --forebrain-input-hover-bg:#F2F4F7;
+  --forebrain-button-alt-bg:#F2F4F7;
+  --forebrain-button-alt-hover-bg:#EAECF0;
+  --forebrain-divider:#E4E7EC;
+  --forebrain-divider-strong:#D0D5DD;
+  --forebrain-rule-line:#D0D5DD;
+  --forebrain-text:#101828;
+  --forebrain-text-2:#475467;
+  --forebrain-muted-text:#667085;
+  --forebrain-on-brand:#FFFFFF;
+  --forebrain-brand:#1F4A9E;
+  --forebrain-brand-1:#1F4A9E;
+  --forebrain-brand-hover:#173B80;
+  --forebrain-brand-soft:#EBF0F9;
+  --forebrain-brand-border:#C3D2EC;
+  --forebrain-brand-text:#F5FFFF;
+  --forebrain-code-bg:#FAFAFA;
+  --forebrain-code-surface:#F2F4F7;
+  --forebrain-code-text:#111111;
+  --forebrain-danger:#B42318;
+  --forebrain-danger-soft:#FEF3F2;
+  --forebrain-warning:#B54708;
+  --forebrain-success:#027A48;
+  --forebrain-shadow-pop:0 8px 24px rgba(16,24,40,.08);
+  --forebrain-shadow-modal:0 24px 60px rgba(16,24,40,.24),0 2px 8px rgba(16,24,40,.08);
+  --forebrain-ui-font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --forebrain-mono-font:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  --rail-bg:#0F1D38;
+  --rail-fg:#E7ECF5;
+  --rail-fg-2:#9FB0CC;
+  --rail-line:#1E3055;
+  --rail-hover:#172A4D;
+  --rail-active-bg:#1D3563;
+  --rail-active-fg:#FFFFFF;
+  --rail-btn-bg:#3A67C6;
+  --rail-field-bg:#152646;
+  --shell-bg:#EDF0F4;
+  --shell-line:#D9DEE6;
+  --sans:var(--forebrain-ui-font);
+  --mono:var(--forebrain-mono-font);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+html,body{margin:0}
+body{background:var(--shell-bg);color:var(--forebrain-text);font:14px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit}
+button{color:inherit}
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--forebrain-brand);outline-offset:2px}
+a{color:inherit}
+
+/* Review shell */
+.top{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:12px clamp(18px,4vw,40px);background:#fff;border-bottom:1px solid var(--shell-line);font-size:12px;color:var(--forebrain-text-2)}
+.mark{display:flex;align-items:center;gap:9px;font-weight:600;color:var(--forebrain-text);text-decoration:none}
+.mark svg{width:22px;height:22px;flex:none}
+.top-chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--forebrain-button-alt-bg);color:var(--forebrain-text-2);font-size:11px;font-weight:500}
+.nav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.nav a{display:inline-flex;align-items:center;height:28px;padding:0 9px;border-radius:6px;text-decoration:none;color:var(--forebrain-text-2);font-size:12px}
+.nav a:hover{background:var(--forebrain-button-alt-bg);color:var(--forebrain-text)}
+.nav a.on{background:var(--forebrain-brand-soft);color:var(--forebrain-brand);font-weight:600}
+
+.page{max-width:1380px;margin:0 auto;padding:28px clamp(18px,4vw,40px) 64px}
+.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:28px;flex-wrap:wrap}
+h1{margin:0;font-size:26px;line-height:1.25;font-weight:650;letter-spacing:-.01em}
+.lede{margin:8px 0 0;max-width:66em;color:var(--forebrain-text-2);font-size:13.5px;line-height:1.75}
+.lede b{color:var(--forebrain-text);font-weight:600}
+.facts{display:flex;gap:8px;flex-wrap:wrap}
+.fact{min-width:92px;padding:8px 10px;border:1px solid var(--shell-line);border-radius:8px;background:#fff}
+.fact b{display:block;font-size:18px;line-height:1.2}
+.fact span{font-size:11px;color:var(--forebrain-muted-text)}
+
+.stage{margin-top:22px}
+.stage-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:10px}
+.label{margin:0;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--forebrain-muted-text)}
+.switch{display:flex;align-items:center;gap:3px;flex-wrap:wrap;padding:3px;border:1px solid var(--shell-line);border-radius:8px;background:#fff}
+.switch button{height:28px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--forebrain-text-2);font-size:12px;cursor:pointer;white-space:nowrap}
+.switch button:hover{background:var(--forebrain-button-alt-bg)}
+.switch button.on{background:var(--forebrain-brand-soft);color:var(--forebrain-brand);font-weight:600}
+.state-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
+.switch.sub{background:var(--forebrain-surface-alt);border-color:var(--forebrain-divider)}
+.switch.sub button{height:26px;padding:0 9px;font-size:11.5px}
+.caption{margin:12px 0 0;max-width:76em;font-size:12.5px;line-height:1.7;color:var(--forebrain-text-2)}
+.caption b{color:var(--forebrain-text);font-weight:600}
+
+.principles{margin-top:36px;padding:18px 20px;border:1px solid var(--shell-line);border-radius:10px;background:#fff}
+.principles h2{margin:0 0 14px;font-size:15px;font-weight:650}
+.principle-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.principle-grid b{display:block;margin-bottom:4px;font-size:12.5px;font-weight:600}
+.principle-grid p{margin:0;color:var(--forebrain-text-2);font-size:12px;line-height:1.65}
+.foot{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-top:24px;color:var(--forebrain-muted-text);font-size:11.5px}
+.foot a{text-decoration:none}
+.foot a:hover{color:var(--forebrain-text)}
+.foot .push{margin-left:auto}
+
+/* Shared Web and VS Code components */
+.grow,.fb-grow{flex:1;min-width:0}
+.mono{font-family:var(--mono)}
+.fb-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:2rem;padding:0 12px;border:1px solid var(--forebrain-divider);border-radius:6px;background:var(--forebrain-surface);color:var(--forebrain-text);font-size:12.5px;font-weight:500;line-height:1.2;white-space:nowrap;box-shadow:none;cursor:pointer}
+.fb-btn:hover{background:var(--forebrain-input-hover-bg)}
+.fb-btn:disabled{opacity:.48;cursor:not-allowed}
+.fb-btn svg{width:14px;height:14px;flex:none}
+.fb-btn-sm{font-size:12px}
+.fb-btn-primary{background:var(--forebrain-brand);border-color:var(--forebrain-brand);color:var(--forebrain-brand-text)}
+.fb-btn-primary:hover{background:var(--forebrain-brand-hover);border-color:var(--forebrain-brand-hover)}
+.fb-btn-ghost{background:var(--forebrain-button-alt-bg);border-color:var(--forebrain-button-alt-bg)}
+.fb-btn-ghost:hover{background:var(--forebrain-button-alt-hover-bg);border-color:var(--forebrain-button-alt-hover-bg)}
+.fb-btn-danger-text{color:var(--forebrain-danger)}
+.fb-btn-danger-fill{background:var(--forebrain-danger);border-color:var(--forebrain-danger);color:#fff}
+.fb-btn-danger-fill:hover{background:#912018;border-color:#912018}
+.fb-field{width:100%;height:32px;padding:0 10px;border:1px solid var(--forebrain-divider);border-radius:6px;background:var(--forebrain-input-bg);color:var(--forebrain-text);font-size:13px;outline:none}
+.fb-field::placeholder{color:var(--forebrain-muted-text)}
+.fb-field:focus{border-color:var(--forebrain-brand-border);box-shadow:0 0 0 3px rgba(31,74,158,.10)}
+.fb-textarea{height:auto;min-height:150px;padding:8px 10px;line-height:1.55;resize:vertical}
+.fb-search{width:100%;max-width:240px;height:34px}
+.fb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.fb-selected{font-size:12px;color:var(--forebrain-text-2);white-space:nowrap}
+.fb-notice{margin:0;color:var(--forebrain-brand-1);font-size:12px;line-height:1.5}
+.fb-note{margin:0;color:var(--forebrain-muted-text);font-size:12px;line-height:1.5}
+.fb-empty{padding:40px 24px;border:1px dashed var(--forebrain-divider);border-radius:8px;background:var(--forebrain-surface);color:var(--forebrain-muted-text);font-size:13px;line-height:1.5;text-align:center}
+.fb-empty-files{padding:32px 16px;border:1px dashed var(--forebrain-divider);border-radius:8px;color:var(--forebrain-muted-text);font-size:14px;line-height:1.5;text-align:center}
+
+.fb-table-wrap{border:1px solid var(--forebrain-divider);border-radius:8px;background:var(--forebrain-surface);overflow-x:auto}
+.fb-table{width:100%;min-width:760px;border-collapse:collapse;table-layout:fixed;font-size:12.5px}
+.fb-table thead th{height:36px;padding:0;border-bottom:1px solid var(--forebrain-divider);background:var(--forebrain-surface-alt);color:var(--forebrain-text-2);font-size:12px;font-weight:600;text-align:left;vertical-align:middle;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fb-th-check{width:40px;padding-left:10px !important;padding-right:0 !important}
+.fb-th-check .fb-check{vertical-align:middle}
+.fb-th-plain{padding:0 10px !important}
+.fb-actions-head{padding:0 10px !important;text-align:center !important}
+.fb-sort-btn{display:flex;align-items:center;gap:6px;width:100%;height:36px;padding:8px 10px;border:0;background:none;color:var(--forebrain-text-2);font-size:12px;font-weight:600;text-align:left;cursor:pointer}
+.fb-sort-btn:hover{color:var(--forebrain-text)}
+.fb-sort-btn.is-on{color:var(--forebrain-text)}
+.fb-sort-ic{width:8px;height:12px;flex:none}
+.fb-sort-ic path{fill:var(--forebrain-divider-strong)}
+.fb-sort-ic path.is-act{fill:var(--forebrain-brand)}
+.fb-table td{padding:9px 10px;border-bottom:1px solid var(--forebrain-divider);vertical-align:middle;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fb-table tbody tr:last-child td{border-bottom:0}
+.fb-cell-check{padding-left:10px !important;padding-right:0 !important}
+.fb-check{display:inline-grid;place-items:center;width:16px;height:16px;padding:0;border:1px solid var(--forebrain-divider-strong);border-radius:4px;background:var(--forebrain-surface);color:#fff;cursor:pointer}
+.fb-check:hover{border-color:var(--forebrain-brand)}
+.fb-check.on{background:var(--forebrain-brand);border-color:var(--forebrain-brand)}
+.fb-check svg{width:11px;height:11px}
+.fb-path{display:flex;align-items:center;gap:6px;min-width:0}
+.fb-path-name{font-family:var(--mono);font-size:12px;color:var(--forebrain-text);overflow:hidden;text-overflow:ellipsis}
+.fb-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--forebrain-button-alt-bg);color:var(--forebrain-text-2);font-size:11px;font-weight:500;flex:none}
+.fb-preview{color:var(--forebrain-text-2)}
+.fb-cell-date{color:var(--forebrain-text-2);font-variant-numeric:tabular-nums}
+.fb-actions{display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.fb-icon-btn{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--forebrain-muted-text);cursor:pointer}
+.fb-icon-btn:hover{background:var(--forebrain-button-alt-bg);color:var(--forebrain-text)}
+.fb-icon-btn.danger{color:var(--forebrain-danger)}
+.fb-icon-btn.danger:hover{color:var(--forebrain-danger)}
+.fb-icon-btn svg{width:14px;height:14px}
+.fb-icon-slot{display:block;width:28px;height:28px}
+
+.fb-pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;color:var(--forebrain-muted-text);font-size:12px}
+.fb-page-size{height:26px;padding:0 24px 0 9px;border:1px solid var(--forebrain-divider-strong);border-radius:6px;background:var(--forebrain-surface);color:var(--forebrain-text);font-size:12px;font-weight:500}
+.fb-page-btn{display:grid;place-items:center;min-width:26px;height:26px;padding:0 7px;border:1px solid var(--forebrain-divider-strong);border-radius:6px;background:var(--forebrain-surface);color:var(--forebrain-text);font-size:12px;font-weight:500;cursor:pointer}
+.fb-page-btn:hover:not(:disabled):not(.on){background:var(--forebrain-button-alt-bg)}
+.fb-page-btn.on{border-color:var(--forebrain-brand-1);background:var(--forebrain-brand-1);color:var(--forebrain-on-brand);cursor:default}
+.fb-page-btn:disabled{opacity:.5;cursor:not-allowed}
+.fb-page-btn svg{width:14px;height:14px}
+.fb-page-step{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 9px;white-space:nowrap}
+
+.fb-layer{position:absolute;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:12px}
+.fb-mask{position:absolute;inset:0;background:rgba(16,24,40,.32)}
+.fb-modal{position:relative;z-index:1;display:flex;flex-direction:column;width:min(560px,100%);max-height:min(660px,calc(100% - 8px));border:1px solid var(--forebrain-divider);border-radius:12px;background:var(--forebrain-surface);box-shadow:var(--forebrain-shadow-pop);overflow:hidden}
+.fb-modal.sm{width:min(440px,100%)}
+.fb-modal.xl{width:min(860px,100%);max-height:min(780px,calc(100% - 8px))}
+.fb-modal-head{flex:none;display:flex;align-items:center;gap:12px;padding:14px 16px 10px}
+.fb-modal-title{flex:1;min-width:0;font-size:14px;font-weight:600;color:var(--forebrain-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fb-modal-title.mono{font-family:var(--mono)}
+.fb-modal-close{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--forebrain-text-2);cursor:pointer;flex:none}
+.fb-modal-close:hover{background:var(--forebrain-button-alt-hover-bg);color:var(--forebrain-text)}
+.fb-modal-close svg{width:16px;height:16px}
+.fb-modal-body{display:grid;gap:10px;min-height:0;padding:0 16px 14px;overflow:auto}
+.fb-modal-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--forebrain-divider)}
+.fb-editor-foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding-top:12px;border-top:1px solid var(--forebrain-divider)}
+.fb-modal-meta{margin:0;color:var(--forebrain-muted-text);font-size:12px;line-height:1.5}
+.fb-modal-hint{margin:0;color:var(--forebrain-muted-text);font-size:12px;line-height:1.5}
+.fb-field-group{display:grid;gap:5px}
+.fb-label{font-size:12px;font-weight:600;color:var(--forebrain-text-2)}
+.fb-confirm-msg{margin:0;color:var(--forebrain-text-2);font-size:13px;line-height:1.65}
+
+.mde{display:flex;flex-direction:column;min-height:0;border:1px solid var(--forebrain-divider-strong);border-radius:8px;background:var(--forebrain-surface);overflow:hidden}
+.mde-mount{height:440px;min-height:180px;overflow:auto;background:var(--forebrain-surface)}
+.mde-rich{padding:14px 16px;color:var(--forebrain-text);font-size:13px;line-height:1.65}
+.mde-rich h1{margin:0 0 10px;font-size:18px;line-height:1.35;font-weight:650;letter-spacing:0}
+.mde-rich h2{margin:14px 0 8px;font-size:15px;line-height:1.4;font-weight:650;letter-spacing:0}
+.mde-rich h3{margin:12px 0 6px;font-size:13.5px;line-height:1.4;font-weight:650}
+.mde-rich p{margin:0 0 9px}
+.mde-rich ul{margin:0 0 10px;padding-left:20px}
+.mde-rich li{margin:3px 0}
+.mde-rich code{padding:1px 4px;border-radius:4px;background:var(--forebrain-surface-alt);font-family:var(--mono);font-size:12px}
+.mde-rich .fb-empty-copy{color:var(--forebrain-muted-text)}
+.mde-src{display:block;width:100%;height:440px;padding:12px 14px;border:0;outline:none;resize:none;background:var(--forebrain-code-bg);color:var(--forebrain-code-text);font:12.5px/1.65 var(--mono)}
+.mde-foot{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 12px;border-top:1px solid var(--forebrain-divider);color:var(--forebrain-muted-text);font-size:11.5px}
+.mde-foot .dirty{color:var(--forebrain-warning)}
+.mde-seg{display:inline-flex;border:1px solid var(--forebrain-divider-strong);border-radius:6px;overflow:hidden}
+.mde-seg button{padding:3px 10px;border:0;background:var(--forebrain-surface);color:var(--forebrain-text-2);font-size:12px;cursor:pointer}
+.mde-seg button[aria-pressed="true"]{background:var(--forebrain-brand-soft);color:var(--forebrain-brand);font-weight:600}
+
+/* Web shell */
+.web-frame{position:relative;max-width:1280px;height:720px;margin:0 auto;border:1px solid var(--shell-line);border-radius:12px;background:var(--forebrain-page-bg);color:var(--forebrain-text);overflow:hidden;box-shadow:0 20px 50px rgba(16,24,40,.10)}
+.web-shell{display:flex;height:100%;background:var(--forebrain-page-bg)}
+.rail{flex:0 0 264px;width:264px;display:flex;flex-direction:column;gap:14px;padding:14px 12px;border-right:1px solid var(--rail-line);background:var(--rail-bg);color:var(--rail-fg)}
+.rail-brand{display:flex;align-items:center;gap:10px;padding:2px 4px}
+.brand-mark{width:28px;height:28px;flex:none}
+.rail-name{display:flex;flex-direction:column;gap:1px;min-width:0}
+.rail-wordmark{color:var(--rail-fg);font-size:15px;line-height:1.2;letter-spacing:.01em;white-space:nowrap}
+.rail-wordmark b{font-weight:600}
+.rail-version{color:var(--rail-fg-2);font-size:10px;line-height:1.3;letter-spacing:.06em}
+.tenant{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--rail-line);border-left:2px solid var(--rail-btn-bg);border-radius:8px;background:var(--rail-field-bg)}
+.tenant-copy{flex:1;min-width:0}
+.tenant-label{display:block;color:var(--rail-fg-2);font-size:11px}
+.tenant-name{display:block;color:var(--rail-fg);font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tenant-caret{flex:none;width:14px;height:14px;color:var(--rail-fg-2)}
+.rail-nav{display:flex;flex-direction:column;gap:2px}
+.rail-link{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:8px;color:var(--rail-fg-2);font-size:13px}
+.rail-link svg{flex:none;width:15px;height:15px}
+.rail-link.active{background:var(--rail-active-bg);color:var(--rail-active-fg);font-weight:500}
+.rail-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--rail-line)}
+.work{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--forebrain-page-bg)}
+.topbar{flex:none;display:flex;align-items:center;gap:10px;height:48px;padding:0 20px;border-bottom:1px solid var(--forebrain-divider)}
+.topbar-title{font-size:14px;font-weight:600;color:var(--forebrain-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proj-head{flex:none;padding:4px 28px 0;border-bottom:1px solid var(--forebrain-divider)}
+.proj-tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.proj-tabs::-webkit-scrollbar{display:none}
+.proj-tab{padding:10px 14px;border-bottom:2px solid transparent;color:var(--forebrain-text-2);font-size:13px;white-space:nowrap}
+.proj-tab.on{border-bottom-color:var(--forebrain-brand);color:var(--forebrain-brand);font-weight:500}
+.page-scroll{flex:1;min-height:0;overflow:auto;padding:20px 24px 40px}
+.page-inner{display:flex;flex-direction:column;gap:16px;width:100%;max-width:1024px;margin:0 auto}
+.page-inner.project{max-width:896px}
+
+/* VS Code native settings tab */
+.vs-frame{position:relative;max-width:1120px;height:760px;margin:0 auto;border:1px solid #1f1f1f;border-radius:10px;background:#1e1e1e;overflow:hidden;box-shadow:0 20px 50px rgba(16,24,40,.18)}
+.vs-window{display:flex;flex-direction:column;height:100%;background:#1e1e1e;color:var(--vscode-foreground,#cccccc);font-family:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif);font-size:13px;line-height:1.6}
+.vs-tabbar{flex:none;display:flex;align-items:stretch;height:35px;background:#252526;border-bottom:1px solid #1f1f1f}
+.vs-tab{display:flex;align-items:center;gap:7px;min-width:0;height:35px;padding:0 8px 0 11px;background:#2d2d2d;border-right:1px solid #252526;color:#9d9d9d;font-size:13px;white-space:nowrap}
+.vs-tab.active{background:#1e1e1e;color:#ffffff}
+.vs-tab-ic{display:inline-flex;color:currentColor}
+.vs-tab-ic svg{width:15px;height:15px}
+.vs-tab-close{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:#9d9d9d;cursor:pointer;flex:none}
+.vs-tab-close:hover{background:#3c3c3c;color:#ffffff}
+.vs-tab-close svg{width:13px;height:13px}
+.vs-window>.fhs{flex:1;min-height:0;height:auto}
+
+.fhs{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--vscode-editor-background,#1e1e1e);color:var(--vscode-foreground,#cccccc);font-size:13px;line-height:1.6}
+.fhs.inline{display:block;height:auto;min-height:0;background:transparent}
+.fhs *,.fhs *::before,.fhs *::after{box-sizing:border-box}
+.fhs button{font:inherit;color:inherit;cursor:pointer}
+.fhs input,.fhs textarea{font:inherit;color:inherit}
+.fhs :focus-visible{outline:1px solid var(--vscode-focusBorder,#007fd4);outline-offset:-1px}
+.fhs .ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.fhs .grow{flex:1;min-width:0}
+.fhs .wide{flex:1;min-height:0;display:flex}
+.fhs .rail{flex:none;width:186px;display:flex;flex-direction:column;gap:0;padding:6px 0;background:var(--vscode-sideBar-background,#252526);border-right:1px solid var(--vscode-panel-border,#2b2b2b);color:var(--vscode-foreground,#cccccc);overflow-y:auto}
+.fhs .rail-h{padding:5px 12px 4px;font-size:11.5px;font-weight:600;color:var(--vscode-descriptionForeground,#9d9d9d)}
+.fhs .rail-item{display:flex;align-items:center;gap:6px;width:100%;height:22px;padding:0 12px;background:none;border:0;text-align:left;font-size:13px;color:var(--vscode-foreground,#cccccc);white-space:nowrap;overflow:hidden}
+.fhs .rail-item .n{font-size:12px;color:var(--vscode-descriptionForeground,#9d9d9d);flex:none}
+.fhs .rail-item:hover{background:var(--vscode-list-hoverBackground,#2a2d2e)}
+.fhs .rail-item[aria-current="true"]{background:var(--vscode-list-activeSelectionBackground,#37373d)}
+.fhs .wide-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--vscode-editor-background,#1e1e1e)}
+.fhs .wide-head{flex:none;padding:8px 12px 0}
+.fhs .wide-head .search{margin:0}
+.fhs .search{position:relative;display:flex;align-items:center;flex:none;margin:8px 10px 0}
+.fhs .search .ic{position:absolute;left:7px;width:13px;height:13px;color:var(--vscode-descriptionForeground,#9d9d9d);pointer-events:none}
+.fhs .search input{width:100%;height:26px;padding:0 24px 0 26px;background:var(--vscode-input-background,#313131);color:var(--vscode-input-foreground,#cccccc);border:1px solid var(--vscode-input-border,#3c3c3c);border-radius:2px;font-size:12.5px;min-width:0}
+.fhs .search input::placeholder{color:var(--vscode-input-placeholderForeground,#9d9d9d)}
+.fhs .search input:focus{outline:1px solid var(--vscode-focusBorder,#007fd4);outline-offset:-1px;border-color:var(--vscode-focusBorder,#007fd4)}
+.fhs .search .clr{position:absolute;right:3px;width:20px;height:20px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--vscode-descriptionForeground,#9d9d9d);border-radius:3px;padding:0}
+.fhs .search .clr:hover{background:var(--vscode-list-hoverBackground,#2a2d2e);color:var(--vscode-foreground,#cccccc)}
+.fhs .search .clr svg{width:12px;height:12px}
+.fhs .vs-scope-tabs{display:flex;align-items:center;height:30px;padding:0 12px;border-bottom:1px solid var(--vscode-panel-border,#2b2b2b);flex:none}
+.fhs .vs-scope-tab{position:relative;height:30px;padding:0 10px;border:0;background:transparent;color:var(--vscode-descriptionForeground,#9d9d9d);font-size:12.5px;white-space:nowrap}
+.fhs .vs-scope-tab:hover{color:var(--vscode-foreground,#cccccc)}
+.fhs .vs-scope-tab.on{color:var(--vscode-foreground,#cccccc)}
+.fhs .vs-scope-tab.on::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;background:var(--vscode-focusBorder,#007fd4)}
+.fhs .wide-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+.fhs .page-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px 6px}
+.fhs .btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;background:transparent;color:var(--vscode-foreground,#cccccc);border:1px solid var(--vscode-input-border,#3c3c3c);border-radius:2px;font-size:12.5px;white-space:nowrap}
+.fhs .btn:hover{background:var(--vscode-list-hoverBackground,#2a2d2e)}
+.fhs .btn svg{width:13px;height:13px;flex:none}
+.fhs .btn-primary{background:var(--vscode-button-background,#0e639c);border-color:var(--vscode-button-background,#0e639c);color:var(--vscode-button-foreground,#ffffff)}
+.fhs .btn-primary:hover{background:var(--vscode-button-hoverBackground,#1177bb);border-color:var(--vscode-button-hoverBackground,#1177bb)}
+.fhs .btn-danger{background:var(--vscode-inputValidation-errorBorder,#a1260d);border-color:var(--vscode-inputValidation-errorBorder,#a1260d);color:#ffffff}
+.fhs .btn-danger:hover{background:#8a1f0b;border-color:#8a1f0b}
+.fhs .btn.vs-danger-text{color:var(--vscode-errorForeground,#f48771)}
+.fhs .btn[disabled]{opacity:.5;cursor:default}
+.fhs .group{display:flex;align-items:baseline;gap:2px;padding:10px 12px 5px;border-bottom:1px solid var(--vscode-panel-border,#2b2b2b)}
+.fhs .group .gname{font-size:12.5px;font-weight:600}
+.fhs .group .gcount{font-size:11.5px;color:var(--vscode-descriptionForeground,#9d9d9d)}
+.fhs .iconbtn{width:26px;height:26px;flex:none;display:inline-flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--vscode-descriptionForeground,#9d9d9d);border-radius:4px;padding:0}
+.fhs .iconbtn:hover,.fhs .iconbtn:focus-visible{background:var(--vscode-list-hoverBackground,#2a2d2e);color:var(--vscode-foreground,#cccccc)}
+.fhs .iconbtn.danger:hover,.fhs .iconbtn.danger:focus-visible{background:var(--vscode-list-hoverBackground,#2a2d2e);color:var(--vscode-errorForeground,#f48771)}
+.fhs .iconbtn svg{width:15px;height:15px}
+.fhs .tag{display:inline-flex;align-items:center;height:15px;padding:0 5px;border-radius:2px;background:var(--vscode-badge-background,#4d4d4d);color:var(--vscode-badge-foreground,#cccccc);font-size:10px;white-space:nowrap;flex:none}
+.fhs .tag-plain{background:transparent;border:1px solid var(--vscode-panel-border,#3c3c3c);color:var(--vscode-descriptionForeground,#9d9d9d)}
+.fhs .vs-row{position:relative;display:flex;align-items:flex-start;border-bottom:1px solid var(--vscode-panel-border,#2a2a2a)}
+.fhs .vs-row:hover{background:var(--vscode-list-hoverBackground,#2a2d2e)}
+.fhs .vs-row-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;padding:6px 70px 8px 12px;background:none;border:0;text-align:left;color:inherit;font-size:inherit}
+.fhs .vs-row-t{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.fhs .vs-row-path{font-family:var(--vscode-editor-font-family,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;color:var(--vscode-foreground,#cccccc);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.fhs .vs-row-preview{font-size:11.5px;color:var(--vscode-descriptionForeground,#9d9d9d);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fhs .vs-row-meta{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--vscode-descriptionForeground,#9d9d9d);font-variant-numeric:tabular-nums}
+.fhs .vs-row-acts{position:absolute;right:4px;top:4px;display:flex;gap:1px}
+.fhs .vs-row-acts .iconbtn{width:22px;height:22px}
+.fhs .vs-row-acts .iconbtn svg{width:14px;height:14px}
+.fhs .vs-note{margin:0;padding:8px 12px 11px;color:var(--vscode-descriptionForeground,#9d9d9d);font-size:11.5px;line-height:1.5}
+.fhs .vs-info{margin:0 12px 8px;padding:4px 8px;border:1px solid var(--vscode-panel-border,#2b2b2b);border-left:2px solid var(--vscode-editorInfo-foreground,#3794ff);border-radius:2px;background:var(--vscode-list-hoverBackground,#2a2d2e);font-size:11.5px;line-height:1.5;color:var(--vscode-foreground,#cccccc)}
+.fhs .state{padding:26px 16px;text-align:center;color:var(--vscode-descriptionForeground,#9d9d9d);font-size:12.5px}
+.fhs .state .lead{color:var(--vscode-foreground,#cccccc);font-size:13px;margin-bottom:3px}
+.fhs .state .acts{display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+.fhs .field{display:flex;flex-direction:column;gap:3px;padding:9px 12px 11px;border-bottom:1px solid var(--vscode-panel-border,#2a2a2a)}
+.fhs .flabel{font-size:12px;font-weight:600;color:var(--vscode-foreground,#cccccc)}
+.fhs .fhint{margin:0;font-size:11.5px;line-height:1.5;color:var(--vscode-descriptionForeground,#9d9d9d)}
+.fhs .input{width:100%;height:26px;padding:0 6px;background:var(--vscode-input-background,#313131);color:var(--vscode-input-foreground,#cccccc);border:1px solid var(--vscode-input-border,#3c3c3c);border-radius:2px;font-size:12.5px;min-width:0}
+.fhs .input:focus{outline:1px solid var(--vscode-focusBorder,#007fd4);outline-offset:-1px;border-color:var(--vscode-focusBorder,#007fd4)}
+.fhs textarea.input{height:60px;padding:4px 6px;line-height:1.5;resize:vertical}
+
+.vs-layer{position:absolute;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:14px}
+.vs-mask{position:absolute;inset:0;background:rgba(0,0,0,.5)}
+.vs-dialog{position:relative;z-index:1;display:flex;flex-direction:column;width:min(520px,100%);max-height:calc(100% - 12px);background:var(--vscode-editorWidget-background,#252526);color:var(--vscode-foreground,#cccccc);border:1px solid var(--vscode-editorWidget-border,#454545);border-radius:4px;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden;font-family:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif);font-size:13px;line-height:1.6}
+.vs-dialog.sm{width:min(420px,100%)}
+.vs-dialog.xl{width:min(760px,100%)}
+.vs-dialog-head{flex:none;display:flex;align-items:center;gap:10px;padding:9px 10px 8px 12px;border-bottom:1px solid var(--vscode-panel-border,#2b2b2b)}
+.vs-dialog-title{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--vscode-foreground,#cccccc);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vs-dialog-title.mono{font-family:var(--vscode-editor-font-family,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12.5px;font-weight:500}
+.vs-iconbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:3px;background:transparent;color:var(--vscode-descriptionForeground,#9d9d9d);cursor:pointer;flex:none}
+.vs-iconbtn:hover{background:var(--vscode-list-hoverBackground,#2a2d2e);color:var(--vscode-foreground,#cccccc)}
+.vs-iconbtn svg{width:14px;height:14px}
+.vs-dialog .vs-dialog-body{display:grid;gap:10px;min-height:0;padding:10px 12px 12px;overflow:auto}
+.vs-dialog .field{padding:0;border:0;gap:4px}
+.vs-dialog textarea.input{height:140px;padding:4px 6px;line-height:1.5;resize:vertical;font-family:var(--vscode-editor-font-family,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;background:var(--vscode-editor-background,#1e1e1e);color:var(--vscode-input-foreground,#cccccc)}
+.vs-dialog textarea.vs-editor-input{height:360px;padding:8px 10px;font-size:12.5px;line-height:1.5;white-space:pre;overflow:auto}
+.vs-dialog-meta{display:flex;align-items:center;gap:8px;margin:0;font-size:11.5px;color:var(--vscode-descriptionForeground,#9d9d9d)}
+.vs-dialog-meta .dirty{color:var(--vscode-editorWarning-foreground,#cca700)}
+.vs-dialog-msg{margin:0;font-size:12.5px;line-height:1.6;color:var(--vscode-foreground,#cccccc)}
+.vs-dialog-foot{display:flex;align-items:center;gap:6px;margin-top:2px;padding-top:10px;border-top:1px solid var(--vscode-panel-border,#2b2b2b)}
+
+/* TUI slash panel */
+.tui-frame{max-width:980px;margin:0 auto;border:1px solid #262B26;border-radius:12px;background:#131613;overflow:hidden;box-shadow:0 20px 50px rgba(16,24,40,.18)}
+.tui-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 14px;border-bottom:1px solid rgba(255,255,255,.08);color:#7E877D;font:11px/1.4 var(--mono)}
+.tui-bar-title{color:#A9B1A8}
+.tui-screen{min-height:580px;padding:10px 0 14px;overflow-x:auto}
+.tui-lines{min-width:760px;color:#D6D2C5;font:12.5px/21px var(--mono)}
+.tui-conv{padding:0 18px 8px;color:#8F998E}
+.tui-conv-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tui-who{color:#A9B1A8}
+.tui-rule{height:1px;margin:0 18px 8px;background:rgba(255,255,255,.10)}
+.tui-panel{padding:0 18px}
+.tui-head{height:21px;padding-left:0;color:#87AFD7;font-weight:700;white-space:pre}
+.tui-tabs{display:flex;align-items:center;height:21px;white-space:pre}
+.tui-tab{padding:0;border:0;background:none;color:#5B645C;font:inherit;cursor:pointer;white-space:nowrap}
+.tui-tab.on{color:#87AFD7;font-weight:700;text-decoration:underline;text-underline-offset:2px}
+.tui-tab-gap{white-space:pre}
+.tui-gap{height:21px}
+.tui-panel-body{display:flex;flex-direction:column;height:420px;min-height:0}
+.tui-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#333A34 transparent}
+.tui-row{display:block;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.tui-row:hover .tui-main-line{color:#F0ECE0}
+.tui-line{display:block;height:21px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.tui-cursor{color:#87AFD7;font-weight:700}
+.tui-badge{color:#A9B1A8}
+.tui-meta{color:#7E877D}
+.tui-desc{color:#5B645C}
+.tui-msg{height:21px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.tui-msg.tui-ok{color:#6FBF8F}
+.tui-msg.tui-fail{color:#E87575}
+.tui-empty{height:21px;white-space:pre;color:#7E877D}
+.tui-detail-title{height:21px;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:#E0DCCF}
+.tui-detail-meta{height:21px;white-space:pre;color:#7E877D}
+.tui-blank{height:21px}
+.tui-code-line{display:flex;height:21px;white-space:pre}
+.tui-ln{flex:none;width:32px;padding-right:10px;color:#5B645C;text-align:right}
+.tui-code{min-width:0;white-space:pre;color:#D6D2C5}
+.tui-confirm-q{height:21px;white-space:pre;color:#E0DCCF}
+.tui-confirm-sub{height:21px;white-space:pre;color:#7E877D}
+.tui-form-head{height:21px;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:#E0DCCF}
+.tui-form-sub{height:21px;white-space:pre;color:#7E877D}
+.tui-field{margin:0 0 6px}
+.tui-field-label{height:21px;white-space:pre;color:#A9B1A8}
+.tui-input{display:block;width:calc(100% - 2ch);height:28px;margin-left:2ch;padding:0 8px;border:1px solid #39423A;border-radius:4px;background:#171B17;color:#D6D2C5;font:12.5px/26px var(--mono);outline:none}
+.tui-input:focus,.tui-textarea:focus{border-color:#87AFD7}
+.tui-textarea{display:block;width:calc(100% - 2ch);height:154px;min-height:96px;margin-left:2ch;padding:6px 8px;border:1px solid #39423A;border-radius:4px;background:#171B17;color:#D6D2C5;font:12.5px/21px var(--mono);resize:none;outline:none}
+.tui-reset-title{height:21px;white-space:pre;color:#E0DCCF}
+.tui-reset-desc{height:21px;white-space:pre;color:#7E877D}
+.tui-hint{flex:none;min-height:27px;padding-top:6px;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:#5B645C;line-height:21px}
+
+@media (max-width:980px){
+  .rail{display:none}
+  .principle-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .web-frame{height:760px}
+}
+@media (max-width:640px){
+  .page{padding-top:20px}
+  .intro{align-items:flex-start}
+  .principle-grid{grid-template-columns:1fr}
+  .fb-search{width:100%}
+  .fb-toolbar{align-items:stretch}
+  .vs-frame,.web-frame{height:780px}
+  .mde-mount,.mde-src{height:320px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div style="display:flex;align-items:center;gap:12px;min-width:0">
+    <a class="mark" href="#">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0F1D38"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#FFFFFF"/><rect x="18.5" y="20.5" width="4" height="4" rx="0.6" fill="#FFFFFF"/></svg>
+      Forebrain Harness
+    </a>
+    <span class="top-chip">原型评审</span>
+  </div>
+  <nav class="nav" aria-label="原型链接">
+    <a href="581-memory-recall-tui-prototype.html">TUI 召回</a>
+    <a href="581-memory-recall-web-prototype.html">Web 召回</a>
+    <a href="581-memory-recall-vscode-prototype.html">VS Code 召回</a>
+    <a href="581-memory-recall-design-review.md">评审记录</a>
+    <a class="on" href="#">记忆管理</a>
+  </nav>
+</header>
+
+<main class="page">
+  <section class="intro">
+    <div>
+      <h1>记忆管理</h1>
+      <p class="lede">TUI 的 <b>/memories</b>、Web 的记忆页面和 VS Code 的 <b>Forebrain Settings</b> 共用同一套库内事实：路径、大小、更新时间、核心标记和正文。这里只管理记忆库，不展示任何会话召回状态；只读召回仍留在会话入口。</p>
+    </div>
+    <div class="facts" aria-label="记忆库摘要">
+      <div class="fact"><b id="figProject">6</b><span>项目文件</span></div>
+      <div class="fact"><b id="figGlobal">4</b><span>全局文件</span></div>
+      <div class="fact"><b id="figNotes">6</b><span>笔记</span></div>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-top">
+      <p class="label">端与场景</p>
+      <div class="switch" id="sceneCtrl" role="tablist" aria-label="管理端场景"></div>
+    </div>
+    <div class="state-row">
+      <span class="label">状态</span>
+      <div class="switch sub" id="stateCtrl" role="tablist" aria-label="管理状态"></div>
+    </div>
+    <div id="stage"></div>
+    <p class="caption" id="caption"></p>
+  </section>
+
+  <section class="principles" aria-label="管理界面原则">
+    <h2>界面边界</h2>
+    <div class="principle-grid">
+      <div><b>只展示库内事实</b><p>路径、大小、更新时间、核心标记和正文。管理页不出现会话召回、引用率或使用状态。</p></div>
+      <div><b>新建只有笔记</b><p>New note 只在当前作用域的 notes 下创建笔记；核心文件只允许编辑或清空，不提供删除按钮。</p></div>
+      <div><b>重置按作用域</b><p>项目重置不碰全局，全局重置不碰项目；TUI 的 Everything 才清全部，并默认把光标放在 Go back。</p></div>
+      <div><b>组件沿用真实规范</b><p>Web 复用现有 shell、DataTable、ForebrainModal 和 FileEditor；VS Code 复用既有 Forebrain Settings 设置页与 VS Code 主题；TUI 复用 slash 面板字形。</p></div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>合成数据，仅用于原型评审。未修改任何源码。</span>
+    <span class="push"><a href="581-memory-recall-tui-prototype.html">打开 TUI 召回原型</a></span>
+    <a href="581-memory-recall-web-prototype.html">打开 Web 召回原型</a>
+    <a href="581-memory-recall-vscode-prototype.html">打开 VS Code 召回原型</a>
+  </footer>
+</main>
+
+<script>
+(() => {
+'use strict';
+
+const FIXTURE = [
+  {
+    scope:'project', path:'memory_summary.md', core:true,
+    created:'2026-10-28 09:10', updated:'2026-11-04 09:38',
+    body:'## atlas-billing\n\n- Webhook retries are deduplicated per tenant before ledger writes.\n- Prefer small root-cause patches over broad refactors.\n- Receipts are immutable once written.'
+  },
+  {
+    scope:'project', path:'notes/2026-11-04T08-12-09-replay-safe-webhooks.md', core:false,
+    created:'2026-11-04 08:12', updated:'2026-11-04 08:30',
+    body:'# Replay-safe webhooks\n\n- Write the dedupe row in the same transaction as the receipt.\n- A replay returns the original receipt id without calling the provider again.\n- Keep the idempotency key scoped to the tenant.'
+  },
+  {
+    scope:'project', path:'rollout_summaries/2026-11-03T16-40-22-CHK9-retry-backoff-test.md', core:false,
+    created:'2026-11-03 16:40', updated:'2026-11-03 17:18',
+    body:'Outcome: partial\n\n- Added a retry matrix for 408 and 429 responses.\n- Signature failures no longer enter the retry path.\n- Clock skew cases still need a deterministic test shim.'
+  },
+  {
+    scope:'project', path:'notes/2026-11-02T10-05-44-queue-drain-order.md', core:false,
+    created:'2026-11-02 10:05', updated:'2026-11-02 10:40',
+    body:'# Queue drain order\n\n- Drain outbox rows FIFO per tenant.\n- Never hold the row lock across the provider HTTP call.\n- Recheck the receipt table after taking the lock.'
+  },
+  {
+    scope:'project', path:'MEMORY.md', core:true,
+    created:'2026-10-21 14:02', updated:'2026-11-01 18:20',
+    body:'# Project notes\n\n- Retry budget applies per request and resets on a fresh correlation id.\n- Signature failures are terminal; only 408 and 429 responses retry.\n- Receipts are immutable after commit.\n- Outbox delivery drains FIFO per tenant.'
+  },
+  {
+    scope:'project', path:'rollout_summaries/2026-10-30T11-20-05-4A1D-idempotency-key-audit.md', core:false,
+    created:'2026-10-30 11:20', updated:'2026-10-30 12:05',
+    body:'Outcome: complete\n\n- Confirmed idempotency keys are stored per tenant.\n- Replay window is 24 hours from the first accepted request.\n- Old keys are cleaned up by the receipt retention job.'
+  },
+  {
+    scope:'global', path:'memory_summary.md', core:true,
+    created:'2026-10-18 08:30', updated:'2026-11-03 15:05',
+    body:'## Cross-project preferences\n\n- Keep responses concise and factual.\n- Prefer explicit paths over shorthand in commands.\n- Confirm the target shell before suggesting a Unix or Windows branch.'
+  },
+  {
+    scope:'global', path:'notes/2026-10-29T17-30-12-deploy-freeze.md', core:false,
+    created:'2026-10-29 17:30', updated:'2026-10-29 17:45',
+    body:'# Deploy freeze\n\n- No production deploys in the last week of the quarter.\n- Emergency fixes need a written approval in the release channel.\n- Staging deploys are allowed during the freeze.'
+  },
+  {
+    scope:'global', path:'MEMORY.md', core:true,
+    created:'2026-10-15 09:20', updated:'2026-10-28 10:12',
+    body:'# Global notes\n\n- Prefer root-cause fixes over temporary workarounds.\n- Ask before adding a new dependency.\n- Keep generated files out of hand-written patches.'
+  },
+  {
+    scope:'global', path:'notes/2026-10-21T09-15-40-vendor-invoice-layout.md', core:false,
+    created:'2026-10-21 09:15', updated:'2026-10-21 09:50',
+    body:'# Vendor invoice layout\n\n- Totals are on the last line of page 2.\n- Tax is listed per line item, not as a single summary row.\n- Currency symbols are omitted in the CSV export.'
+  }
+];
+
+function ico(paths){
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+}
+const ICON = {
+  x: ico('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+  plus: ico('<path d="M5 12h14"/><path d="M12 5v14"/>'),
+  pencil: ico('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
+  trash: ico('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/>'),
+  check: ico('<path d="m5 12 4 4L19 6"/>'),
+  search: ico('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>').replace('<svg ', '<svg class="ic" '),
+  chevronLeft: ico('<path d="m15 18-6-6 6-6"/>'),
+  chevronRight: ico('<path d="m9 18 6-6-6-6"/>'),
+  chevronDown: ico('<path d="m6 9 6 6 6-6"/>'),
+  message: ico('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
+  folder: ico('<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'),
+  brain: ico('<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>'),
+  settings: ico('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>')
+};
+
+const ui = {
+  scene:'tui',
+  state:'list',
+  tuiScope:'project',
+  tuiListCursor:1,
+  tuiActionCursor:0,
+  tuiFormCursor:0,
+  tuiResetCursor:3,
+  tuiConfirm:null,
+  tuiConfirmCursor:1,
+  tuiNotice:'',
+  tuiError:'',
+  memoryOn:true,
+  vsScope:'project',
+  vsNoProject:false,
+  query:'',
+  sort:'updated',
+  order:'desc',
+  selected:new Set(),
+  added:[],
+  hidden:new Set(),
+  edited:new Map(),
+  editingKey:null,
+  entryKey:null,
+  draftScope:'project',
+  newScope:'project',
+  draftTitle:'',
+  draftBody:'',
+  editorBaseline:'',
+  editorDirty:false,
+  editorMode:'rich',
+  notice:'',
+  focusQuery:false
+};
+
+const stageEl = document.getElementById('stage');
+const sceneCtrl = document.getElementById('sceneCtrl');
+const stateCtrl = document.getElementById('stateCtrl');
+const captionEl = document.getElementById('caption');
+
+function esc(v){
+  return String(v == null ? '' : v)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function key(e){ return e.scope + '|' + e.path; }
+function byteLen(s){ return new TextEncoder().encode(String(s || '')).length; }
+function fmtSize(n){
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function previewLine(body){
+  const line = String(body || '').split('\n').map(s => s.trim()).find(Boolean);
+  return line || '—';
+}
+function scopeLabel(scope){ return scope === 'project' ? 'Project memory' : 'Global memory'; }
+function scopeShort(scope){ return scope === 'project' ? 'project' : 'global'; }
+function nowStr(){ return '2026-12-26 10:14'; }
+function shortPath(p){
+  const m = String(p || '').match(/^(notes\/|rollout_summaries\/|context\/)(.*)$/);
+  if (!m) return p;
+  const re = m[1] === 'rollout_summaries/'
+    ? /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-[A-Za-z0-9]{4})?-/
+    : /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-/;
+  return m[1] + m[2].replace(re, '');
+}
+function materialize(e){
+  const edit = ui.edited.get(key(e));
+  const merged = edit ? Object.assign({}, e, edit) : Object.assign({}, e);
+  merged.size = byteLen(merged.body);
+  return merged;
+}
+function allEntries(scope){
+  const base = FIXTURE.filter(e => e.scope === scope);
+  if (!scope) return FIXTURE.concat(ui.added);
+  return base.concat(ui.added.filter(e => e.scope === scope));
+}
+function lookupEntry(k){
+  const raw = FIXTURE.concat(ui.added).find(e => key(e) === k);
+  return raw ? materialize(raw) : null;
+}
+function visibleEntries(scope){
+  return allEntries(scope).filter(e => !ui.hidden.has(key(e))).map(materialize);
+}
+function sorted(list){
+  const dir = ui.order === 'asc' ? 1 : -1;
+  return list.slice().sort((a, b) => {
+    const va = String(a[ui.sort] || '');
+    const vb = String(b[ui.sort] || '');
+    if (va < vb) return -1 * dir;
+    if (va > vb) return 1 * dir;
+    return String(a.path).localeCompare(String(b.path)) * dir;
+  });
+}
+function entries(scope){
+  let list = visibleEntries(scope);
+  if (ui.scene !== 'tui' && ui.query.trim()){
+    const q = ui.query.trim().toLowerCase();
+    list = list.filter(e => (e.path + '\n' + (e.body || '')).toLowerCase().includes(q));
+  }
+  return sorted(list);
+}
+function counts(scope){
+  const list = visibleEntries(scope);
+  return { total:list.length, core:list.filter(e => e.core).length, notes:list.filter(e => !e.core).length };
+}
+function rawCount(scope){ return allEntries(scope).length; }
+function getEntry(k){ const e = lookupEntry(k); return e && !ui.hidden.has(k) ? e : null; }
+function currentScope(){
+  if (ui.scene === 'web-project') return 'project';
+  if (ui.scene === 'web-global') return 'global';
+  if (ui.scene === 'vscode') return (ui.vsNoProject || ui.state === 'noproject') ? 'global' : ui.vsScope;
+  return ui.tuiScope;
+}
+function isModalState(){ return ui.scene !== 'tui' && (ui.state === 'view' || ui.state === 'new' || ui.state === 'clear'); }
+
+function slugify(title){
+  const s = String(title || '').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+  return s || 'note';
+}
+function uniqueNotePath(scope, slug){
+  const existing = new Set(allEntries(scope).map(e => e.path));
+  let p = 'notes/2026-12-26T10-14-22-' + slug + '.md';
+  let sec = 24;
+  while (existing.has(p)) {
+    p = 'notes/2026-12-26T10-14-' + sec + '-' + slug + '.md';
+    sec += 1;
+  }
+  return p;
+}
+function addNote(scope, title, body){
+  const path = uniqueNotePath(scope, slugify(title));
+  const entry = {
+    scope, path, core:false,
+    created:nowStr(), updated:nowStr(), body:String(body || '')
+  };
+  ui.added.unshift(entry);
+  return entry;
+}
+function closeModals(){
+  ui.state = 'list';
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.editorDirty = false;
+  ui.editorMode = 'rich';
+  ui.draftTitle = '';
+  ui.draftBody = '';
+  ui.tuiConfirm = null;
+}
+function openEditor(e){
+  ui.state = 'view';
+  ui.editingKey = key(e);
+  ui.entryKey = key(e);
+  ui.draftBody = e.body || '';
+  ui.editorBaseline = ui.draftBody;
+  ui.editorDirty = false;
+  ui.editorMode = 'rich';
+  ui.notice = '';
+  ui.tuiNotice = '';
+  ui.tuiConfirm = null;
+}
+function openNewUi(scope){
+  ui.state = 'new';
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.newScope = scope;
+  ui.draftTitle = '';
+  ui.draftBody = '';
+  ui.editorBaseline = '';
+  ui.editorDirty = false;
+  ui.notice = '';
+  ui.tuiNotice = '';
+  ui.tuiConfirm = null;
+}
+function openResetUi(scope){
+  ui.state = 'clear';
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.draftScope = scope;
+  ui.notice = '';
+  ui.tuiNotice = '';
+  ui.tuiConfirm = null;
+}
+function resetScope(target){
+  const scopes = target === 'all' ? ['project', 'global'] : [target];
+  scopes.forEach(scope => {
+    allEntries(scope).forEach(e => ui.hidden.add(key(e)));
+  });
+  Array.from(ui.selected).forEach(k => {
+    const e = lookupEntry(k);
+    if (e && scopes.includes(e.scope)) ui.selected.delete(k);
+  });
+}
+function performUiReset(scope){
+  resetScope(scope);
+  ui.state = 'list';
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.editorDirty = false;
+  ui.notice = 'Memories reset.';
+  render();
+}
+function performEditorSave(){
+  const e = lookupEntry(ui.editingKey);
+  if (!e) { closeModals(); render(); return; }
+  ui.edited.set(key(e), { body:ui.draftBody, updated:nowStr() });
+  ui.notice = 'Saved ' + e.path;
+  closeModals();
+  render();
+}
+function performEditorDestructive(){
+  const e = lookupEntry(ui.editingKey);
+  if (!e) { closeModals(); render(); return; }
+  if (e.core){
+    ui.edited.set(key(e), { body:'', updated:nowStr() });
+    ui.notice = 'Cleared ' + e.path;
+  } else {
+    ui.hidden.add(key(e));
+    ui.selected.delete(key(e));
+    ui.notice = 'Deleted ' + e.path;
+  }
+  closeModals();
+  render();
+}
+function saveNewUi(){
+  const title = ui.draftTitle.trim();
+  const body = ui.draftBody;
+  if (!title || !body.trim()) return;
+  const scope = ui.newScope || currentScope();
+  const added = addNote(scope, title, body);
+  ui.notice = 'Saved ' + added.path;
+  closeModals();
+  render();
+}
+function deleteRow(k){
+  const e = lookupEntry(k);
+  if (!e || e.core) return;
+  ui.hidden.add(k);
+  ui.selected.delete(k);
+  ui.notice = 'Deleted ' + e.path;
+  render();
+}
+function deleteSelected(scope){
+  const keys = Array.from(ui.selected).filter(k => {
+    const e = lookupEntry(k);
+    return e && e.scope === scope;
+  });
+  let deleted = 0;
+  let refused = 0;
+  keys.forEach(k => {
+    const e = lookupEntry(k);
+    if (!e) return;
+    if (e.core) refused += 1;
+    else { ui.hidden.add(k); deleted += 1; }
+    ui.selected.delete(k);
+  });
+  if (!keys.length) return;
+  if (deleted && refused) ui.notice = 'Deleted ' + deleted + (deleted === 1 ? ' file. ' : ' files. ') + 'Core files were skipped.';
+  else if (deleted) ui.notice = 'Deleted ' + deleted + (deleted === 1 ? ' file' : ' files');
+  else ui.notice = 'Core files can\'t be deleted.';
+  render();
+}
+function toggleAll(scope){
+  const list = entries(scope);
+  const allOn = list.length > 0 && list.every(e => ui.selected.has(key(e)));
+  list.forEach(e => { if (allOn) ui.selected.delete(key(e)); else ui.selected.add(key(e)); });
+  render();
+}
+function clearTuiTransient(){
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.draftTitle = '';
+  ui.draftBody = '';
+  ui.tuiConfirm = null;
+  ui.tuiConfirmCursor = 1;
+  ui.tuiError = '';
+  ui.tuiFormCursor = 0;
+  ui.tuiActionCursor = 0;
+}
+function enterTuiList(scope){
+  ui.state = 'list';
+  clearTuiTransient();
+  ui.tuiScope = scope;
+  const list = entries(scope);
+  ui.tuiListCursor = list.length ? 1 : 1;
+}
+function tuiListItems(scope, forceEmpty){
+  const list = entries(scope);
+  const showEmpty = forceEmpty || ui.state === 'empty' || !list.length;
+  if (showEmpty) {
+    return [
+      { type:'toggle', label:'Memory', desc:'Recalled memories appear in new sessions.' },
+      { type:'new', label:'New note', desc:'Create a note in ' + scopeShort(scope) + ' memory.' }
+    ];
+  }
+  const items = [{ type:'toggle', label:'Memory', desc:'Recalled memories appear in new sessions.' }];
+  list.forEach(e => items.push({ type:'entry', entry:e }));
+  items.push({ type:'new', label:'New note', desc:'Create a note in ' + scopeShort(scope) + ' memory.' });
+  items.push({ type:'reset', label:'Reset memory', desc:'Clear files in this scope or everywhere.' });
+  return items;
+}
+function clampTuiCursor(){
+  const items = tuiListItems(ui.tuiScope, ui.state === 'empty');
+  if (ui.tuiListCursor >= items.length) ui.tuiListCursor = Math.max(0, items.length - 1);
+  if (ui.tuiListCursor < 0) ui.tuiListCursor = 0;
+}
+function enterTuiView(entry){
+  ui.state = 'view';
+  ui.entryKey = key(entry);
+  ui.editingKey = key(entry);
+  ui.tuiConfirm = null;
+  ui.tuiConfirmCursor = 1;
+  ui.tuiActionCursor = 0;
+  ui.tuiNotice = '';
+  ui.tuiError = '';
+}
+function enterTuiNew(scope){
+  ui.state = 'new';
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.draftScope = scope;
+  ui.draftTitle = '';
+  ui.draftBody = '';
+  ui.tuiFormCursor = 0;
+  ui.tuiError = '';
+  ui.tuiNotice = '';
+  ui.tuiConfirm = null;
+}
+function enterTuiEdit(entry){
+  ui.state = 'edit';
+  ui.editingKey = key(entry);
+  ui.entryKey = key(entry);
+  ui.draftScope = entry.scope;
+  ui.draftTitle = '';
+  ui.draftBody = entry.body || '';
+  ui.tuiFormCursor = 0;
+  ui.tuiError = '';
+  ui.tuiNotice = '';
+  ui.tuiConfirm = null;
+}
+function enterTuiReset(scope){
+  ui.state = 'clear';
+  ui.editingKey = null;
+  ui.entryKey = null;
+  ui.draftScope = scope;
+  ui.tuiResetCursor = 3;
+  ui.tuiError = '';
+  ui.tuiNotice = '';
+  ui.tuiConfirm = null;
+}
+function requestTuiDestructive(){
+  const e = getEntry(ui.entryKey);
+  if (!e) return;
+  ui.tuiConfirm = e.core ? 'clear' : 'delete';
+  ui.tuiConfirmCursor = 1;
+  ui.tuiNotice = '';
+  render();
+}
+function confirmTuiDestructive(){
+  const e = getEntry(ui.entryKey);
+  if (!e || !ui.tuiConfirm) return;
+  const k = key(e);
+  if (ui.tuiConfirm === 'clear'){
+    ui.edited.set(k, { body:'', updated:nowStr() });
+    ui.tuiNotice = 'Cleared ' + e.path;
+  } else {
+    ui.hidden.add(k);
+    ui.selected.delete(k);
+    ui.tuiNotice = 'Deleted ' + e.path;
+  }
+  ui.tuiConfirm = null;
+  ui.tuiConfirmCursor = 1;
+  ui.entryKey = null;
+  ui.editingKey = null;
+  ui.state = 'list';
+  ui.tuiScope = e.scope;
+  ui.tuiListCursor = entries(e.scope).length ? 1 : 1;
+  render();
+}
+function saveTuiForm(){
+  if (ui.state === 'edit'){
+    const e = lookupEntry(ui.editingKey);
+    if (!e) { enterTuiList(ui.tuiScope); render(); return; }
+    ui.edited.set(key(e), { body:ui.draftBody, updated:nowStr() });
+    ui.tuiNotice = 'Saved ' + e.path;
+    ui.entryKey = key(e);
+    ui.editingKey = key(e);
+    ui.state = 'view';
+    ui.tuiActionCursor = 0;
+    ui.tuiConfirm = null;
+    ui.tuiError = '';
+    ui.draftTitle = '';
+    render();
+    return;
+  }
+  if (ui.state === 'new'){
+    const title = ui.draftTitle.trim();
+    if (!title) { ui.tuiError = 'Enter a title.'; render(); return; }
+    if (!ui.draftBody.trim()) { ui.tuiError = 'Write some content.'; render(); return; }
+    const scope = ui.draftScope || ui.tuiScope;
+    const added = addNote(scope, title, ui.draftBody);
+    ui.tuiScope = scope;
+    ui.tuiNotice = 'Saved ' + added.path;
+    ui.tuiError = '';
+    ui.entryKey = null;
+    ui.editingKey = null;
+    ui.state = 'list';
+    ui.tuiListCursor = 1;
+    ui.draftTitle = '';
+    ui.draftBody = '';
+    render();
+  }
+}
+function tuiResetOptions(){
+  const p = visibleEntries('project').length;
+  const g = visibleEntries('global').length;
+  return [
+    { id:'project', label:'This project\'s memories', desc:'Clears ' + p + ' file' + (p === 1 ? '' : 's') + ' in this project. Global memory stays.' },
+    { id:'global', label:'Global memory', desc:'Clears ' + g + ' global file' + (g === 1 ? '' : 's') + '. Project memory stays.' },
+    { id:'all', label:'Everything', desc:'Clears every project and global memory.' },
+    { id:'back', label:'Go back', desc:'' }
+  ];
+}
+function chooseTuiReset(option){
+  if (option === 'back') { enterTuiList(ui.tuiScope); render(); return; }
+  resetScope(option);
+  const scope = ui.tuiScope;
+  ui.state = 'list';
+  clearTuiTransient();
+  ui.tuiNotice = option === 'all' ? 'Memories reset.' : (option === 'project' ? 'Project memory reset.' : 'Global memory reset.');
+  ui.tuiListCursor = entries(scope).length ? 1 : 1;
+  render();
+}
+
+function brandMarkHtml(){
+  return '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#FFFFFF"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#0F1D38"/><rect x="18.5" y="20.5" width="4" height="4" rx="0.6" fill="#0F1D38"/></svg>';
+}
+function railHtml(active){
+  return '<aside class="rail"><div class="rail-brand">' + brandMarkHtml() +
+    '<span class="rail-name"><span class="rail-wordmark"><b>Forebrain</b> Harness</span><span class="rail-version">v0.1.0</span></span></div>' +
+    '<div class="tenant"><span class="tenant-copy"><span class="tenant-label">Current agent</span><span class="tenant-name">atlas-billing</span></span>' + ICON.chevronDown.replace('<svg ', '<svg class="tenant-caret" ') + '</div>' +
+    '<div class="rail-nav">' +
+    '<div class="rail-link' + (active === 'chat' ? ' active' : '') + '">' + ICON.message + '<span>Chat</span></div>' +
+    '<div class="rail-link' + (active === 'projects' ? ' active' : '') + '">' + ICON.folder + '<span>Projects</span></div>' +
+    '<div class="rail-link' + (active === 'memories' ? ' active' : '') + '">' + ICON.brain + '<span>Memories</span></div>' +
+    '</div><div class="rail-foot"><div class="rail-link">' + ICON.settings + '<span>Settings</span></div></div></aside>';
+}
+function projectTabsHtml(){
+  const tabs = ['Project settings','Rules','Sessions','Memory','Permissions','MCP','Language servers','Skills','Cron','Channels'];
+  return '<div class="proj-head"><div class="proj-tabs">' +
+    tabs.map(t => '<span class="proj-tab' + (t === 'Memory' ? ' on' : '') + '">' + t + '</span>').join('') +
+    '</div></div>';
+}
+function noticeHtml(){
+  return ui.notice ? '<p class="fb-notice">' + esc(ui.notice) + '</p>' : '';
+}
+function emptyBlock(){ return '<div class="fb-empty-files">No memory files yet</div>'; }
+function toolbarHtml(scope){
+  const selected = Array.from(ui.selected).filter(k => {
+    const e = lookupEntry(k);
+    return e && e.scope === scope;
+  }).length;
+  const canReset = counts(scope).total > 0;
+  return '<div class="fb-toolbar">' +
+    '<input class="fb-field fb-search" type="search" data-field="query" placeholder="Search memory text" aria-label="Search memory text" value="' + esc(ui.query) + '">' +
+    '<span class="fb-grow"></span>' +
+    (selected ? '<span class="fb-selected">' + selected + ' selected</span>' : '') +
+    '<button class="fb-btn fb-btn-sm fb-btn-ghost fb-btn-danger-text" data-act="delete-selected" ' + (selected ? '' : 'disabled') + '>' + ICON.trash + 'Delete selected</button>' +
+    '<button class="fb-btn fb-btn-sm fb-btn-ghost fb-btn-danger-text" data-act="reset-open" ' + (canReset ? '' : 'disabled') + '>Reset all</button>' +
+    '<button class="fb-btn fb-btn-sm fb-btn-primary" data-act="new-open">' + ICON.plus + 'New note</button>' +
+    '</div>';
+}
+function sortButton(id, label){
+  const on = ui.sort === id;
+  const up = on && ui.order === 'asc';
+  const down = on && ui.order === 'desc';
+  return '<button class="fb-sort-btn' + (on ? ' is-on' : '') + '" data-act="sort" data-id="' + id + '" type="button">' + label +
+    '<svg class="fb-sort-ic" viewBox="0 0 8 12" aria-hidden="true"><path class="' + (up ? 'is-act' : '') + '" d="M4 0 8 4H0z"/><path class="' + (down ? 'is-act' : '') + '" d="M4 12 0 8h8z"/></svg>' +
+    '</button>';
+}
+function tableHtml(scope, list){
+  const allOn = list.length > 0 && list.every(e => ui.selected.has(key(e)));
+  let rows = '';
+  list.forEach(e => {
+    const k = key(e);
+    const checked = ui.selected.has(k);
+    rows += '<tr data-key="' + esc(k) + '">' +
+      '<td class="fb-cell-check"><button class="fb-check' + (checked ? ' on' : '') + '" data-act="row-select" data-key="' + esc(k) + '" role="checkbox" aria-checked="' + (checked ? 'true' : 'false') + '" aria-label="Select ' + esc(e.path) + '" type="button">' + (checked ? ICON.check : '') + '</button></td>' +
+      '<td><div class="fb-path"><span class="fb-path-name" title="' + esc(e.path) + '">' + esc(e.path) + '</span>' + (e.core ? '<span class="fb-badge">Core</span>' : '') + '</div></td>' +
+      '<td><div class="fb-preview">' + esc(previewLine(e.body)) + '</div></td>' +
+      '<td class="fb-cell-date">' + esc(e.created) + '</td>' +
+      '<td class="fb-cell-date">' + esc(e.updated) + '</td>' +
+      '<td><div class="fb-actions">' +
+        '<button class="fb-icon-btn" data-act="edit" data-key="' + esc(k) + '" aria-label="Edit ' + esc(e.path) + '" title="Edit" type="button">' + ICON.pencil + '</button>' +
+        (e.core ? '<span class="fb-icon-slot" aria-hidden="true"></span>' : '<button class="fb-icon-btn danger" data-act="row-delete" data-key="' + esc(k) + '" aria-label="Delete ' + esc(e.path) + '" title="Delete" type="button">' + ICON.trash + '</button>') +
+      '</div></td>' +
+      '</tr>';
+  });
+  return '<div class="fb-table-wrap"><table class="fb-table"><colgroup><col style="width:40px"><col style="width:300px"><col><col style="width:150px"><col style="width:150px"><col style="width:88px"></colgroup>' +
+    '<thead><tr>' +
+    '<th class="fb-th-check"><button class="fb-check' + (allOn ? ' on' : '') + '" data-act="select-all" role="checkbox" aria-checked="' + (allOn ? 'true' : 'false') + '" aria-label="Select all" type="button">' + (allOn ? ICON.check : '') + '</button></th>' +
+    '<th class="fb-th-plain">Memory file</th><th class="fb-th-plain">Content</th>' +
+    '<th class="fb-th-sort">' + sortButton('created','Created') + '</th>' +
+    '<th class="fb-th-sort">' + sortButton('updated','Updated') + '</th>' +
+    '<th class="fb-actions-head">Actions</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+function pagerHtml(total){
+  return '<div class="fb-pager">' +
+    '<span class="fb-pager-total">' + total + ' items</span>' +
+    '<span class="fb-grow"></span>' +
+    '<select class="fb-page-size" aria-label="Items per page"><option>10 / page</option><option>20 / page</option><option>50 / page</option></select>' +
+    '<button class="fb-page-btn fb-page-step" disabled aria-label="Previous" type="button">' + ICON.chevronLeft + 'Previous</button>' +
+    '<button class="fb-page-btn on" aria-label="Page 1" type="button">1</button>' +
+    '<button class="fb-page-btn fb-page-step" disabled aria-label="Next" type="button">Next' + ICON.chevronRight + '</button>' +
+    '</div>';
+}
+function listBlockHtml(scope, list, forceEmpty){
+  const showEmpty = forceEmpty || list.length === 0;
+  return (showEmpty ? emptyBlock() : tableHtml(scope, list)) + pagerHtml(showEmpty ? 0 : list.length) +
+    '<p class="fb-note">Core files can be edited or cleared, never deleted.</p>';
+}
+function resetConfirmHtml(scope){
+  const msg = scope === 'project'
+    ? 'Deletes this project\'s memory files. Cannot be undone. Global memory is untouched.'
+    : 'Deletes global memory files. Cannot be undone. Project memories are untouched.';
+  const foot = '<button class="fb-btn fb-btn-ghost fb-btn-sm" data-act="modal-close" type="button">Cancel</button>' +
+    '<button class="fb-btn fb-btn-sm fb-btn-danger-fill" data-act="reset-confirm" data-id="' + scope + '" type="button">Reset now</button>';
+  return modalLayer(modalHtml('sm', 'Reset memory', false,
+    '<p class="fb-confirm-msg">' + esc(msg) + '</p>', foot));
+}
+function modalLayer(inner){
+  return '<div class="fb-layer"><div class="fb-mask" data-act="modal-close"></div>' + inner + '</div>';
+}
+function modalHtml(sizeClass, title, monoTitle, bodyHtml, footHtml, ariaLabel){
+  return '<div class="fb-modal' + (sizeClass ? ' ' + sizeClass : '') + '" role="dialog" aria-modal="true" aria-label="' + esc(ariaLabel || title) + '">' +
+    '<div class="fb-modal-head"><div class="fb-modal-title' + (monoTitle ? ' mono' : '') + '">' + esc(title) + '</div>' +
+    '<button class="fb-modal-close" data-act="modal-close" aria-label="Close" title="Close" type="button">' + ICON.x + '</button></div>' +
+    '<div class="fb-modal-body">' + bodyHtml + '</div>' +
+    (footHtml ? '<div class="fb-modal-foot">' + footHtml + '</div>' : '') +
+    '</div>';
+}
+function mdInline(s){
+  return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+function mdHtml(src){
+  const lines = String(src || '').split('\n');
+  let out = '';
+  let inList = false;
+  const closeList = () => { if (inList) { out += '</ul>'; inList = false; } };
+  lines.forEach(raw => {
+    const line = raw.trimEnd();
+    if (!line.trim()) { closeList(); return; }
+    let m;
+    if ((m = line.match(/^###\s+(.*)$/))) { closeList(); out += '<h3>' + mdInline(m[1]) + '</h3>'; }
+    else if ((m = line.match(/^##\s+(.*)$/))) { closeList(); out += '<h2>' + mdInline(m[1]) + '</h2>'; }
+    else if ((m = line.match(/^#\s+(.*)$/))) { closeList(); out += '<h1>' + mdInline(m[1]) + '</h1>'; }
+    else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) { if (!inList) { out += '<ul>'; inList = true; } out += '<li>' + mdInline(m[1]) + '</li>'; }
+    else { closeList(); out += '<p>' + mdInline(line) + '</p>'; }
+  });
+  closeList();
+  return out || '<p class="fb-empty-copy">(Empty)</p>';
+}
+function fileEditorHtml(){
+  const rich = ui.editorMode === 'rich';
+  return '<div class="mde">' +
+    '<div class="mde-mount">' +
+      (rich ? '<div class="mde-rich">' + mdHtml(ui.draftBody) + '</div>' : '<textarea class="mde-src" data-field="body" aria-label="Markdown source">' + esc(ui.draftBody) + '</textarea>') +
+    '</div>' +
+    '<div class="mde-foot"><span>Markdown</span><span class="dirty" style="display:' + (ui.editorDirty ? '' : 'none') + '">Modified</span><span class="fb-grow"></span>' +
+      '<div class="mde-seg" role="group" aria-label="Editor mode">' +
+        '<button type="button" data-act="editor-mode" data-id="rich" aria-pressed="' + (rich ? 'true' : 'false') + '">WYSIWYG</button>' +
+        '<button type="button" data-act="editor-mode" data-id="src" aria-pressed="' + (!rich ? 'true' : 'false') + '">Source</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+function editorModalHtml(e){
+  const core = e.core;
+  const foot = '<div class="fb-editor-foot">' +
+    '<button class="fb-btn fb-btn-ghost fb-btn-sm fb-btn-danger-text" data-act="editor-destructive" type="button">' + (core ? 'Clear content' : 'Delete this file') + '</button>' +
+    '<span class="fb-grow"></span>' +
+    '<button class="fb-btn fb-btn-ghost fb-btn-sm" data-act="modal-close" type="button">Cancel</button>' +
+    '<button class="fb-btn fb-btn-primary fb-btn-sm" data-act="editor-save" ' + (ui.editorDirty ? '' : 'disabled') + ' type="button">Save</button>' +
+    '</div>';
+  const body = '<p class="fb-modal-meta">Updated ' + esc(e.updated) + '</p>' +
+    (core ? '<p class="fb-modal-hint">Core files can be edited or cleared, never deleted</p>' : '') +
+    fileEditorHtml() + foot;
+  return modalLayer(modalHtml('xl', e.path, true, body, '', 'Edit ' + e.path));
+}
+function newNoteModalHtml(){
+  const scope = ui.newScope || currentScope();
+  const valid = ui.draftTitle.trim() && ui.draftBody.trim();
+  const body = '<p class="fb-modal-meta">Saves to ' + esc(scopeLabel(scope)) + '</p>' +
+    '<label class="fb-field-group"><span class="fb-label">Title</span><input class="fb-field" data-field="title" value="' + esc(ui.draftTitle) + '" placeholder="e.g. Payment retry notes" autocomplete="off"></label>' +
+    '<label class="fb-field-group"><span class="fb-label">Content</span><textarea class="fb-field fb-textarea" data-field="body" placeholder="Write what is worth remembering…">' + esc(ui.draftBody) + '</textarea></label>';
+  const foot = '<button class="fb-btn fb-btn-ghost fb-btn-sm" data-act="modal-close" type="button">Cancel</button>' +
+    '<button class="fb-btn fb-btn-primary fb-btn-sm" data-act="new-save" ' + (valid ? '' : 'disabled') + ' type="button">Create note</button>';
+  return modalLayer(modalHtml('', 'New note', false, body, foot, 'New note'));
+}
+function modalLayerHtml(scope){
+  if (ui.scene === 'tui') return '';
+  if (ui.state === 'view' && ui.editingKey){
+    const e = getEntry(ui.editingKey);
+    if (e) return editorModalHtml(e);
+  }
+  if (ui.state === 'new') return newNoteModalHtml();
+  if (ui.state === 'clear') return resetConfirmHtml(ui.draftScope || scope);
+  return '';
+}
+
+function renderWeb(){
+  const isProject = ui.scene === 'web-project';
+  const scope = isProject ? 'project' : 'global';
+  const list = entries(scope);
+  const noScope = isProject && ui.state === 'noproject';
+  const forceEmpty = ui.state === 'empty';
+  const content = noScope
+    ? '<div class="fb-empty">This project has no independent memory scope.</div>'
+    : noticeHtml() + toolbarHtml(scope) + listBlockHtml(scope, list, forceEmpty);
+  return '<div class="web-frame"><div class="web-shell">' +
+    railHtml(isProject ? 'projects' : 'memories') +
+    '<div class="work">' +
+      '<header class="topbar"><span class="topbar-title">' + (isProject ? 'atlas-billing' : 'Memories') + '</span><span class="grow"></span></header>' +
+      (isProject ? projectTabsHtml() : '') +
+      '<div class="page-scroll"><div class="page-inner' + (isProject ? ' project' : '') + '">' + content + '</div></div>' +
+    '</div>' +
+    '</div>' + modalLayerHtml(scope) + '</div>';
+}
+function vsDialogLayer(sizeClass, title, monoTitle, bodyHtml, footHtml, ariaLabel){
+  return '<div class="vs-layer"><div class="vs-mask" data-act="modal-close"></div>' +
+    '<div class="vs-dialog' + (sizeClass ? ' ' + sizeClass : '') + '" role="dialog" aria-modal="true" aria-label="' + esc(ariaLabel || title) + '">' +
+      '<div class="vs-dialog-head"><div class="vs-dialog-title' + (monoTitle ? ' mono' : '') + '">' + esc(title) + '</div>' +
+        '<button class="vs-iconbtn" data-act="modal-close" aria-label="Close" title="Close" type="button">' + ICON.x + '</button></div>' +
+      '<div class="fhs inline vs-dialog-body">' + bodyHtml + footHtml + '</div>' +
+    '</div></div>';
+}
+function vsEditorModalHtml(e){
+  const core = e.core;
+  const foot = '<div class="vs-dialog-foot">' +
+    '<button class="btn vs-danger-text" data-act="editor-destructive" type="button">' + (core ? 'Clear content' : 'Delete this file') + '</button>' +
+    '<span class="grow"></span>' +
+    '<button class="btn" data-act="modal-close" type="button">Cancel</button>' +
+    '<button class="btn btn-primary" data-act="editor-save" ' + (ui.editorDirty ? '' : 'disabled') + ' type="button">Save</button>' +
+    '</div>';
+  const body = '<div class="vs-dialog-meta"><span>Updated ' + esc(e.updated) + '</span>' +
+    '<span class="dirty" style="display:' + (ui.editorDirty ? '' : 'none') + '">Modified</span></div>' +
+    (core ? '<p class="fhint">Core files can be edited or cleared, never deleted.</p>' : '') +
+    '<textarea class="input vs-editor-input" data-field="body" aria-label="Markdown source" spellcheck="false">' + esc(ui.draftBody) + '</textarea>';
+  return vsDialogLayer('xl', e.path, true, body, foot, 'Edit ' + e.path);
+}
+function vsNewNoteModalHtml(){
+  const scope = ui.newScope || currentScope();
+  const valid = ui.draftTitle.trim() && ui.draftBody.trim();
+  const body = '<p class="vs-dialog-meta">Saves to ' + esc(scopeLabel(scope)) + '</p>' +
+    '<label class="field"><span class="flabel">Title</span><input class="input" data-field="title" value="' + esc(ui.draftTitle) + '" placeholder="e.g. Payment retry notes" autocomplete="off"></label>' +
+    '<label class="field"><span class="flabel">Content</span><textarea class="input" data-field="body" placeholder="Write what is worth remembering…">' + esc(ui.draftBody) + '</textarea></label>';
+  const foot = '<div class="vs-dialog-foot"><span class="grow"></span>' +
+    '<button class="btn" data-act="modal-close" type="button">Cancel</button>' +
+    '<button class="btn btn-primary" data-act="new-save" ' + (valid ? '' : 'disabled') + ' type="button">Create note</button></div>';
+  return vsDialogLayer('', 'New note', false, body, foot, 'New note');
+}
+function vsResetConfirmHtml(scope){
+  const msg = scope === 'project'
+    ? 'Deletes this project\'s memory files. Cannot be undone. Global memory is untouched.'
+    : 'Deletes global memory files. Cannot be undone. Project memories are untouched.';
+  const foot = '<div class="vs-dialog-foot"><span class="grow"></span>' +
+    '<button class="btn" data-act="modal-close" type="button">Cancel</button>' +
+    '<button class="btn btn-danger" data-act="reset-confirm" data-id="' + scope + '" type="button">Reset now</button></div>';
+  return vsDialogLayer('sm', 'Reset memory', false, '<p class="vs-dialog-msg">' + esc(msg) + '</p>', foot, 'Reset memory');
+}
+function vsModalLayerHtml(scope){
+  if (ui.state === 'view' && ui.editingKey){
+    const e = getEntry(ui.editingKey);
+    if (e) return vsEditorModalHtml(e);
+  }
+  if (ui.state === 'new') return vsNewNoteModalHtml();
+  if (ui.state === 'clear') return vsResetConfirmHtml(ui.draftScope || scope);
+  return '';
+}
+function vsScopeTabsHtml(scope){
+  const tab = (id, label) => '<button class="vs-scope-tab' + (scope === id ? ' on' : '') + '" data-act="vs-scope" data-id="' + id + '" role="tab" aria-selected="' + (scope === id ? 'true' : 'false') + '" type="button">' + label + '</button>';
+  return '<div class="vs-scope-tabs" role="tablist" aria-label="Memory scope">' + tab('project', 'Project memory') + tab('global', 'Global memory') + '</div>';
+}
+function vsRailHtml(){
+  const item = (label, current, count) => '<button type="button" class="rail-item"' + (current ? ' aria-current="true"' : '') + '>' +
+    '<span>' + label + '</span><span class="grow"></span>' + (count ? '<span class="n">' + count + '</span>' : '') + '</button>';
+  return '<nav class="rail" aria-label="Settings categories">' +
+    '<div class="rail-h">Forebrain</div>' +
+    item('Memories', true) + item('Models', false) + item('Extension settings', false, '(9)') + item('Next-step suggestion', false) +
+    '</nav>';
+}
+function vsRowHtml(e){
+  const k = key(e);
+  return '<div class="vs-row" data-key="' + esc(k) + '">' +
+    '<button type="button" class="vs-row-main" data-act="edit" data-key="' + esc(k) + '" aria-label="Edit ' + esc(e.path) + '">' +
+      '<span class="vs-row-t"><span class="vs-row-path" title="' + esc(e.path) + '">' + esc(e.path) + '</span>' + (e.core ? '<span class="tag tag-plain">Core</span>' : '') + '</span>' +
+      '<span class="vs-row-preview">' + esc(previewLine(e.body)) + '</span>' +
+      '<span class="vs-row-meta"><span>Updated ' + esc(e.updated) + '</span><span>' + fmtSize(e.size) + '</span></span>' +
+    '</button>' +
+    '<div class="vs-row-acts">' +
+      '<button type="button" class="iconbtn" data-act="edit" data-key="' + esc(k) + '" aria-label="Edit ' + esc(e.path) + '" title="Edit">' + ICON.pencil + '</button>' +
+      (e.core ? '' : '<button type="button" class="iconbtn danger" data-act="row-delete" data-key="' + esc(k) + '" aria-label="Delete ' + esc(e.path) + '" title="Delete">' + ICON.trash + '</button>') +
+    '</div>' +
+    '</div>';
+}
+function renderVs(){
+  const noProject = ui.state === 'noproject' || ui.vsNoProject;
+  const scope = noProject ? 'global' : ui.vsScope;
+  const list = entries(scope);
+  const forceEmpty = ui.state === 'empty';
+  const canReset = counts(scope).total > 0;
+  const search = '<div class="search">' + ICON.search +
+    '<input type="search" data-field="query" placeholder="Search memory files" aria-label="Search memory files" value="' + esc(ui.query) + '">' +
+    (ui.query ? '<button type="button" class="clr" data-act="vs-clear-query" aria-label="Clear search" title="Clear search">' + ICON.x + '</button>' : '') +
+    '</div>';
+  const tabs = noProject ? '' : vsScopeTabsHtml(scope);
+  const banner = noProject ? '<div class="vs-info">No project is open. Only global memory is shown.</div>' : '';
+  const notice = ui.notice ? '<div class="vs-info">' + esc(ui.notice) + '</div>' : '';
+  const actions = '<div class="page-actions">' +
+    '<button type="button" class="btn btn-primary" data-act="new-open">' + ICON.plus + 'New note</button>' +
+    '<span class="grow"></span>' +
+    '<button type="button" class="btn vs-danger-text" data-act="reset-open" ' + (canReset ? '' : 'disabled') + '>Reset all</button>' +
+    '</div>';
+  const shown = forceEmpty ? [] : list;
+  const group = '<div class="group"><span class="gname">Memory files</span><span class="gcount">' + shown.length + '</span></div>';
+  let content = '';
+  if (shown.length){
+    content = shown.map(vsRowHtml).join('') + '<p class="vs-note">Core files can be edited or cleared, never deleted.</p>';
+  } else if (!forceEmpty && ui.query.trim()){
+    content = '<div class="state">No memory files match "' + esc(ui.query.trim()) + '".' +
+      '<div class="acts"><button type="button" class="btn" data-act="vs-clear-query">Clear search</button></div></div>';
+  } else {
+    content = '<div class="state"><div class="lead">No memory files yet</div>Create a note to keep something worth remembering.</div>';
+  }
+  return '<div class="vs-frame"><div class="vs-window">' +
+    '<div class="vs-tabbar"><div class="vs-tab active"><span class="vs-tab-ic">' + ICON.settings + '</span><span>Forebrain Settings</span>' +
+      '<button type="button" class="vs-tab-close" data-act="vs-close" aria-label="Close" title="Close">' + ICON.x + '</button></div></div>' +
+    '<div class="fhs vs-settings"><div class="wide">' + vsRailHtml() +
+      '<div class="wide-main"><div class="wide-head">' + search + '</div>' + tabs +
+        '<div class="wide-body">' + banner + notice + actions + group + content + '</div>' +
+      '</div>' +
+    '</div></div>' +
+    '</div>' + vsModalLayerHtml(scope) + '</div>';
+}
+
+function tuiCursor(isOn){ return isOn ? '<span class="tui-cursor">&gt;</span> ' : '  '; }
+function tuiToggleHtml(scope, idx){
+  const on = idx === ui.tuiListCursor;
+  return '<button class="tui-row" data-act="tui-toggle" data-index="' + idx + '" type="button">' +
+    '<span class="tui-line tui-main-line">' + tuiCursor(on) + '[' + (ui.memoryOn ? 'x' : ' ') + '] Memory</span>' +
+    '<span class="tui-line tui-desc">  Recalled memories appear in new sessions.</span>' +
+    '</button>';
+}
+function tuiEntryRowHtml(entry, idx){
+  const on = idx === ui.tuiListCursor;
+  return '<button class="tui-row" data-act="tui-row-open" data-key="' + esc(key(entry)) + '" data-index="' + idx + '" type="button">' +
+    '<span class="tui-line tui-main-line">' + tuiCursor(on) + esc(shortPath(entry.path)) + (entry.core ? '<span class="tui-badge"> [core]</span>' : '') +
+      '<span class="tui-meta">  ' + fmtSize(entry.size) + '  ' + esc(entry.updated) + '</span></span>' +
+    '<span class="tui-line tui-desc">  ' + esc(previewLine(entry.body)) + '</span>' +
+    '</button>';
+}
+function tuiActionRowHtml(label, desc, actId, idx, active, dataAttr){
+  const on = active;
+  const attr = dataAttr ? ' ' + dataAttr : '';
+  return '<button class="tui-row" data-act="' + actId + '" data-index="' + idx + '"' + attr + ' type="button">' +
+    '<span class="tui-line tui-main-line">' + tuiCursor(on) + esc(label) + '</span>' +
+    (desc ? '<span class="tui-line tui-desc">  ' + esc(desc) + '</span>' : '') +
+    '</button>';
+}
+function tuiMsgHtml(){
+  return (ui.tuiNotice ? '<div class="tui-msg tui-ok">  ' + esc(ui.tuiNotice) + '</div>' : '') +
+    (ui.tuiError ? '<div class="tui-msg tui-fail">  ' + esc(ui.tuiError) + '</div>' : '');
+}
+function tuiListBodyHtml(scope){
+  const forceEmpty = ui.state === 'empty';
+  const list = entries(scope);
+  const showEmpty = forceEmpty || !list.length;
+  if (showEmpty){
+    const items = tuiListItems(scope, true);
+    let out = tuiMsgHtml();
+    out += tuiToggleHtml(scope, 0);
+    out += '<div class="tui-empty">  No memory files yet</div>';
+    out += tuiActionRowHtml(items[1].label, items[1].desc, 'tui-list-action', 1, ui.tuiListCursor === 1, 'data-id="new"');
+    return out;
+  }
+  const items = tuiListItems(scope, false);
+  let out = tuiMsgHtml();
+  out += tuiToggleHtml(scope, 0);
+  let idx = 1;
+  list.forEach(e => {
+    out += tuiEntryRowHtml(e, idx);
+    idx += 1;
+  });
+  items.slice(idx).forEach(item => {
+    if (item.type === 'new') out += tuiActionRowHtml(item.label, item.desc, 'tui-list-action', idx, ui.tuiListCursor === idx, 'data-id="new"');
+    else if (item.type === 'reset') out += tuiActionRowHtml(item.label, item.desc, 'tui-reset', idx, ui.tuiListCursor === idx);
+    idx += 1;
+  });
+  return out;
+}
+function tuiViewBodyHtml(){
+  const e = getEntry(ui.entryKey);
+  if (!e) return tuiListBodyHtml(ui.tuiScope);
+  let out = tuiMsgHtml();
+  out += '<div class="tui-detail-title">  ' + esc(e.path) + (e.core ? ' [core]' : '') + '</div>';
+  out += '<div class="tui-detail-meta">  ' + esc(scopeLabel(e.scope)) + '  ' + fmtSize(e.size) + '  updated ' + esc(e.updated) + '</div>';
+  out += '<div class="tui-blank"></div>';
+  const lines = String(e.body || '').split('\n');
+  if (e.body){
+    lines.forEach((line, i) => {
+      out += '<div class="tui-code-line"><span class="tui-ln">' + (i + 1) + '</span><span class="tui-code">' + (esc(line) || ' ') + '</span></div>';
+    });
+  } else {
+    out += '<div class="tui-empty">  (Empty)</div>';
+  }
+  out += '<div class="tui-blank"></div>';
+  if (ui.tuiConfirm){
+    out += '<div class="tui-confirm-q">  ' + (e.core ? 'Clear content of this file?' : 'Delete this note?') + '</div>';
+    out += '<div class="tui-confirm-sub">  This cannot be undone.</div>';
+    const items = [
+      { id:'destructive', label:e.core ? 'Clear content' : 'Delete note' },
+      { id:'back', label:'Back' }
+    ];
+    items.forEach((it, i) => {
+      out += '<button class="tui-row" data-act="tui-confirm" data-id="' + it.id + '" data-index="' + i + '" type="button">' +
+        '<span class="tui-line tui-main-line">' + tuiCursor(ui.tuiConfirmCursor === i) + it.label + '</span></button>';
+    });
+  } else {
+    const actions = [
+      { id:'edit', label:'Edit' },
+      { id:'destructive', label:e.core ? 'Clear content' : 'Delete note' },
+      { id:'back', label:'Back' }
+    ];
+    actions.forEach((it, i) => {
+      out += '<button class="tui-row" data-act="tui-action" data-id="' + it.id + '" data-index="' + i + '" type="button">' +
+        '<span class="tui-line tui-main-line">' + tuiCursor(ui.tuiActionCursor === i) + it.label + '</span></button>';
+    });
+  }
+  return out;
+}
+function tuiEditorBodyHtml(){
+  const isNew = ui.state === 'new';
+  const e = isNew ? null : getEntry(ui.editingKey);
+  if (!isNew && !e) return tuiListBodyHtml(ui.tuiScope);
+  const scope = isNew ? (ui.draftScope || ui.tuiScope) : e.scope;
+  let out = tuiMsgHtml();
+  if (isNew){
+    out += '<div class="tui-form-head">  New note</div>';
+    out += '<div class="tui-form-sub">  Saves to ' + esc(scopeLabel(scope)) + '</div>';
+    out += '<div class="tui-blank"></div>';
+    out += '<div class="tui-field"><div class="tui-field-label">  Title</div><input class="tui-input" data-field="title" value="' + esc(ui.draftTitle) + '" placeholder="e.g. Payment retry notes" autocomplete="off" aria-label="Title"></div>';
+    out += '<div class="tui-field"><div class="tui-field-label">  Content</div><textarea class="tui-textarea" data-field="body" placeholder="Write what is worth remembering…" aria-label="Content">' + esc(ui.draftBody) + '</textarea></div>';
+  } else {
+    out += '<div class="tui-form-head">  ' + esc(e.path) + (e.core ? ' [core]' : '') + '</div>';
+    out += '<div class="tui-form-sub">  ' + esc(scopeLabel(e.scope)) + '  ' + fmtSize(e.size) + '  updated ' + esc(e.updated) + '</div>';
+    out += '<div class="tui-blank"></div>';
+    out += '<div class="tui-field"><div class="tui-field-label">  Content</div><textarea class="tui-textarea" data-field="body" placeholder="Write what is worth remembering…" aria-label="Content">' + esc(ui.draftBody) + '</textarea></div>';
+  }
+  out += '<div class="tui-blank"></div>';
+  const actions = [{ id:'save', label:'Save' }, { id:'back', label:'Back' }];
+  actions.forEach((it, i) => {
+    out += '<button class="tui-row" data-act="tui-form-action" data-id="' + it.id + '" data-index="' + i + '" type="button">' +
+      '<span class="tui-line tui-main-line">' + tuiCursor(ui.tuiFormCursor === i) + it.label + '</span></button>';
+  });
+  return out;
+}
+function tuiResetBodyHtml(){
+ 	let out = tuiMsgHtml();
+  out += '<div class="tui-reset-title">  Reset memories</div>';
+  out += '<div class="tui-reset-desc">  Choose what to clear. This cannot be undone.</div>';
+  out += '<div class="tui-blank"></div>';
+  tuiResetOptions().forEach((o, i) => {
+    out += tuiActionRowHtml(o.label, o.desc, 'tui-reset-choose', i, ui.tuiResetCursor === i, 'data-id="' + o.id + '"');
+  });
+  return out;
+}
+function renderTui(){
+  const scope = ui.tuiScope;
+  const list = entries(scope);
+  const showEmpty = ui.state === 'empty' || (ui.state === 'list' && !list.length);
+  const counterProject = visibleEntries('project').length;
+  const counterGlobal = visibleEntries('global').length;
+  const title = ui.state === 'clear' ? 'Reset memories' : 'Memories';
+  const tabs = ui.state === 'clear' ? '' :
+    '<div class="tui-tabs"><span>  </span>' +
+      '<button class="tui-tab' + (scope === 'project' ? ' on' : '') + '" data-act="tui-scope" data-id="project" type="button">Project ' + counterProject + '</button>' +
+      '<span class="tui-tab-gap">  </span>' +
+      '<button class="tui-tab' + (scope === 'global' ? ' on' : '') + '" data-act="tui-scope" data-id="global" type="button">Global ' + counterGlobal + '</button>' +
+    '</div>';
+  let body = '';
+  let hint = '';
+  if (ui.state === 'view'){
+    body = tuiViewBodyHtml();
+    hint = ui.tuiConfirm
+      ? '↑/↓ to navigate enter to confirm esc to go back'
+      : '↑/↓ to navigate enter to choose esc to go back';
+  } else if (ui.state === 'new' || ui.state === 'edit'){
+    body = tuiEditorBodyHtml();
+    hint = 'ctrl+s to save esc to go back';
+  } else if (ui.state === 'clear'){
+    body = tuiResetBodyHtml();
+    hint = '↑/↓ to navigate enter to confirm esc to go back';
+  } else if (showEmpty){
+    body = tuiListBodyHtml(scope);
+    hint = 'tab to switch enter to create esc to close';
+  } else {
+    body = tuiListBodyHtml(scope);
+    hint = '↑/↓ to navigate enter to open space to toggle tab to switch esc to close';
+  }
+  return '<div class="tui-frame">' +
+    '<div class="tui-bar"><span class="tui-bar-title">forebrain / atlas-billing</span><span>/memories</span></div>' +
+    '<div class="tui-screen"><div class="tui-lines">' +
+      '<div class="tui-conv"><div class="tui-conv-line"><span class="tui-who">you</span> Review the billing webhook retry path.</div>' +
+      '<div class="tui-conv-line"><span class="tui-who">forebrain</span> The handler checks the tenant-scoped dedupe table before writing the ledger entry.</div></div>' +
+      '<div class="tui-rule"></div>' +
+      '<div class="tui-panel">' +
+        '<div class="tui-head">  ' + title + '</div>' + tabs + '<div class="tui-gap"></div>' +
+        '<div class="tui-panel-body"><div class="tui-scroll">' + body + '</div><div class="tui-hint">  ' + hint + '</div></div>' +
+      '</div>' +
+    '</div></div>' +
+    '</div>';
+}
+
+function captionText(){
+  if (ui.scene === 'tui'){
+    if (ui.state === 'view') return '<b>TUI 查看</b>：只展示路径、大小、更新时间与正文行号。核心文件可编辑或清空，笔记可编辑或删除；销毁动作把光标默认放在 <b>Back</b>。';
+    if (ui.state === 'edit' || ui.state === 'new') return '<b>TUI 编辑</b>：新建只创建笔记并保存到当前范围；编辑保留核心文件，清空正文与清空内容等价，但核心文件不提供删除。';
+    if (ui.state === 'clear') return '<b>TUI 重置</b>：面板内直接选择项目、全局或 Everything，默认光标在 <b>Go back</b>；重置前不会顺手清掉另一侧。';
+    if (ui.state === 'empty') return '<b>TUI 空库</b>：当前范围没有文件时仍保留新建入口，不混入其他范围的数据。';
+    return '<b>TUI /memories</b>：沿用 slash 面板的字形与配色，标题和 tab 缩进两格，光标是蓝色 <b>&gt;</b>，勾选用 <b>[x]</b>。列表只有库内文件、新建和重置，不显示会话召回状态。';
+  }
+  if (ui.scene === 'vscode'){
+    if (ui.state === 'noproject' || (ui.vsNoProject && ui.state === 'list')) return '<b>VS Code 无项目</b>：复用设置页内容区，顶部用原生提示条说明只显示全局记忆；隐藏项目/全局切换，避免把全局数据当作项目作用域。';
+    if (ui.state === 'view') return '<b>VS Code 编辑</b>：在原生设置风格对话框里用 VS Code 源码编辑器编辑记忆文件，控件沿用 26px 高度、2px 圆角和主题变量；核心文件只提供 Clear content。';
+    if (ui.state === 'new') return '<b>VS Code 新建笔记</b>：只在当前作用域创建笔记，提交标题与正文，不创建核心文件。';
+    if (ui.state === 'clear') return '<b>VS Code 重置</b>：使用原生设置风格确认框，按钮采用 VS Code button tokens，取消在前，写清只清当前作用域。';
+    if (ui.state === 'empty') return '<b>VS Code 空库</b>：保留设置页的搜索、作用域 tab 与 New note，列表区只显示空状态，不渲染分页和伪造文件。';
+    return '<b>VS Code 管理页</b>：复用现有 <b>Forebrain Settings</b> 设置页，沿用 rail、搜索框、分组行和 VS Code 主题变量；不再使用独立 webview 头部、表格或分页。项目与全局切换放在设置页的内容区。';
+  }
+  const scope = ui.scene === 'web-project' ? '项目' : '全局';
+  if (ui.state === 'noproject') return '<b>Web 无作用域</b>：项目没有独立记忆作用域时显示现有虚线提示，不显示工具栏、列表或重置入口。';
+  if (ui.state === 'view') return '<b>Web ' + scope + '编辑</b>：复用 <b>ForebrainModal xl</b> 与 <b>FileEditor</b>，Markdown 默认富文本并可切换 Source；Save 在未修改前禁用，清空核心文件或删除笔记在弹窗内直接执行并给出提示。';
+  if (ui.state === 'new') return '<b>Web ' + scope + '新建笔记</b>：弹窗只提交标题和正文，保存为 notes/ 下的笔记，不提供新建核心文件的入口。';
+  if (ui.state === 'clear') return '<b>Web ' + scope + '重置</b>：复用 <b>ConfirmDialog</b> 的 sm 宽度，文案写清只清当前作用域，不会顺手清掉另一侧。';
+  if (ui.state === 'empty') return '<b>Web ' + scope + '空库</b>：保留工具栏和 New note，表格不渲染伪造的旧文件。';
+  if (ui.scene === 'web-project') return '<b>Web 项目记忆</b>：沿用真实页面结构，深色 rail、顶部栏、项目 tab 栏、ListToolbar、DataTable、TablePager 和 ListNote。新增的 <b>New note</b> 只创建笔记；核心文件只有编辑按钮，删除列保留空位。';
+  return '<b>Web 全局记忆</b>：沿用现有 <b>/memories</b> 页面，最大宽度 1024，只有当前作用域的工具栏、表格、分页与重置，不展示任何会话召回状态。';
+}
+
+function renderControls(){
+  const scenes = [
+    ['tui','TUI /memories'],
+    ['web-project','Web 项目'],
+    ['web-global','Web 全局'],
+    ['vscode','VS Code']
+  ];
+  sceneCtrl.innerHTML = scenes.map(([id, label]) =>
+    '<button role="tab" aria-selected="' + (ui.scene === id ? 'true' : 'false') + '" class="' + (ui.scene === id ? 'on' : '') + '" data-scene="' + id + '" type="button">' + label + '</button>'
+  ).join('');
+  let states;
+  if (ui.scene === 'tui') states = [['list','列表'],['view','查看'],['edit','编辑'],['new','新建笔记'],['clear','重置'],['empty','空库']];
+  else if (ui.scene === 'web-project') states = [['list','列表'],['view','编辑'],['new','新建笔记'],['clear','重置'],['empty','空库'],['noproject','无作用域']];
+  else if (ui.scene === 'web-global') states = [['list','列表'],['view','编辑'],['new','新建笔记'],['clear','重置'],['empty','空库']];
+  else states = [['list','列表'],['view','编辑'],['new','新建笔记'],['clear','重置'],['empty','空库'],['noproject','无项目']];
+  stateCtrl.innerHTML = states.map(([id, label]) =>
+    '<button role="tab" aria-selected="' + (ui.state === id ? 'true' : 'false') + '" class="' + (ui.state === id ? 'on' : '') + '" data-state="' + id + '" type="button">' + label + '</button>'
+  ).join('');
+}
+function updateFacts(){
+  const p = visibleEntries('project');
+  const g = visibleEntries('global');
+  const notes = p.concat(g).filter(e => !e.core).length;
+  document.getElementById('figProject').textContent = p.length;
+  document.getElementById('figGlobal').textContent = g.length;
+  document.getElementById('figNotes').textContent = notes;
+}
+function render(){
+  renderControls();
+  updateFacts();
+  if (ui.scene === 'tui') stageEl.innerHTML = renderTui();
+  else if (ui.scene === 'web-project' || ui.scene === 'web-global') stageEl.innerHTML = renderWeb();
+  else stageEl.innerHTML = renderVs();
+  captionEl.innerHTML = captionText();
+  if (ui.focusQuery){
+    ui.focusQuery = false;
+    const el = stageEl.querySelector('[data-field="query"]');
+    if (el){
+      el.focus();
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {}
+    }
+  }
+}
+
+function setScene(scene){
+  ui.scene = scene;
+  ui.state = 'list';
+  ui.query = '';
+  ui.notice = '';
+  ui.tuiNotice = '';
+  ui.tuiError = '';
+  ui.selected.clear();
+  ui.vsNoProject = false;
+  closeModals();
+  clearTuiTransient();
+  if (scene === 'tui'){
+    ui.tuiScope = visibleEntries('project').length ? 'project' : 'global';
+    ui.tuiListCursor = 1;
+  } else if (scene === 'vscode'){
+    ui.vsScope = visibleEntries('project').length ? 'project' : 'global';
+  }
+  render();
+}
+function setTuiScope(scope){
+  ui.tuiScope = scope;
+  ui.state = 'list';
+  ui.query = '';
+  ui.tuiNotice = '';
+  ui.tuiError = '';
+  closeModals();
+  clearTuiTransient();
+  ui.tuiListCursor = 1;
+  render();
+}
+function setState(state){
+  ui.notice = '';
+  ui.tuiNotice = '';
+  ui.tuiError = '';
+  ui.selected.clear();
+  ui.query = '';
+  closeModals();
+  clearTuiTransient();
+  if (state === 'noproject'){
+    ui.state = 'noproject';
+    if (ui.scene === 'vscode'){
+      ui.vsNoProject = true;
+      ui.vsScope = 'global';
+    }
+    render();
+    return;
+  }
+  ui.vsNoProject = false;
+  if (ui.scene === 'tui'){
+    const scope = ui.tuiScope;
+    ui.state = state;
+    if (state === 'list'){
+      ui.tuiListCursor = 1;
+    } else if (state === 'view'){
+      const list = entries(scope);
+      if (list.length) enterTuiView(list[0]); else ui.state = 'empty';
+    } else if (state === 'edit'){
+      const list = entries(scope);
+      if (list.length) enterTuiEdit(list[0]); else ui.state = 'empty';
+    } else if (state === 'new'){
+      enterTuiNew(scope);
+    } else if (state === 'clear'){
+      enterTuiReset(scope);
+    } else if (state === 'empty'){
+      ui.state = 'empty';
+      ui.tuiListCursor = 1;
+    }
+    render();
+    return;
+  }
+  if (ui.scene === 'vscode'){
+    let scope = ui.vsScope;
+    if (!visibleEntries(scope).length){
+      scope = visibleEntries('project').length ? 'project' : (visibleEntries('global').length ? 'global' : 'project');
+    }
+    if (state === 'list'){
+      scope = visibleEntries('project').length ? 'project' : 'global';
+      ui.vsScope = scope;
+      ui.state = 'list';
+    } else if (state === 'view'){
+      ui.vsScope = scope;
+      const list = entries(scope);
+      if (list.length) openEditor(list[0]); else ui.state = 'empty';
+    } else if (state === 'new'){
+      ui.vsScope = scope;
+      openNewUi(scope);
+    } else if (state === 'clear'){
+      ui.vsScope = scope;
+      openResetUi(scope);
+    } else if (state === 'empty'){
+      ui.vsScope = scope;
+      ui.state = 'empty';
+    }
+    render();
+    return;
+  }
+  const scope = ui.scene === 'web-project' ? 'project' : 'global';
+  if (state === 'view'){
+    const list = entries(scope);
+    if (list.length) openEditor(list[0]); else ui.state = 'empty';
+  } else if (state === 'new'){
+    openNewUi(scope);
+  } else if (state === 'clear'){
+    openResetUi(scope);
+  } else if (state === 'empty'){
+    ui.state = 'empty';
+  } else {
+    ui.state = 'list';
+  }
+  render();
+}
+
+function syncEditorUi(){
+  const save = stageEl.querySelector('[data-act="editor-save"]');
+  if (save) save.disabled = !ui.editorDirty;
+  const dirty = stageEl.querySelector('.mde-foot .dirty, .vs-dialog-meta .dirty');
+  if (dirty) dirty.style.display = ui.editorDirty ? '' : 'none';
+}
+function syncNewUi(){
+  const btn = stageEl.querySelector('[data-act="new-save"]');
+  if (btn) btn.disabled = !(ui.draftTitle.trim() && ui.draftBody.trim());
+}
+function closeModalUi(){
+  closeModals();
+  ui.notice = '';
+  render();
+}
+
+stageEl.addEventListener('input', e => {
+  const f = e.target && e.target.closest && e.target.closest('[data-field]');
+  if (!f) return;
+  const field = f.dataset.field;
+  if (field === 'query'){
+    ui.query = f.value;
+    ui.focusQuery = true;
+    render();
+    return;
+  }
+  if (field === 'title'){
+    ui.draftTitle = f.value;
+    if (ui.scene !== 'tui') syncNewUi();
+    return;
+  }
+  if (field === 'body'){
+    ui.draftBody = f.value;
+    if (ui.scene !== 'tui'){
+      if (ui.state === 'view'){
+        ui.editorDirty = ui.draftBody !== ui.editorBaseline;
+        syncEditorUi();
+      } else if (ui.state === 'new'){
+        syncNewUi();
+      }
+    }
+    return;
+  }
+});
+
+stageEl.addEventListener('click', e => {
+  const el = e.target && e.target.closest && e.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act;
+  if (act === 'modal-close'){ closeModalUi(); return; }
+  if (act === 'new-open'){ openNewUi(currentScope()); render(); return; }
+  if (act === 'reset-open'){ openResetUi(currentScope()); render(); return; }
+  if (act === 'reset-confirm'){ performUiReset(el.dataset.id || currentScope()); return; }
+  if (act === 'editor-mode'){ ui.editorMode = el.dataset.id === 'src' ? 'src' : 'rich'; render(); return; }
+  if (act === 'editor-save'){ if (ui.editorDirty) performEditorSave(); return; }
+  if (act === 'editor-destructive'){ performEditorDestructive(); return; }
+  if (act === 'new-save'){ saveNewUi(); return; }
+  if (act === 'row-select'){
+    const k = el.dataset.key;
+    if (ui.selected.has(k)) ui.selected.delete(k); else ui.selected.add(k);
+    render();
+    return;
+  }
+  if (act === 'select-all'){ toggleAll(currentScope()); return; }
+  if (act === 'delete-selected'){ deleteSelected(currentScope()); return; }
+  if (act === 'sort'){
+    const id = el.dataset.id;
+    if (ui.sort === id) ui.order = ui.order === 'desc' ? 'asc' : 'desc';
+    else { ui.sort = id; ui.order = 'desc'; }
+    render();
+    return;
+  }
+  if (act === 'edit'){
+    const en = getEntry(el.dataset.key);
+    if (!en) return;
+    if (ui.scene === 'tui'){
+      ui.tuiScope = en.scope;
+      enterTuiEdit(en);
+    } else {
+      if (ui.scene === 'vscode' && ui.vsNoProject) ui.vsScope = en.scope;
+      openEditor(en);
+    }
+    render();
+    return;
+  }
+  if (act === 'row-delete'){ deleteRow(el.dataset.key); return; }
+  if (act === 'vs-scope'){
+    ui.vsScope = el.dataset.id;
+    ui.state = 'list';
+    ui.query = '';
+    ui.selected.clear();
+    ui.notice = '';
+    closeModals();
+    render();
+    return;
+  }
+  if (act === 'vs-clear-query'){ ui.query = ''; ui.notice = ''; render(); return; }
+  if (act === 'vs-close'){ closeModalUi(); return; }
+  if (act === 'tui-toggle'){
+    ui.memoryOn = !ui.memoryOn;
+    render();
+    return;
+  }
+  if (act === 'tui-scope'){
+    setTuiScope(el.dataset.id);
+    return;
+  }
+  if (act === 'tui-row-open'){
+    const en = getEntry(el.dataset.key);
+    if (!en) return;
+    if (el.dataset.index) ui.tuiListCursor = parseInt(el.dataset.index, 10) || 1;
+    enterTuiView(en);
+    render();
+    return;
+  }
+  if (act === 'tui-list-action'){
+    if (el.dataset.id === 'new'){
+      enterTuiNew(ui.tuiScope);
+      render();
+    }
+    return;
+  }
+  if (act === 'tui-reset'){
+    enterTuiReset(ui.tuiScope);
+    render();
+    return;
+  }
+  if (act === 'tui-action'){
+    const id = el.dataset.id;
+    if (id === 'edit'){
+      const en = getEntry(ui.entryKey);
+      if (en) enterTuiEdit(en);
+    } else if (id === 'destructive'){
+      requestTuiDestructive();
+      return;
+    } else if (id === 'back'){
+      ui.state = 'list';
+      clearTuiTransient();
+      ui.tuiListCursor = 1;
+    }
+    render();
+    return;
+  }
+  if (act === 'tui-confirm'){
+    if (el.dataset.id === 'destructive') confirmTuiDestructive();
+    else {
+      ui.tuiConfirm = null;
+      ui.tuiConfirmCursor = 1;
+      render();
+    }
+    return;
+  }
+  if (act === 'tui-form-action'){
+    if (el.dataset.id === 'save') saveTuiForm();
+    else { enterTuiList(ui.tuiScope); render(); }
+    return;
+  }
+  if (act === 'tui-reset-choose'){
+    chooseTuiReset(el.dataset.id);
+    return;
+  }
+});
+
+sceneCtrl.addEventListener('click', e => {
+  const btn = e.target && e.target.closest && e.target.closest('[data-scene]');
+  if (btn) setScene(btn.dataset.scene);
+});
+stateCtrl.addEventListener('click', e => {
+  const btn = e.target && e.target.closest && e.target.closest('[data-state]');
+  if (btn) setState(btn.dataset.state);
+});
+
+document.addEventListener('keydown', e => {
+  const target = e.target;
+  const typing = !!(target && target.closest && target.closest('input,textarea,select'));
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'Escape'){
+    if (isModalState()){
+      e.preventDefault();
+      closeModalUi();
+      return;
+    }
+    if (ui.scene === 'tui'){
+      if (ui.state === 'view'){
+        if (ui.tuiConfirm){
+          ui.tuiConfirm = null;
+          ui.tuiConfirmCursor = 1;
+        } else {
+          ui.state = 'list';
+          clearTuiTransient();
+          ui.tuiListCursor = 1;
+        }
+        e.preventDefault();
+        render();
+        return;
+      }
+      if (ui.state === 'edit' || ui.state === 'new' || ui.state === 'clear'){
+        e.preventDefault();
+        enterTuiList(ui.tuiScope);
+        render();
+        return;
+      }
+      if (typing){ target.blur(); return; }
+      return;
+    }
+    if (typing){ target.blur(); return; }
+    return;
+  }
+  if (ui.scene === 'tui' && mod && e.key.toLowerCase() === 's'){
+    if (ui.state === 'new' || ui.state === 'edit'){
+      e.preventDefault();
+      saveTuiForm();
+      return;
+    }
+  }
+  if (typing) return;
+  if (ui.scene !== 'tui') return;
+  if (e.key === 'Tab'){
+    if (ui.state === 'list' || ui.state === 'empty'){
+      e.preventDefault();
+      setTuiScope(ui.tuiScope === 'project' ? 'global' : 'project');
+      return;
+    }
+    return;
+  }
+  if (ui.state === 'list' || ui.state === 'empty'){
+    const items = tuiListItems(ui.tuiScope, ui.state === 'empty');
+    if (e.key === 'ArrowUp'){
+      e.preventDefault();
+      ui.tuiListCursor = Math.max(0, Math.min(ui.tuiListCursor, items.length - 1) - 1);
+      render();
+      return;
+    }
+    if (e.key === 'ArrowDown'){
+      e.preventDefault();
+      ui.tuiListCursor = Math.min(items.length - 1, ui.tuiListCursor + 1);
+      render();
+      return;
+    }
+    if (e.key === ' '){
+      e.preventDefault();
+      const item = items[ui.tuiListCursor];
+      if (item && item.type === 'toggle'){ ui.memoryOn = !ui.memoryOn; render(); }
+      return;
+    }
+    if (e.key === 'Enter'){
+      e.preventDefault();
+      const item = items[ui.tuiListCursor];
+      if (!item) return;
+      if (item.type === 'toggle'){ ui.memoryOn = !ui.memoryOn; render(); }
+      else if (item.type === 'entry'){ enterTuiView(item.entry); render(); }
+      else if (item.type === 'new'){ enterTuiNew(ui.tuiScope); render(); }
+      else if (item.type === 'reset'){ enterTuiReset(ui.tuiScope); render(); }
+      return;
+    }
+    if (e.key === 'n'){ e.preventDefault(); enterTuiNew(ui.tuiScope); render(); return; }
+    if (e.key === 'c'){ e.preventDefault(); enterTuiReset(ui.tuiScope); render(); return; }
+    return;
+  }
+  if (ui.state === 'view'){
+    const en = getEntry(ui.entryKey);
+    if (!en) return;
+    if (ui.tuiConfirm){
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown'){
+        e.preventDefault();
+        ui.tuiConfirmCursor = ui.tuiConfirmCursor === 1 ? 0 : 1;
+        render();
+      } else if (e.key === 'Enter'){
+        e.preventDefault();
+        if (ui.tuiConfirmCursor === 0) confirmTuiDestructive();
+        else { ui.tuiConfirm = null; ui.tuiConfirmCursor = 1; render(); }
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp'){
+      e.preventDefault();
+      ui.tuiActionCursor = (ui.tuiActionCursor + 2) % 3;
+      render();
+      return;
+    }
+    if (e.key === 'ArrowDown'){
+      e.preventDefault();
+      ui.tuiActionCursor = (ui.tuiActionCursor + 1) % 3;
+      render();
+      return;
+    }
+    if (e.key === 'Enter'){
+      e.preventDefault();
+      const id = ['edit','destructive','back'][ui.tuiActionCursor];
+      if (id === 'edit'){ enterTuiEdit(en); render(); }
+      else if (id === 'destructive'){ requestTuiDestructive(); }
+      else { ui.state = 'list'; clearTuiTransient(); ui.tuiListCursor = 1; render(); }
+      return;
+    }
+    if (e.key === 'e'){ e.preventDefault(); enterTuiEdit(en); render(); return; }
+    return;
+  }
+  if (ui.state === 'new' || ui.state === 'edit'){
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown'){
+      e.preventDefault();
+      ui.tuiFormCursor = ui.tuiFormCursor === 0 ? 1 : 0;
+      render();
+      return;
+    }
+    if (e.key === 'Enter'){
+      e.preventDefault();
+      if (ui.tuiFormCursor === 0) saveTuiForm();
+      else { enterTuiList(ui.tuiScope); render(); }
+      return;
+    }
+    return;
+  }
+  if (ui.state === 'clear'){
+    if (e.key === 'ArrowUp'){
+      e.preventDefault();
+      ui.tuiResetCursor = (ui.tuiResetCursor + 3) % 4;
+      render();
+      return;
+    }
+    if (e.key === 'ArrowDown'){
+      e.preventDefault();
+      ui.tuiResetCursor = (ui.tuiResetCursor + 1) % 4;
+      render();
+      return;
+    }
+    if (e.key === 'Enter'){
+      e.preventDefault();
+      const opt = tuiResetOptions()[ui.tuiResetCursor];
+      if (opt) chooseTuiReset(opt.id);
+      return;
+    }
+    return;
+  }
+});
+
+/* Deep links: #tui+panel, #web+panel, #page+panel, #vscode+panel, plus +view/+edit/+new/+clear/+empty/+noproject */
+(function applyHash(){
+  const parts = decodeURIComponent(location.hash.replace(/^#/, '')).split('+').filter(Boolean);
+  parts.forEach(tok => {
+    if (tok === 'tui') ui.scene = 'tui';
+    else if (tok === 'web') ui.scene = 'web-project';
+    else if (tok === 'page') ui.scene = 'web-global';
+    else if (tok === 'vscode') ui.scene = 'vscode';
+    else if (tok === 'panel' || tok === 'list') ui.state = 'list';
+    else if (tok === 'view' || tok === 'detail' || tok === 'entry') ui.state = 'view';
+    else if (tok === 'edit') ui.state = ui.scene === 'tui' ? 'edit' : 'view';
+    else if (tok === 'new' || tok === 'editor') ui.state = 'new';
+    else if (tok === 'clear' || tok === 'reset') ui.state = 'clear';
+    else if (tok === 'empty') ui.state = 'empty';
+    else if (tok === 'noproject') ui.state = 'noproject';
+  });
+  if (ui.scene === 'tui'){
+    ui.tuiScope = visibleEntries('project').length ? 'project' : 'global';
+    if (ui.state === 'view' || ui.state === 'edit'){
+      const en = entries(ui.tuiScope)[0];
+      if (en){
+        if (ui.state === 'edit') enterTuiEdit(en); else enterTuiView(en);
+      } else ui.state = 'empty';
+    } else if (ui.state === 'new') enterTuiNew(ui.tuiScope);
+    else if (ui.state === 'clear') enterTuiReset(ui.tuiScope);
+    else if (ui.state === 'empty') ui.tuiListCursor = 1;
+    else { ui.state = 'list'; ui.tuiListCursor = 1; }
+  } else if (ui.scene === 'vscode'){
+    if (ui.state === 'noproject'){
+      ui.vsScope = 'global';
+      ui.vsNoProject = true;
+    } else {
+      ui.vsScope = visibleEntries('project').length ? 'project' : 'global';
+      if (ui.state === 'view'){
+        const en = entries(ui.vsScope)[0];
+        if (en) openEditor(en); else ui.state = 'empty';
+      } else if (ui.state === 'new') openNewUi(ui.vsScope);
+      else if (ui.state === 'clear') openResetUi(ui.vsScope);
+      else if (ui.state === 'empty') ui.state = 'empty';
+      else ui.state = 'list';
+    }
+  } else {
+    const scope = ui.scene === 'web-project' ? 'project' : 'global';
+    if (ui.state === 'view'){
+      const en = entries(scope)[0];
+      if (en) openEditor(en); else ui.state = 'empty';
+    } else if (ui.state === 'new') openNewUi(scope);
+    else if (ui.state === 'clear') openResetUi(scope);
+    else if (ui.state === 'empty') ui.state = 'empty';
+    else if (ui.state === 'noproject' && ui.scene !== 'web-project') ui.state = 'list';
+  }
+})();
+
+render();
+})();
+</script>
+</body>
+</html>

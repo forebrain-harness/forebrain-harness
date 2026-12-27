@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>581 TUI 记忆召回</title>
+<style>
+:root{
+  --paper:#F7F5EF;
+  --ink:#1B1D19;
+  --ink-2:#555950;
+  --ink-3:#8A8D83;
+  --line:#DDD9CE;
+  --line-2:#EAE6DC;
+  --accent:#BE4B2A;
+  --green:#2F6B57;
+  --night:#131613;
+  --night-2:#1A1F1A;
+  --night-line:#2D352E;
+  --term:#D6D2C5;
+  --term-dim:#7E877D;
+  --term-faint:#5B645C;
+  --term-accent:#E2AE6E;
+  --term-green:#8DBB8D;
+  --serif:"Songti SC","STSong","Noto Serif CJK SC","Iowan Old Style","Palatino Linotype",serif;
+  --sans:"Avenir Next","Helvetica Neue","PingFang SC","Hiragino Sans GB",sans-serif;
+  --mono:"IBM Plex Mono","SFMono-Regular","SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+html,body{margin:0}
+body{
+  background:var(--paper);color:var(--ink);
+  font:15px/1.7 var(--sans);
+  -webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:1.5px solid var(--accent);outline-offset:5px}
+a{color:inherit}
+code{font:0.88em var(--mono);color:var(--ink-2);background:rgba(27,29,25,.05);padding:.1em .34em;border-radius:2px;overflow-wrap:anywhere}
+
+.top{
+  display:flex;align-items:center;justify-content:space-between;gap:24px;
+  padding:22px clamp(22px,5vw,64px);border-bottom:1px solid var(--line);
+  font:10.5px/1.5 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);
+}
+.mark{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:500;letter-spacing:.12em}
+.mark i{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.nav{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.nav a{text-decoration:none;color:var(--ink-3)}
+.nav a:hover{color:var(--ink)}
+.nav a.on{color:var(--ink);border-bottom:1px solid var(--ink);padding-bottom:2px}
+
+.page{max-width:1160px;margin:0 auto;padding:clamp(48px,8vw,104px) clamp(22px,5vw,44px) 80px}
+.intro{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:clamp(32px,7vw,96px);align-items:end}
+.kicker{margin:0 0 26px;font:10.5px/1.5 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
+h1{
+  margin:0;font-family:var(--serif);font-weight:400;
+  font-size:clamp(38px,5.6vw,66px);line-height:1.22;letter-spacing:-.025em;max-width:12em;
+}
+.lede{margin:26px 0 0;max-width:38em;color:var(--ink-2);font-size:15.5px;line-height:1.85}
+.lede b{color:var(--ink);font-weight:600}
+
+.figure{padding-left:26px;border-left:1px solid var(--line)}
+.ratio{display:flex;align-items:baseline;gap:9px;font-family:var(--serif);font-size:clamp(68px,8vw,98px);line-height:.9;letter-spacing:-.05em}
+.ratio #figCited{color:var(--ink)}
+.ratio .of{font-size:.42em;color:var(--ink-3);font-style:italic;letter-spacing:0}
+.ratio #figRecalled{font-size:.58em;color:var(--ink-3)}
+.fig-label{margin:15px 0 0;font:10.5px/1.6 var(--mono);letter-spacing:.06em;color:var(--ink-3)}
+.hairline{height:1px;background:var(--line);margin:16px 0 10px;position:relative;overflow:hidden}
+.hairline i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);transition:width .4s ease}
+.fig-note{margin:0;font:11px/1.5 var(--mono);color:var(--ink-2)}
+
+.stage{margin-top:clamp(56px,9vw,104px)}
+.stage-top{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:16px}
+.label{margin:0;font:10.5px/1.5 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3)}
+.switch{display:flex;gap:22px}
+.switch button{padding:0 0 5px;font:11px/1.4 var(--mono);letter-spacing:.03em;color:var(--ink-3);border-bottom:1px solid transparent}
+.switch button:hover{color:var(--ink-2)}
+.switch button.on{color:var(--ink);border-bottom-color:var(--accent)}
+.caption{margin:20px 0 0;max-width:64em;font-size:13.5px;line-height:1.8;color:var(--ink-2)}
+.caption b{color:var(--ink);font-weight:600}
+
+.principles{margin-top:clamp(72px,11vw,128px);padding-top:28px;border-top:1px solid var(--line)}
+.principles h2{margin:0 0 30px;font-family:var(--serif);font-weight:400;font-size:27px;letter-spacing:-.015em}
+.principle-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(24px,4vw,54px)}
+.principle-grid span{display:block;margin-bottom:10px;font:10px/1 var(--mono);letter-spacing:.12em;color:var(--accent)}
+.principle-grid p{margin:0;color:var(--ink-2);font-size:13.5px;line-height:1.8}
+.principle-grid b{color:var(--ink);font-weight:600}
+
+.foot{display:flex;gap:22px;flex-wrap:wrap;align-items:center;padding:22px clamp(22px,5vw,64px);border-top:1px solid var(--line);font:10px/1.6 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.foot a{text-decoration:none}
+.foot a:hover{color:var(--ink)}
+.foot .push{margin-left:auto}
+
+/* terminal mock */
+.term{
+  background:var(--night);border:1px solid #2A322B;border-radius:3px;overflow:hidden;
+  box-shadow:0 20px 50px rgba(27,29,25,.12);
+}
+.term-bar{display:flex;align-items:center;gap:6px;padding:11px 16px;background:var(--night-2);border-bottom:1px solid var(--night-line)}
+.term-bar i{width:6px;height:6px;border-radius:50%;background:#3C463E}
+.term-bar i:first-child{background:var(--accent)}
+.term-bar span{margin-left:8px;font:10px/1.4 var(--mono);letter-spacing:.04em;color:#778177}
+.shot{padding:18px 0 20px;overflow-x:auto;font:12.5px/21px var(--mono);color:var(--term)}
+.ln{white-space:pre;padding:0 18px;min-height:21px}
+.ln.sel{background:rgba(226,174,110,.1);box-shadow:inset 2px 0 0 var(--term-accent)}
+.ln.hit{cursor:pointer}
+.ln.hit:hover{background:rgba(226,174,110,.06)}
+.ln.cited{background:rgba(226,174,110,.13);box-shadow:inset 2px 0 0 var(--term-accent)}
+.thl{color:#F1D8B2;font-weight:600}
+.tt{color:var(--term-accent);font-weight:700}
+.ta{color:var(--term-accent)}
+.tg{color:var(--term-green)}
+.tb{color:#9FC2C8}
+.td{color:var(--term-dim)}
+.tf{color:var(--term-faint)}
+.tk{color:#B9B6A8}
+.tr{color:#303A32}
+.bar-on{color:var(--term-accent)}
+.bar-off{color:#33423A}
+
+@media(prefers-reduced-motion:no-preference){
+  .intro-copy,.figure,.stage,.principles{animation:in .6s ease both}
+  .figure{animation-delay:.08s}.stage{animation-delay:.14s}.principles{animation-delay:.2s}
+  .switch button,.ln{transition:background .12s,color .12s,border-color .12s}
+  @keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+}
+@media(max-width:860px){
+  .intro{grid-template-columns:minmax(0,1fr);align-items:start}
+  .figure{padding-left:0;border-left:0;padding-top:22px;border-top:1px solid var(--line);max-width:280px}
+  .principle-grid{grid-template-columns:minmax(0,1fr);gap:24px}
+}
+@media(max-width:600px){
+  .top{align-items:flex-start;flex-direction:column;gap:14px}
+  h1{font-size:36px}
+  .stage-top{align-items:flex-start}
+  .term{box-shadow:0 10px 24px rgba(27,29,25,.1)}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="mark" href="581-memory-recall-design-review.md"><i></i> 581 / Memory Recall</a>
+  <nav class="nav" aria-label="原型">
+    <a class="on" href="581-memory-recall-tui-prototype.html">TUI</a>
+    <a href="581-memory-recall-web-prototype.html">Web</a>
+    <a href="581-memory-recall-vscode-prototype.html">VS Code</a>
+    <a href="581-memories-panel-prototype.html">记忆管理</a>
+  </nav>
+</header>
+
+<main class="page">
+  <section class="intro" aria-labelledby="title">
+    <div class="intro-copy">
+      <p class="kicker">01 / Terminal</p>
+      <h1 id="title">看到召回了什么，<br>也知道哪几条被用上。</h1>
+      <p class="lede">footer 上的 <code>memories</code> 是一扇<b>只读的窗</b>。点开它，看看这次会话带入了哪些记忆，以及模型真正引用了哪几条。</p>
+    </div>
+    <aside class="figure" aria-label="本次会话的记忆读数">
+      <div class="ratio"><span id="figCited">3</span><span class="of">/</span><span id="figRecalled">6</span></div>
+      <p class="fig-label">被引用的记忆 / 本次召回</p>
+      <div class="hairline" aria-hidden="true"><i id="figFill" style="width:50%"></i></div>
+      <p class="fig-note" id="figNote">引用占比 50%</p>
+    </aside>
+  </section>
+
+  <section class="stage" aria-labelledby="stageLabel">
+    <div class="stage-top">
+      <p class="label" id="stageLabel">FOOTER &amp; OVERLAY</p>
+      <div class="switch" id="ctrl" role="group" aria-label="示例状态"></div>
+    </div>
+    <div id="stage"></div>
+    <p class="caption" id="caption"></p>
+  </section>
+
+  <section class="principles" aria-labelledby="principlesTitle">
+    <h2 id="principlesTitle">只读的窗，不替你动手。</h2>
+    <div class="principle-grid">
+      <div><span>01</span><p><b>只看，不改。</b>这里只展示召回与引用；要改记忆，去 <code>/memories</code>。</p></div>
+      <div><span>02</span><p><b>按整次会话算。</b>主会话和子代理放在一起，同一条记忆只算一次。</p></div>
+      <div><span>03</span><p><b>没引用，不等于没用。</b>可能没用到，也可能只是没记下来。</p></div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>581 / Memory Recall</span>
+  <a href="581-memory-recall-web-prototype.html">Web →</a>
+  <a href="581-memory-recall-vscode-prototype.html">VS Code →</a>
+  <a href="581-memories-panel-prototype.html">记忆管理 →</a>
+  <a class="push" href="581-memory-recall-design-review.md">评审记录</a>
+</footer>
+
+<script>
+(function(){
+'use strict';
+
+/* synthetic sample — no real memory content */
+const SAMPLE = {
+  entries: [
+    { scope:'project', path:'memory_summary.md', kind:'summary', source:'auto', tokens:742, truncated:false, firstSeen:'09:41', agent:'main',
+      excerpt:'## atlas-billing\n- Every inbound webhook handler checks the tenant-scoped dedupe table before side effects.\n- Retry policy: 3 attempts with exponential backoff; signature failures are terminal.\n- Prefer small, root-cause patches; verify against the local compose stack.',
+      lines:[
+        '## atlas-billing',
+        '- Every inbound webhook handler checks the tenant-scoped dedupe table before side effects.',
+        '- Retry policy: 3 attempts with exponential backoff; signature failures are terminal.',
+        '- Prefer small, root-cause patches; verify against the local compose stack.'
+      ] },
+    { scope:'project', path:'notes/2026-11-04T08-12-09-replay-safe-webhooks.md', kind:'note', source:'auto', tokens:184, truncated:false, firstSeen:'09:41', agent:'main',
+      excerpt:'Write the dedupe row in the same transaction as the ledger entry. A replay returns the original receipt, never a second charge.',
+      lines:[
+        '# Replay-safe webhooks',
+        '',
+        'Write the dedupe row in the same transaction as the ledger entry.',
+        'A replay returns the original receipt, never a second charge.'
+      ] },
+    { scope:'project', path:'MEMORY.md', kind:'file', source:'looked up', tokens:316, truncated:false, firstSeen:'09:49', agent:'main', via:'search',
+      excerpt:'Retry budget (billing): signature failures are terminal; network failures consume one of 3 attempts...',
+      lines:[
+        '# Billing memory',
+        '',
+        '## Retry policy',
+        '- Signature failures are terminal.',
+        '- Network failures consume one of 3 attempts.',
+        '- Backoff is exponential.',
+        '',
+        '## Replay safety',
+        '- Dedupe key is tenant and event id.',
+        '- Store receipt before ack.',
+        '',
+        '## Retry budget',
+        '- Signature failures are terminal; network failures consume one of 3 attempts.',
+        '- Backoff: 2s, 8s, 30s.',
+        '- Give up after the third network failure.',
+        '- Log the final outcome with the tenant id.',
+        '- Retry budget is per webhook, not per request.',
+        '- Escalate signature failures to the security channel.'
+      ] },
+    { scope:'global', path:'global/memory_summary.md', kind:'summary', source:'auto', tokens:238, truncated:false, firstSeen:'09:41', agent:'main',
+      excerpt:'## Cross-project preferences\n- Keep status notes concise and factual.\n- When shared helpers move, check both Unix and Windows branches.' },
+    { scope:'project', path:'rollout_summaries/2026-11-03T16-40-22-CHK9-retry-backoff-test.md', kind:'file', source:'looked up', tokens:428, truncated:true, firstSeen:'09:52', agent:'verification', via:'read',
+      excerpt:'Outcome: partial\n- Retry matrix covered 408 and 429, not signature failures.\n- Server clock skew needs an explicit test shim.' },
+    { scope:'project', path:'notes/2026-11-02T10-05-44-queue-drain-order.md', kind:'note', source:'looked up', tokens:156, truncated:false, firstSeen:'09:56', agent:'main', via:'search',
+      excerpt:'Drain the outbox in FIFO order per tenant; never hold a row lock across the HTTP call.' }
+  ],
+  citations: [
+    { scope:'project', path:'memory_summary.md', range:'2-2', at:'09:58', agent:'main', session:'main',
+      note:'Used the tenant-scoped dedupe rule to shape the handler before editing.' },
+    { scope:'project', path:'notes/2026-11-04T08-12-09-replay-safe-webhooks.md', range:'3-4', at:'10:01', agent:'main', session:'main',
+      note:'Applied the same-transaction receipt rule in the migration.' },
+    { scope:'project', path:'MEMORY.md', range:'12-18', at:'10:04', agent:'verification', session:'worker-verify',
+      note:'Confirmed the retry budget: 3 network attempts; signature failures terminal.' },
+    { scope:'project', path:'MEMORY.md', range:'3-6', at:'10:06', agent:'main', session:'main',
+      note:'Used the retry policy section to keep signature failures terminal.' }
+  ],
+};
+const MODES = {
+  cited: SAMPLE,
+  uncited: { entries:SAMPLE.entries, citations:[] },
+  none: { entries:[], citations:[] }
+};
+const ui = { mode:'cited', open:true, cursor:0, entry:null, cite:0 };
+
+function data(){ return MODES[ui.mode]; }
+function entries(){ return data().entries; }
+function citations(){ return data().citations; }
+function isCited(e){ return citations().some(c => c.scope === e.scope && c.path === e.path); }
+function citesFor(e){ return citations().filter(c => c.scope === e.scope && c.path === e.path); }
+function citedEntries(){ return entries().filter(isCited); }
+function recalledCount(){ return entries().length; }
+function citedCount(){ return citedEntries().length; }
+function pct(){ const r = recalledCount(); return r ? Math.round(citedCount() / r * 100) : 0; }
+function shortPath(p){
+  const pre = p.startsWith('global/') ? 'global/' : '';
+  const rest = pre ? p.slice(pre.length) : p;
+  const m = rest.match(/^(notes\/|rollout_summaries\/|context\/)(.*)$/);
+  if (!m) return p;
+  const re = m[1] === 'rollout_summaries/'
+    ? /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-[A-Za-z0-9]{4})?-/
+    : /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-/;
+  return pre + m[1] + m[2].replace(re, '');
+}
+function who(agent){ return agent === 'main' ? 'main' : 'subagent (' + agent + ')'; }
+function rangeBounds(range){
+  const m = String(range || '').match(/^(\d+)\s*-\s*(\d+)$/);
+  if (!m) return null;
+  let a = parseInt(m[1], 10), b = parseInt(m[2], 10);
+  if (!a || !b) return null;
+  if (a > b) { const t = a; a = b; b = t; }
+  return [a, b];
+}
+function rangeLabel(range){
+  const b = rangeBounds(range);
+  if (!b) return 'location not recorded';
+  return b[0] === b[1] ? 'line ' + b[0] : 'lines ' + b[0] + '-' + b[1];
+}
+function rows(){ return entries().map(e => ({ type:'entry', id:e.scope + '|' + e.path, e:e })); }
+function clamp(){ const n = rows().length; if (ui.cursor > n - 1) ui.cursor = Math.max(0, n - 1); if (ui.cursor < 0) ui.cursor = 0; }
+
+/* terminal */
+const W = 100;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const wid = s => Array.from(String(s)).reduce((n, ch) => n + (ch.codePointAt(0) > 0x2e80 ? 2 : 1), 0);
+const pad = (s, n) => s + ' '.repeat(Math.max(0, n - wid(s)));
+function elide(s, n){
+  s = String(s);
+  if (wid(s) <= n) return s;
+  const head = Math.max(1, Math.round((n - 1) * .52));
+  return s.slice(0, head) + '…' + s.slice(s.length - Math.max(0, n - 1 - head));
+}
+function fit(s, n){ s = String(s); if (wid(s) <= n) return s; let o = ''; for (const ch of s) { if (wid(o + ch) > n - 1) break; o += ch; } return o + '…'; }
+const sp = (cls, text) => '<span class="' + cls + '">' + esc(text) + '</span>';
+const ln = (html, cls) => '<div class="ln' + (cls ? ' ' + cls : '') + '">' + (html || ' ') + '</div>';
+const rule = () => ln(sp('tr', '─'.repeat(W - 4)));
+
+function hero(){
+  const r = recalledCount(), c = citedCount(), p = pct();
+  document.getElementById('figCited').textContent = c;
+  document.getElementById('figRecalled').textContent = r;
+  document.getElementById('figFill').style.width = (r ? p : 0) + '%';
+  document.getElementById('figNote').textContent = r ? '引用占比 ' + p + '%' : '本次没有召回记忆';
+}
+
+function footer(){
+  const r = recalledCount(), c = citedCount();
+  const chip = r ? '<span class="hit ta" data-act="chip">memories ' + c + '/' + r + '</span>' : '';
+  const plain = '  main-agent  qoqo/DeepSeek-Flash  max  ' + (r ? 'memories ' + c + '/' + r + '  ' : '') + '⇄ 2';
+  const right = '94%/1M';
+  return ln(sp('tb', '  main-agent') + sp('tk', '  qoqo/DeepSeek-Flash') + '  ' + sp('tk', 'max') + '  ' +
+    (chip ? chip + '  ' : '') + sp('tk', '⇄ 2') +
+    ' '.repeat(Math.max(2, W - 2 - wid(plain) - wid(right))) + sp('td', right));
+}
+
+function rowLine(row, i){
+  const sel = i === ui.cursor;
+  const lead = sel ? ' › ' : '   ';
+  const e = row.e, cited = isCited(e);
+  const meta = (e.source === 'auto' ? e.kind : '') + (e.truncated ? (e.source === 'auto' ? ', partial' : 'partial') : '');
+  return '<div class="ln' + (sel ? ' sel' : '') + ' hit" data-act="open" data-id="' + esc(row.id) + '">' +
+    sp('tf', '  ' + lead) + sp('td', pad(e.scope, 8)) + esc(pad(elide(shortPath(e.path), 34), 36)) +
+    sp(e.source === 'auto' ? 'tb' : 'tk', pad(elide(meta, 22), 24)) +
+    sp(cited ? 'ta' : 'tf', cited ? 'cited' : '') + '</div>';
+}
+
+function panelHead(){
+  const r = recalledCount(), c = citedCount(), p = pct();
+  const filled = r ? Math.min(r, c) : 0;
+  const bar = sp('bar-on', '█'.repeat(filled)) + sp('bar-off', '░'.repeat(Math.max(0, r - filled)));
+  return [
+    ln(' '),
+    ln('  ' + sp('tt', 'Memory recall') + sp('td', '  this session')),
+    rule(),
+    ln('  ' + sp('tk', pad(c + ' cited / ' + r + ' recalled', 38)) + sp('ta', pad(p + '% cited', 14)) + bar),
+    rule()
+  ];
+}
+
+function listView(){
+  const L = panelHead();
+  const all = rows();
+  if (!all.length) {
+    L.push(ln(' '));
+    L.push(ln('   ' + sp('td', 'The model cited no memory.')));
+    L.push(ln('   ' + sp('tf', 'It may be unused — or simply not reported.')));
+  } else {
+    const auto = all.filter(r => r.e.source === 'auto');
+    const looked = all.filter(r => r.e.source !== 'auto');
+    let i = 0;
+    if (auto.length) {
+      L.push(ln(' '));
+      L.push(ln('  ' + sp('tb', 'Brought in automatically')));
+      auto.forEach(r => L.push(rowLine(r, i++)));
+    }
+    if (looked.length) {
+      L.push(ln(' '));
+      L.push(ln('  ' + sp('tb', 'Looked up by the model')));
+      looked.forEach(r => L.push(rowLine(r, i++)));
+    }
+  }
+  L.push(ln(' '));
+  L.push(rule());
+  L.push(ln('  ' + sp('tf', '↑/↓ to navigate enter to open esc to close') + '  ' + sp('td', 'Manage in /memories')));
+  return L;
+}
+
+function sourceBlock(lines, range){
+  const b = rangeBounds(range);
+  const L = [];
+  if (!lines || !b) {
+    L.push(ln('   ' + sp('tb', 'Source')));
+    L.push(ln('   ' + sp('td', 'Location not recorded. No highlight available.')));
+    return L;
+  }
+  const start = b[0], end = b[1];
+  const a = Math.max(1, start - 2), z = Math.min(lines.length, end + 2);
+  L.push(ln('   ' + sp('tb', 'Source') + sp('tf', '  ' + rangeLabel(range))));
+  for (let n = a; n <= z; n++) {
+    const hit = n >= start && n <= end;
+    const num = String(n).padStart(3, ' ');
+    const text = fit(lines[n - 1] || '', W - 13);
+    L.push(ln('   ' + sp(hit ? 'thl' : 'tf', (hit ? '› ' : '  ') + num + ' ') + sp(hit ? 'thl' : 'tk', text), hit ? 'cited' : ''));
+  }
+  return L;
+}
+
+function detailView(){
+  const L = [];
+  const e = ui.entry;
+  const cs = citesFor(e);
+  if (ui.cite >= cs.length) ui.cite = 0;
+  L.push(ln(' '));
+  L.push(ln('  ' + sp('tt', 'Memory recall') + sp('td', ' › ' + shortPath(e.path))));
+  L.push(rule());
+  L.push(ln('   ' + sp('td', e.scope + '  ' + (e.source === 'auto' ? 'brought in' : 'looked up') +
+    '  ' + e.tokens + ' tokens' + (e.truncated ? '  partial' : '') + '  ' + e.firstSeen + '  ' + who(e.agent))));
+  L.push(ln(' '));
+  if (cs.length) {
+    const c = cs[ui.cite];
+    sourceBlock(e.lines, c.range).forEach(x => L.push(x));
+    L.push(ln(' '));
+    L.push(ln('   ' + sp('ta', cs.length > 1 ? 'Cited ' + cs.length + '×' : 'Cited')));
+    cs.forEach((x, i) => {
+      const active = i === ui.cite;
+      L.push('<div class="ln' + (active ? ' sel' : '') + ' hit" data-act="cite" data-id="' + i + '">' +
+        sp(active ? 'ta' : 'td', '   ' + (active ? '› ' : '  ') + x.at + '  ' + who(x.agent) + '  ' + rangeLabel(x.range)) + '</div>');
+      L.push(ln('   ' + sp(active ? 'tk' : 'tf', fit('“' + x.note + '”', W - 7))));
+    });
+  } else {
+    L.push(ln('   ' + sp('tb', e.source === 'auto' ? 'Snapshot' : 'Result')));
+    String(e.excerpt || '').split('\n').slice(0, 10).forEach(x => L.push(ln('   ' + sp('tk', fit(x, W - 9)))));
+    L.push(ln(' '));
+    L.push(ln('   ' + sp('td', 'Not cited. It may be unused — or simply not reported.')));
+  }
+  L.push(ln(' '));
+  L.push(rule());
+  L.push(ln('  ' + sp('tf', (cs.length > 1 ? '←/→ citation ' : '') + 'esc to go back') + '  ' + sp('td', 'Manage in /memories')));
+  return L;
+}
+
+function render(){
+  hero();
+  const ctrl = document.getElementById('ctrl');
+  const opts = [['cited','有引用 3/6'],['uncited','未引用 0/6'],['none','无召回']];
+  ctrl.innerHTML = opts.map(o => '<button data-mode="' + o[0] + '" class="' + (ui.mode === o[0] ? 'on' : '') + '">' + o[1] + '</button>').join('');
+
+  const stage = document.getElementById('stage');
+  let body;
+  if (ui.open && recalledCount()) {
+    body = ui.entry ? detailView().join('') : listView().join('');
+  } else {
+    body = [
+      ln(sp('td', '› ') + 'Add replay protection to the billing webhook'),
+      ln(' '),
+      ln(sp('tb', 'forebrain') + '  Checked the tenant-scoped dedupe path first; signature failures stay terminal.'),
+      ln(sp('tf', '  Wrote the migration, wired the handler, and added retry-matrix coverage.')),
+      ln(' '),
+      ln(sp('tr', '─'.repeat(W - 4))),
+      ln(' ' + sp('ta', '› ') + sp('td', 'Type a message…')),
+      ln(sp('tr', '─'.repeat(W - 4))),
+      footer()
+    ].join('');
+  }
+  stage.innerHTML = '<div class="term"><div class="term-bar"><i></i><i></i><i></i>' +
+    '<span>forebrain — atlas-billing, 100 columns</span></div><div class="shot">' + body + '</div></div>';
+
+  const cap = document.getElementById('caption');
+  if (ui.mode === 'none') {
+    cap.innerHTML = '没有记忆进入这次会话时，footer 不显示入口，面板也不会打开。空着，不占位置。';
+  } else if (ui.mode === 'uncited') {
+    cap.innerHTML = '模型没有引用任何记忆时，只写它<b>没有引用</b>。没引用可能是没用上，也可能只是没记下来；这不是结论。';
+  } else {
+    cap.innerHTML = '点开 footer 上的计数，看到这次会话召回的记忆、被引用的条目，以及每一条的记忆片段和引用说明。这里只能看，要改记忆去 <code>/memories</code>。';
+  }
+}
+
+/* interactions */
+function mode(m){ ui.mode = m; ui.entry = null; ui.cite = 0; ui.cursor = 0; ui.open = m !== 'none'; render(); }
+function select(id){
+  const r = rows().find(x => x.id === id);
+  if (!r) return;
+  ui.cite = 0;
+  ui.entry = r.e;
+}
+function toggle(){
+  if (!recalledCount()) return;
+  ui.open = !ui.open; ui.entry = null; ui.cite = 0; ui.cursor = 0; render();
+}
+function openSelected(){
+  const r = rows()[ui.cursor]; if (!r) return;
+  ui.cite = 0;
+  ui.entry = r.e;
+}
+
+document.getElementById('ctrl').addEventListener('click', e => {
+  const b = e.target.closest('[data-mode]'); if (b) mode(b.dataset.mode);
+});
+document.getElementById('stage').addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  if (el.dataset.act === 'chip') return toggle();
+  if (el.dataset.act === 'cite') { ui.cite = Number(el.dataset.id) || 0; return render(); }
+  if (el.dataset.act === 'open') {
+    const i = rows().findIndex(r => r.id === el.dataset.id);
+    if (i >= 0) ui.cursor = i;
+    select(el.dataset.id); render();
+  }
+});
+document.getElementById('stage').addEventListener('mousedown', e => {
+  const row = e.target.closest('[data-act="open"]');
+  if (!row || !ui.open || ui.entry) return;
+  const i = rows().findIndex(r => r.id === row.dataset.id);
+  if (i >= 0) ui.cursor = i;
+});
+addEventListener('keydown', e => {
+  if (!ui.open || !recalledCount()) return;
+  if (e.key === 'Escape') { if (ui.entry) { ui.entry = null; ui.cite = 0; } else ui.open = false; e.preventDefault(); return render(); }
+  if (e.key === 'Tab') { e.preventDefault(); return; }
+  if (ui.entry) {
+    const cs = citesFor(ui.entry);
+    if (cs.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      ui.cite = (ui.cite + (e.key === 'ArrowRight' ? 1 : cs.length - 1)) % cs.length;
+      e.preventDefault(); return render();
+    }
+    return;
+  }
+  const list = rows();
+  if (e.key === 'ArrowDown') { ui.cursor = Math.min(list.length - 1, ui.cursor + 1); e.preventDefault(); return render(); }
+  if (e.key === 'ArrowUp') { ui.cursor = Math.max(0, ui.cursor - 1); e.preventDefault(); return render(); }
+  if (e.key === 'Enter') { openSelected(); e.preventDefault(); return render(); }
+});
+
+/* deep links: #cited #cited+cited #cited+entry #uncited #none */
+(function(){
+  const parts = decodeURIComponent(location.hash.replace(/^#/, '')).split('+').filter(Boolean);
+  parts.forEach(tok => {
+    if (['cited','uncited','none'].indexOf(tok) >= 0) { ui.mode = tok; ui.open = tok !== 'none'; ui.entry = null; ui.cursor = 0; }
+    if (tok === 'entry') { ui.open = true; const e = entries()[0]; if (e) ui.entry = e; }
+  });
+})();
+
+render();
+})();
+</script>
+</body>
+</html>

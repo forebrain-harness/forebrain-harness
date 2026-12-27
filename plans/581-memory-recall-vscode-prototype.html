@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>581 VS Code 记忆召回</title>
+<style>
+:root{
+  --forebrain-bg:#FFFFFF;
+  --forebrain-page-bg:#FFFFFF;
+  --forebrain-surface:#FFFFFF;
+  --forebrain-bg-alt:#F7F8FA;
+  --forebrain-input-bg:#FFFFFF;
+  --forebrain-input-hover-bg:#F2F4F7;
+  --forebrain-button-alt-bg:#F2F4F7;
+  --forebrain-button-alt-hover-bg:#EAECF0;
+  --forebrain-divider:#E4E7EC;
+  --forebrain-divider-strong:#D0D5DD;
+  --forebrain-rule-line:#D0D5DD;
+  --forebrain-text:#101828;
+  --forebrain-text-2:#475467;
+  --forebrain-muted-text:#667085;
+  --forebrain-on-brand:#FFFFFF;
+  --forebrain-brand-1:#1F4A9E;
+  --forebrain-brand-hover:#173B80;
+  --forebrain-brand-soft:#EBF0F9;
+  --forebrain-brand-border:#C3D2EC;
+  --forebrain-code-bg:#FAFAFA;
+  --forebrain-code-surface:#F2F4F7;
+  --forebrain-code-text:#111111;
+  --forebrain-shadow-pop:0 8px 24px rgba(16,24,40,.08);
+  --forebrain-ui-font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --forebrain-mono-font:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+html,body{margin:0}
+body{background:var(--forebrain-page-bg);color:var(--forebrain-text);font:14px/1.55 var(--forebrain-ui-font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid var(--forebrain-brand-1);outline-offset:2px}
+a{color:inherit}
+code{font:0.88em var(--forebrain-mono-font);color:var(--forebrain-text-2);background:var(--forebrain-button-alt-bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+
+.top{display:flex;align-items:center;justify-content:space-between;gap:24px;height:48px;padding:0 clamp(20px,4vw,44px);border-bottom:1px solid var(--forebrain-divider);font-size:12px;color:var(--forebrain-muted-text)}
+.mark{display:inline-flex;align-items:center;gap:9px;color:var(--forebrain-text);text-decoration:none;font-size:13px;font-weight:600}
+.mark i{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--forebrain-brand-1);color:#fff;font-style:normal;font-size:12px;font-weight:700;line-height:1}
+.nav{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.nav a{text-decoration:none;color:var(--forebrain-text-2)}
+.nav a:hover{color:var(--forebrain-text)}
+.nav a.on{color:var(--forebrain-brand-1);font-weight:600}
+
+.page{max-width:1120px;margin:0 auto;padding:clamp(40px,7vw,84px) clamp(20px,4vw,36px) 72px}
+.intro{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:clamp(32px,7vw,88px);align-items:end}
+.kicker{margin:0 0 14px;font-size:12px;font-weight:600;color:var(--forebrain-brand-1)}
+h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;letter-spacing:-.02em;max-width:14em}
+.lede{margin:20px 0 0;max-width:42em;color:var(--forebrain-text-2);font-size:15px;line-height:1.8}
+.lede b{color:var(--forebrain-text);font-weight:600}
+.figure{padding-left:24px;border-left:1px solid var(--forebrain-divider)}
+.ratio{display:flex;align-items:baseline;gap:6px;font-size:clamp(52px,6vw,72px);font-weight:600;line-height:1;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.ratio #figCited{color:var(--forebrain-brand-1)}
+.ratio .of{font-size:.42em;color:var(--forebrain-muted-text);font-weight:400;letter-spacing:0}
+.ratio #figRecalled{font-size:.58em;color:var(--forebrain-muted-text);font-weight:500}
+.fig-label{margin:12px 0 0;font-size:12px;color:var(--forebrain-muted-text)}
+.hairline{height:4px;border-radius:999px;background:var(--forebrain-button-alt-bg);margin:14px 0 10px;position:relative;overflow:hidden}
+.hairline i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:var(--forebrain-brand-1);transition:width .4s ease}
+.fig-note{margin:0;font-size:12px;color:var(--forebrain-text-2)}
+
+.stage{margin-top:clamp(44px,7vw,80px)}
+.stage-top{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:16px}
+.label{margin:0;font-size:12px;font-weight:600;color:var(--forebrain-text-2)}
+.switch{display:flex;gap:18px}
+.switch button{padding:0 0 5px;font-size:12px;color:var(--forebrain-muted-text);border-bottom:2px solid transparent}
+.switch button:hover{color:var(--forebrain-text-2)}
+.switch button.on{color:var(--forebrain-brand-1);border-bottom-color:var(--forebrain-brand-1);font-weight:600}
+.caption{margin:18px auto 0;max-width:720px;font-size:13px;line-height:1.75;color:var(--forebrain-text-2);text-align:center}
+.caption b{color:var(--forebrain-text);font-weight:600}
+
+.principles{margin-top:clamp(56px,9vw,96px);padding-top:28px;border-top:1px solid var(--forebrain-divider)}
+.principles h2{margin:0 0 24px;font-size:20px;font-weight:600;letter-spacing:-.01em}
+.principle-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(20px,3vw,36px)}
+.principle-grid span{display:block;margin-bottom:8px;font-size:11px;font-weight:600;color:var(--forebrain-brand-1);font-variant-numeric:tabular-nums}
+.principle-grid p{margin:0;color:var(--forebrain-text-2);font-size:13px;line-height:1.75}
+.principle-grid b{color:var(--forebrain-text);font-weight:600}
+.foot{display:flex;gap:20px;flex-wrap:wrap;align-items:center;padding:18px clamp(20px,4vw,44px);border-top:1px solid var(--forebrain-divider);font-size:12px;color:var(--forebrain-muted-text)}
+.foot a{text-decoration:none}.foot a:hover{color:var(--forebrain-text)}.foot .push{margin-left:auto}
+
+/* Shared composer chip and popover, matching the Web components scaled down
+   to the webview's 26px chip row. */
+.forebrain-chip-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;border:1px solid var(--forebrain-divider);border-radius:6px;padding:0 10px;font-size:12px;line-height:1;color:var(--forebrain-text-2);background:var(--forebrain-surface);cursor:pointer;position:relative;white-space:nowrap}
+.forebrain-chip-btn:hover{border-color:var(--forebrain-divider-strong);color:var(--forebrain-text)}
+.forebrain-chip-btn[aria-expanded="true"]{border-color:var(--forebrain-brand-1);color:var(--forebrain-brand-1);background:var(--forebrain-brand-soft)}
+.forebrain-chip-btn svg{width:14px;height:14px;flex:none}
+.forebrain-chip-btn .caret{width:12px;height:12px;color:var(--forebrain-muted-text)}
+.forebrain-chip-btn[aria-expanded="true"] .caret{color:var(--forebrain-brand-1)}
+.forebrain-chip-count{margin-left:1px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--forebrain-muted-text)}
+.forebrain-chip-btn[aria-expanded="true"] .forebrain-chip-count{color:var(--forebrain-brand-1)}
+
+/* VS Code webview frame, built from App.vue and ComposerBar.vue styles. */
+.wv-frame{width:min(440px,100%);margin:0 auto;border:1px solid var(--forebrain-divider);border-radius:10px;background:var(--forebrain-bg);box-shadow:var(--forebrain-shadow-pop);overflow:hidden}
+.wv-app{display:flex;flex-direction:column;height:680px;background:var(--forebrain-bg);color:var(--forebrain-text);font-family:var(--forebrain-ui-font);font-size:13px}
+.wv-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--forebrain-divider);background:var(--forebrain-bg)}
+.wv-h-title{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wv-grow{flex:1;min-width:0}
+.wv-icon-btn{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:6px;border:1px solid var(--forebrain-divider);background:var(--forebrain-surface);color:var(--forebrain-text-2);cursor:pointer;flex:none}
+.wv-icon-btn:hover{border-color:var(--forebrain-divider-strong);background:var(--forebrain-bg-alt);color:var(--forebrain-text)}
+.wv-icon-btn svg{width:14px;height:14px}
+.wv-main{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.wv-thread{flex:1;min-height:0;overflow:auto;padding:14px 12px 10px;display:flex;flex-direction:column;gap:12px}
+.wv-user{display:flex;justify-content:flex-end}
+.wv-user-bubble{max-width:82%;background:var(--forebrain-bg-alt);border:1px solid var(--forebrain-divider);border-radius:8px;padding:8px 12px;font-size:13px;line-height:1.55}
+.wv-assistant{max-width:92%}
+.wv-role{display:block;margin-bottom:3px;font-size:11px;font-weight:600;color:var(--forebrain-text-2)}
+.wv-assistant p{margin:0;font-size:13px;line-height:1.62;color:var(--forebrain-text)}
+
+.wv-composer{flex:none;padding:6px 10px 10px;border-top:1px solid var(--forebrain-divider);background:var(--forebrain-bg);display:flex;flex-direction:column;gap:6px}
+.wv-composer-relative{position:relative}
+.wv-input{border:1px solid var(--forebrain-divider-strong);border-radius:12px;background:var(--forebrain-surface);padding:9px 8px 6px}
+.wv-placeholder{padding:0 2px 12px;font-size:13px;color:var(--forebrain-muted-text)}
+.wv-input-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wv-sp{flex:1;min-width:0}
+.wv-composer .forebrain-chip-btn{height:26px;padding:0 8px;gap:5px;font-size:11.5px}
+.wv-composer .forebrain-chip-btn svg{width:12px;height:12px}
+.wv-composer .forebrain-chip-btn .caret{width:11px;height:11px}
+.wv-composer .forebrain-plus-btn{width:28px;height:28px;padding:0}
+.wv-composer .forebrain-plus-btn svg{width:14px;height:14px}
+.wv-send{width:26px;height:26px;border-radius:6px;background:var(--forebrain-brand-1);color:#fff;display:grid;place-items:center;flex:none}
+.wv-send:hover{background:var(--forebrain-brand-hover)}
+.wv-send svg{width:14px;height:14px}
+
+/* Recall panel: anchored above the composer, width capped by the composer so
+   a narrow webview never clips it. The list scrolls inside the panel. */
+.dial{position:absolute;right:0;bottom:calc(100% + 8px);width:min(420px,100%);max-height:min(64vh,460px);display:flex;flex-direction:column;background:var(--forebrain-surface);border:1px solid var(--forebrain-divider);border-radius:10px;box-shadow:var(--forebrain-shadow-pop);overflow:hidden;z-index:20;text-align:left}
+.dial-head{flex:none;display:flex;align-items:flex-start;gap:8px;padding:10px 8px 8px 12px;border-bottom:1px solid var(--forebrain-divider)}
+.dial-head-copy{min-width:0;flex:1}
+.dial-head b{display:block;font-size:13px;font-weight:600;line-height:1.35;color:var(--forebrain-text)}
+.dial-head small{display:block;margin-top:1px;font-size:11px;line-height:1.35;color:var(--forebrain-muted-text)}
+.dial-head .x{flex:none}
+.meter{flex:none;padding:10px 12px;border-bottom:1px solid var(--forebrain-divider)}
+.meter-top{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+.meter-top b{font-size:16px;font-weight:600;line-height:1.25;font-variant-numeric:tabular-nums}
+.meter-top .muted{font-size:11.5px;color:var(--forebrain-text-2)}
+.meter-top .pct{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--forebrain-brand-1);font-variant-numeric:tabular-nums}
+.meter-track{height:4px;border-radius:999px;background:var(--forebrain-button-alt-bg);margin-top:8px;overflow:hidden}
+.meter-track i{display:block;height:100%;border-radius:999px;background:var(--forebrain-brand-1)}
+.dbody{flex:1;min-height:0;overflow:auto}
+.group{padding:10px 12px 4px;font-size:11.5px;font-weight:600;color:var(--forebrain-text-2)}
+.ent{display:grid;grid-template-columns:46px minmax(0,1fr) auto;gap:8px;align-items:start;width:100%;text-align:left;padding:7px 12px;border-top:1px solid var(--forebrain-divider)}
+.ent:hover{background:var(--forebrain-bg-alt)}
+.ent .tag{padding-top:1px;font-size:10px;line-height:1.6;letter-spacing:.04em;color:var(--forebrain-muted-text);text-transform:uppercase}
+.ent .nm{display:block;font-size:12px;line-height:1.55;color:var(--forebrain-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ent .ds{display:flex;flex-wrap:wrap;gap:0 7px;font-size:11px;line-height:1.5;color:var(--forebrain-muted-text)}
+.ent .mark{margin-top:2px;padding:1px 6px;border:1px solid var(--forebrain-brand-border);border-radius:999px;background:var(--forebrain-brand-soft);color:var(--forebrain-brand-1);font-size:10px;font-weight:600;line-height:1.5;white-space:nowrap}
+.ent .mark.none{display:none}
+.empty{padding:26px 16px;text-align:center}
+.empty b{display:block;font-size:13px;font-weight:600;color:var(--forebrain-text)}
+.empty p{margin:4px auto 0;max-width:34ch;font-size:11.5px;line-height:1.65;color:var(--forebrain-muted-text)}
+.dfoot{flex:none;display:flex;align-items:center;gap:12px;padding:9px 12px;border-top:1px solid var(--forebrain-divider);font-size:11.5px;color:var(--forebrain-muted-text)}
+.dfoot .links{margin-left:auto;display:flex;gap:12px}
+.dfoot a{color:var(--forebrain-brand-1);font-weight:500;text-decoration:none}
+.dfoot a:hover{text-decoration:underline}
+
+.doc{padding:10px 12px 8px}
+.back{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--forebrain-text-2);margin-bottom:10px}
+.back:hover{color:var(--forebrain-text)}
+.back svg{width:14px;height:14px}
+.doc .p{font:11px/1.55 var(--forebrain-mono-font);color:var(--forebrain-text);word-break:break-all;margin-bottom:3px}
+.doc .meta{display:flex;flex-wrap:wrap;gap:2px 9px;font-size:11px;line-height:1.6;color:var(--forebrain-muted-text);margin:0 0 10px}
+.src{border:1px solid var(--forebrain-divider);border-radius:8px;background:var(--forebrain-code-bg);margin:0 0 12px;overflow:hidden}
+.src-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 10px;border-bottom:1px solid var(--forebrain-divider);background:var(--forebrain-code-surface);font-size:11px;font-weight:600;color:var(--forebrain-text-2)}
+.src-range{font-weight:500;color:var(--forebrain-brand-1);font-variant-numeric:tabular-nums}
+.src-lines{padding:6px 0;max-height:180px;overflow:auto;font:11px/1.7 var(--forebrain-mono-font)}
+.srcline{display:flex;gap:9px;padding-right:10px;border-left:2px solid transparent}
+.srcline .lnum{flex:0 0 28px;text-align:right;color:var(--forebrain-muted-text);user-select:none;font-variant-numeric:tabular-nums}
+.srcline .ltext{flex:1;min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--forebrain-text-2)}
+.srcline.hit{background:var(--forebrain-brand-soft);border-left-color:var(--forebrain-brand-1)}
+.srcline.hit .lnum,.srcline.hit .ltext{color:var(--forebrain-text);font-weight:600}
+.src-empty{padding:10px;font-size:11px;color:var(--forebrain-muted-text)}
+.quote{border:1px solid var(--forebrain-divider);border-radius:8px;padding:9px 10px;margin:0 0 12px;font-size:12px;line-height:1.7;color:var(--forebrain-text-2);white-space:pre-wrap;word-break:break-word;background:var(--forebrain-bg-alt)}
+.quote-label{display:block;margin-bottom:4px;font-size:10.5px;font-weight:600;color:var(--forebrain-text-2)}
+.cites{border-top:1px solid var(--forebrain-divider);padding-top:9px}
+.cite{display:block;width:100%;text-align:left;font-size:12px;line-height:1.65;color:var(--forebrain-text-2);margin-bottom:7px;padding:7px 9px;border:1px solid var(--forebrain-divider);border-radius:8px;background:var(--forebrain-surface)}
+.cite:hover{background:var(--forebrain-bg-alt)}
+.cite.on{background:var(--forebrain-brand-soft);border-color:var(--forebrain-brand-border)}
+.cite .meta{margin:0 0 2px;color:var(--forebrain-muted-text);font-size:11px}
+.cite q{quotes:"“" "”";color:var(--forebrain-text)}
+.notcited{font-size:11.5px;line-height:1.65;color:var(--forebrain-muted-text);border-top:1px solid var(--forebrain-divider);padding-top:9px}
+
+@media(prefers-reduced-motion:no-preference){
+  .switch button,.ent,.forebrain-chip-btn{transition:background .12s,color .12s,border-color .12s}
+}
+@media(max-width:960px){.principle-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 28px}}
+@media(max-width:860px){
+  .intro{grid-template-columns:minmax(0,1fr);align-items:start}
+  .figure{padding-left:0;border-left:0;padding-top:20px;border-top:1px solid var(--forebrain-divider);max-width:260px}
+}
+@media(max-width:600px){
+  .top{height:auto;align-items:flex-start;flex-direction:column;gap:10px;padding:14px 20px}
+  h1{font-size:30px}
+  .principle-grid{grid-template-columns:minmax(0,1fr)}
+  .stage-top{align-items:flex-start}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="mark" href="581-memory-recall-design-review.md"><i>F</i>Memory recall for VS Code</a>
+  <nav class="nav" aria-label="原型">
+    <a href="581-memory-recall-tui-prototype.html">TUI</a>
+    <a href="581-memory-recall-web-prototype.html">Web</a>
+    <a class="on" href="581-memory-recall-vscode-prototype.html">VS Code</a>
+    <a href="581-memories-panel-prototype.html">记忆管理</a>
+  </nav>
+</header>
+
+<main class="page">
+  <section class="intro" aria-labelledby="title">
+    <div class="intro-copy">
+      <p class="kicker">VS Code</p>
+      <h1 id="title">侧栏再窄，<br>也能看清召回与引用。</h1>
+      <p class="lede">输入框里的 <code>memories 3/6</code> 与 Web 是同一套读数：这次会话召回 6 条，其中 3 条被模型引用。点开看召回、引用和说明；要改记忆，用扩展里的独立记忆管理页，可在当前项目和全局记忆间切换。</p>
+    </div>
+    <aside class="figure" aria-label="本次会话的记忆读数">
+      <div class="ratio"><span id="figCited">3</span><span class="of">/</span><span id="figRecalled">6</span></div>
+      <p class="fig-label">被引用的记忆 / 本次召回</p>
+      <div class="hairline" aria-hidden="true"><i id="figFill" style="width:50%"></i></div>
+      <p class="fig-note" id="figNote">引用占比 50%</p>
+    </aside>
+  </section>
+
+  <section class="stage" aria-labelledby="stageLabel">
+    <div class="stage-top">
+      <p class="label" id="stageLabel">Composer chip and popover</p>
+      <div class="switch" id="ctrl" role="group" aria-label="示例状态"></div>
+    </div>
+    <div id="stage"></div>
+    <p class="caption" id="caption"></p>
+  </section>
+
+  <section class="principles" aria-labelledby="principlesTitle">
+    <h2 id="principlesTitle">只读的窗，不替你动手。</h2>
+    <div class="principle-grid">
+      <div><span>01</span><p><b>只看，不改。</b>入口只展示召回与引用；管理动作放在独立页面。</p></div>
+      <div><span>02</span><p><b>按整次会话算。</b>主会话和子代理放在一起，同一条记忆只算一次。</p></div>
+      <div><span>03</span><p><b>没引用，不等于没用。</b>可能没用到，也可能只是没记下来。</p></div>
+      <div><span>04</span><p><b>管理入口单独开门。</b>管理页支持当前项目与全局记忆；没打开项目时，只显示全局记忆。</p></div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>581 / Memory Recall</span>
+  <a href="581-memory-recall-tui-prototype.html">TUI →</a>
+  <a href="581-memory-recall-web-prototype.html">Web →</a>
+  <a href="581-memories-panel-prototype.html">记忆管理 →</a>
+  <a class="push" href="581-memory-recall-design-review.md">评审记录</a>
+</footer>
+
+<script>
+(function(){
+'use strict';
+
+const SAMPLE = {
+  entries: [
+    { scope:'project', path:'memory_summary.md', kind:'summary', source:'auto', tokens:742, truncated:false, firstSeen:'09:41', agent:'main',
+      excerpt:'## atlas-billing\n- Every inbound webhook handler checks the tenant-scoped dedupe table before side effects.\n- Retry policy: 3 attempts with exponential backoff; signature failures are terminal.\n- Prefer small, root-cause patches; verify against the local compose stack.',
+      lines:[
+        '## atlas-billing',
+        '- Every inbound webhook handler checks the tenant-scoped dedupe table before side effects.',
+        '- Retry policy: 3 attempts with exponential backoff; signature failures are terminal.',
+        '- Prefer small, root-cause patches; verify against the local compose stack.'
+      ] },
+    { scope:'project', path:'notes/2026-11-04T08-12-09-replay-safe-webhooks.md', kind:'note', source:'auto', tokens:184, truncated:false, firstSeen:'09:41', agent:'main',
+      excerpt:'Write the dedupe row in the same transaction as the ledger entry. A replay returns the original receipt, never a second charge.',
+      lines:[
+        '# Replay-safe webhooks',
+        '',
+        'Write the dedupe row in the same transaction as the ledger entry.',
+        'A replay returns the original receipt, never a second charge.'
+      ] },
+    { scope:'project', path:'MEMORY.md', kind:'file', source:'looked up', tokens:316, truncated:false, firstSeen:'09:49', agent:'main', via:'search',
+      excerpt:'Retry budget (billing): signature failures are terminal; network failures consume one of 3 attempts...',
+      lines:[
+        '# Billing memory',
+        '',
+        '## Retry policy',
+        '- Signature failures are terminal.',
+        '- Network failures consume one of 3 attempts.',
+        '- Backoff is exponential.',
+        '',
+        '## Replay safety',
+        '- Dedupe key is tenant and event id.',
+        '- Store receipt before ack.',
+        '',
+        '## Retry budget',
+        '- Signature failures are terminal; network failures consume one of 3 attempts.',
+        '- Backoff: 2s, 8s, 30s.',
+        '- Give up after the third network failure.',
+        '- Log the final outcome with the tenant id.',
+        '- Retry budget is per webhook, not per request.',
+        '- Escalate signature failures to the security channel.'
+      ] },
+    { scope:'global', path:'global/memory_summary.md', kind:'summary', source:'auto', tokens:238, truncated:false, firstSeen:'09:41', agent:'main',
+      excerpt:'## Cross-project preferences\n- Keep status notes concise and factual.\n- When shared helpers move, check both Unix and Windows branches.' },
+    { scope:'project', path:'rollout_summaries/2026-11-03T16-40-22-CHK9-retry-backoff-test.md', kind:'file', source:'looked up', tokens:428, truncated:true, firstSeen:'09:52', agent:'verification', via:'read',
+      excerpt:'Outcome: partial\n- Retry matrix covered 408 and 429, not signature failures.\n- Server clock skew needs an explicit test shim.' },
+    { scope:'project', path:'notes/2026-11-02T10-05-44-queue-drain-order.md', kind:'note', source:'looked up', tokens:156, truncated:false, firstSeen:'09:56', agent:'main', via:'search',
+      excerpt:'Drain the outbox in FIFO order per tenant; never hold a row lock across the HTTP call.' }
+  ],
+  citations: [
+    { scope:'project', path:'memory_summary.md', range:'2-2', at:'09:58', agent:'main', session:'main',
+      note:'Used the tenant-scoped dedupe rule to shape the handler before editing.' },
+    { scope:'project', path:'notes/2026-11-04T08-12-09-replay-safe-webhooks.md', range:'3-4', at:'10:01', agent:'main', session:'main',
+      note:'Applied the same-transaction receipt rule in the migration.' },
+    { scope:'project', path:'MEMORY.md', range:'12-18', at:'10:04', agent:'verification', session:'worker-verify',
+      note:'Confirmed the retry budget: 3 network attempts; signature failures terminal.' },
+    { scope:'project', path:'MEMORY.md', range:'3-6', at:'10:06', agent:'main', session:'main',
+      note:'Used the retry policy section to keep signature failures terminal.' }
+  ],
+};
+const MODES = {
+  cited: SAMPLE,
+  uncited: { entries:SAMPLE.entries, citations:[] },
+  none: { entries:[], citations:[] }
+};
+const ui = { mode:'cited', open:true, entry:null, cite:0, focusDialog:false, focusReturn:false };
+
+const ICON = {
+  x:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+  arrowUp:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>',
+  chevronDown:'<svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+  chevronLeft:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+  cpu:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>',
+  brain:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg>',
+  book:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>',
+  listTree:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>',
+  bot:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>',
+  panelRight:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>'
+};
+
+function data(){ return MODES[ui.mode]; }
+function entries(){ return data().entries; }
+function citations(){ return data().citations; }
+function isCited(e){ return citations().some(c => c.scope === e.scope && c.path === e.path); }
+function citesFor(e){ return citations().filter(c => c.scope === e.scope && c.path === e.path); }
+function citedEntries(){ return entries().filter(isCited); }
+function recalledCount(){ return entries().length; }
+function citedCount(){ return citedEntries().length; }
+function pct(){ const r = recalledCount(); return r ? Math.round(citedCount() / r * 100) : 0; }
+function shortPath(p){
+  const pre = p.startsWith('global/') ? 'global/' : '';
+  const rest = pre ? p.slice(pre.length) : p;
+  const m = rest.match(/^(notes\/|rollout_summaries\/|context\/)(.*)$/);
+  if (!m) return p;
+  const re = m[1] === 'rollout_summaries/'
+    ? /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-[A-Za-z0-9]{4})?-/
+    : /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-/;
+  return pre + m[1] + m[2].replace(re, '');
+}
+function who(agent){ return agent === 'main' ? 'main' : 'subagent (' + agent + ')'; }
+function rangeBounds(range){
+  const m = String(range || '').match(/^(\d+)\s*-\s*(\d+)$/);
+  if (!m) return null;
+  let a = parseInt(m[1], 10), b = parseInt(m[2], 10);
+  if (!a || !b) return null;
+  if (a > b) { const t = a; a = b; b = t; }
+  return [a, b];
+}
+function rangeLabel(range){
+  const b = rangeBounds(range);
+  if (!b) return 'location not recorded';
+  return b[0] === b[1] ? 'line ' + b[0] : 'lines ' + b[0] + '-' + b[1];
+}
+function sourceHtml(lines, range){
+  const b = rangeBounds(range);
+  if (!lines || !b) {
+    return '<div class="src"><div class="src-head"><span>Source</span></div><div class="src-empty">Location not recorded. No highlight available.</div></div>';
+  }
+  const start = b[0], end = b[1];
+  const a = Math.max(1, start - 2), z = Math.min(lines.length, end + 2);
+  let rows = '';
+  for (let n = a; n <= z; n++) {
+    const hit = n >= start && n <= end;
+    rows += '<div class="srcline' + (hit ? ' hit' : '') + '"><span class="lnum">' + n + '</span><span class="ltext">' + esc(lines[n - 1] || '') + '</span></div>';
+  }
+  return '<div class="src"><div class="src-head"><span>Source</span><span class="src-range">' + esc(rangeLabel(range)) + '</span></div><div class="src-lines">' + rows + '</div></div>';
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+function metaParts(parts){ return parts.filter(Boolean).map(x => '<span>' + esc(x) + '</span>').join(''); }
+
+function hero(){
+  const r = recalledCount(), c = citedCount(), p = pct();
+  document.getElementById('figCited').textContent = c;
+  document.getElementById('figRecalled').textContent = r;
+  document.getElementById('figFill').style.width = (r ? p : 0) + '%';
+  document.getElementById('figNote').textContent = r ? '引用占比 ' + p + '%' : '本次没有召回记忆';
+}
+
+function meterHtml(){
+  const r = recalledCount(), c = citedCount(), p = pct();
+  if (!r) return '<div class="meter"><div class="meter-top"><b>0</b><span class="muted">recalled</span><span class="pct">—</span></div><div class="meter-track"><i style="width:0"></i></div></div>';
+  return '<div class="meter">' +
+    '<div class="meter-top"><b>' + c + '</b><span class="muted">cited</span><span class="muted">/ ' + r + ' recalled</span><span class="pct">' + p + '% cited</span></div>' +
+    '<div class="meter-track" aria-hidden="true"><i style="width:' + p + '%"></i></div>' +
+    '</div>';
+}
+
+function entRow(e){
+  const cited = isCited(e);
+  const parts = [];
+  if (e.source === 'auto') parts.push(e.kind);
+  if (e.truncated) parts.push('partial');
+  return '<button class="ent" data-act="open" data-id="' + esc(e.scope + '|' + e.path) + '">' +
+    '<span class="tag">' + e.scope + '</span>' +
+    '<span><span class="nm">' + esc(shortPath(e.path)) + '</span><span class="ds">' + metaParts(parts) + '</span></span>' +
+    (cited ? '<span class="mark">cited</span>' : '<span class="mark none"></span>') +
+    '</button>';
+}
+
+function bodyHtml(){
+  if (ui.entry) return detailHtml();
+  const r = recalledCount();
+  if (!r) return '<div class="empty"><b>No memory in this conversation.</b></div>';
+  const auto = entries().filter(e => e.source === 'auto');
+  const looked = entries().filter(e => e.source !== 'auto');
+  let html = '';
+  if (auto.length) html += '<div class="group">Brought in automatically</div>' + auto.map(entRow).join('');
+  if (looked.length) html += '<div class="group">Looked up by the model</div>' + looked.map(entRow).join('');
+  return html;
+}
+
+function detailHtml(){
+  const e = ui.entry.e, cs = citesFor(e);
+  if (ui.cite >= cs.length) ui.cite = 0;
+  const src = e.source === 'auto' ? 'brought in' : 'looked up';
+  const metaPartsList = [e.scope, src, e.tokens + ' tokens', e.truncated ? 'partial' : '', e.firstSeen, who(e.agent)];
+  let body = '<button class="back" data-act="back">' + ICON.chevronLeft + 'Back</button>' +
+    '<div class="p">' + esc(e.path) + '</div>' +
+    '<p class="meta">' + metaParts(metaPartsList) + '</p>';
+  if (cs.length) {
+    const active = cs[ui.cite];
+    body += sourceHtml(e.lines, active.range) +
+      '<div class="cites"><span class="quote-label">' + (cs.length > 1 ? 'Cited ' + cs.length + '×' : 'Cited') + '</span>' +
+      cs.map((c, i) => '<button class="cite' + (i === ui.cite ? ' on' : '') + '" data-act="cite" data-id="' + i + '">' +
+        '<p class="meta">' + metaParts([rangeLabel(c.range), c.at, who(c.agent)]) + '</p><q>' + esc(c.note) + '</q></button>').join('') + '</div>';
+  } else {
+    body += '<blockquote class="quote"><span class="quote-label">' + (e.source === 'auto' ? 'Snapshot' : 'Result') + '</span>' + esc(e.excerpt || '') + '</blockquote>' +
+      '<div class="notcited">Not cited in this session. It may be unused — or simply not reported.</div>';
+  }
+  return '<div class="doc">' + body + '</div>' +
+    '<div class="dfoot"><span class="links"><a href="581-memories-panel-prototype.html#vscode+panel">Manage memory</a></span></div>';
+}
+
+function panelHtml(){
+  return '<aside class="dial" id="memory-recall-dialog" role="dialog" aria-label="Memory recall for this session" aria-modal="false">' +
+    '<div class="dial-head"><div class="dial-head-copy"><b>Memory recall</b><small>This session</small></div>' +
+    '<button type="button" class="wv-icon-btn x" data-act="close" aria-label="Close memory recall" title="Close memory recall">' + ICON.x + '</button></div>' +
+    meterHtml() +
+    '<div class="dbody">' + bodyHtml() + '</div>' +
+    (ui.entry ? '' : '<div class="dfoot"><span class="links"><a href="581-memories-panel-prototype.html#vscode+panel">Manage memory</a></span></div>') +
+    '</aside>';
+}
+
+function composerHtml(){
+  const r = recalledCount(), c = citedCount();
+  const chip = r
+    ? '<button type="button" class="forebrain-chip-btn" data-act="chip" aria-haspopup="dialog" aria-expanded="' + ui.open + '" aria-controls="memory-recall-dialog">' + ICON.book + '<span>memories</span><span class="forebrain-chip-count">' + c + '/' + r + '</span></button>'
+    : '';
+  return '<div class="wv-input"><div class="wv-placeholder">Write a message…</div><div class="wv-input-foot">' +
+    '<button type="button" class="forebrain-chip-btn forebrain-plus-btn" aria-label="Add">' + ICON.plus + '</button>' +
+    '<span class="wv-sp"></span>' +
+    '<button type="button" class="forebrain-chip-btn">' + ICON.cpu + '<span>atlas-4.1</span>' + ICON.chevronDown + '</button>' +
+    '<button type="button" class="forebrain-chip-btn">' + ICON.brain + '<span>high</span>' + ICON.chevronDown + '</button>' +
+    chip +
+    '<button type="button" class="forebrain-chip-btn"><span>⇄ 2</span></button>' +
+    '<button type="button" class="wv-send" aria-label="Send">' + ICON.arrowUp + '</button>' +
+    '</div></div>';
+}
+
+function render(){
+  hero();
+  const ctrl = document.getElementById('ctrl');
+  const opts = [['cited','有引用 3/6'],['uncited','未引用 0/6'],['none','无召回']];
+  ctrl.innerHTML = opts.map(o => '<button data-mode="' + o[0] + '" class="' + (ui.mode === o[0] ? 'on' : '') + '">' + o[1] + '</button>').join('');
+
+  const r = recalledCount();
+  const open = ui.open && r > 0;
+  const stage = document.getElementById('stage');
+  stage.innerHTML = '<div class="wv-frame"><div class="wv-app">' +
+    '<header class="wv-h"><span class="wv-h-title">Webhook replay protection</span><span class="wv-grow"></span>' +
+    '<button type="button" class="wv-icon-btn" aria-label="Session anchors" title="Session anchors">' + ICON.listTree + '</button>' +
+    '<button type="button" class="wv-icon-btn" aria-label="New chat" title="New chat">' + ICON.plus + '</button>' +
+    '<button type="button" class="wv-icon-btn" aria-label="Subagents" title="Subagents">' + ICON.bot + '</button>' +
+    '<button type="button" class="wv-icon-btn" aria-label="Workbench" title="Workbench">' + ICON.panelRight + '</button>' +
+    '</header>' +
+    '<div class="wv-main"><div class="wv-thread">' +
+    '<div class="wv-user"><div class="wv-user-bubble">Add replay protection to the billing webhook.</div></div>' +
+    '<div class="wv-assistant"><span class="wv-role">Forebrain</span><p>The handler now checks the tenant-scoped dedupe table before the ledger entry is written. Only network failures use the retry budget; signature failures stop immediately.</p></div>' +
+    '</div><div class="wv-composer"><div class="wv-composer-relative">' +
+    (open ? panelHtml() : '') +
+    composerHtml() + '</div></div></div></div></div>';
+
+  const cap = document.getElementById('caption');
+  if (ui.mode === 'none') {
+    cap.innerHTML = '没有记忆进入这次会话时，输入框里没有 chip，也不会有面板。空着，不占位置。';
+  } else if (ui.mode === 'uncited') {
+    cap.innerHTML = '模型没有引用任何记忆时，只写它<b>没有引用</b>。没引用可能是没用上，也可能只是没记下来；这不是结论。';
+  } else {
+    cap.innerHTML = '侧栏窄，所以先把读数收成一条线，再看列表与详情。浮层贴在输入框上方，宽度随侧栏收缩，内容在浮层内滚动，不会压住输入区。底部「Manage memory」打开扩展里的独立管理页，支持当前项目和全局记忆。';
+  }
+
+  if (ui.focusReturn) {
+    ui.focusReturn = false;
+    const chip = stage.querySelector('[data-act="chip"]');
+    if (chip) chip.focus();
+  } else if (open && ui.focusDialog) {
+    ui.focusDialog = false;
+    const close = stage.querySelector('.dial .x');
+    if (close) close.focus();
+  }
+}
+
+/* interactions */
+function mode(m){ ui.mode = m; ui.entry = null; ui.cite = 0; ui.open = m !== 'none'; render(); }
+function closePanel(){ ui.open = false; ui.entry = null; ui.cite = 0; ui.focusReturn = true; render(); }
+function toggle(){
+  if (!recalledCount()) return;
+  if (ui.open) closePanel();
+  else { ui.open = true; ui.entry = null; ui.cite = 0; ui.focusDialog = true; render(); }
+}
+function openEntry(id){
+  const e = entries().find(x => x.scope + '|' + x.path === id);
+  if (!e) return;
+  ui.cite = 0;
+  ui.entry = { kind:'entry', e:e }; render();
+}
+document.getElementById('ctrl').addEventListener('click', e => {
+  const b = e.target.closest('[data-mode]'); if (b) mode(b.dataset.mode);
+});
+document.getElementById('stage').addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const a = el.dataset.act;
+  if (a === 'chip') return toggle();
+  if (a === 'close') return closePanel();
+  if (a === 'back') { ui.entry = null; ui.cite = 0; return render(); }
+  if (a === 'cite') { ui.cite = Number(el.dataset.id) || 0; return render(); }
+  if (a === 'open') return openEntry(el.dataset.id);
+});
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !ui.open) return;
+  if (ui.entry) { ui.entry = null; ui.cite = 0; render(); }
+  else closePanel();
+});
+
+/* deep links: #cited #cited+cited #cited+entry #uncited #none */
+(function(){
+  const parts = decodeURIComponent(location.hash.replace(/^#/, '')).split('+').filter(Boolean);
+  parts.forEach(tok => {
+    if (['cited','uncited','none'].indexOf(tok) >= 0) { ui.mode = tok; ui.open = tok !== 'none'; ui.entry = null; ui.cite = 0; }
+    if (tok === 'entry') { ui.open = true; const e = entries()[0]; if (e) { ui.cite = 0; ui.entry = { kind:'entry', e:e }; } }
+  });
+})();
+
+render();
+})();
+</script>
+</body>
+</html>
