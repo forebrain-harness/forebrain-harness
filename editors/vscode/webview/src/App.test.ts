@@ -25,6 +25,17 @@ interface AnyFrame { type?: string; rpc?: number; method?: string; params?: Reco
 const routes: Array<{ prefix: string; status?: number; body?: unknown; method?: string }> = []
 let socketSeq = 0
 
+/** What GET /api/chat/sessions/{id}/memories answers for a conversation whose
+ *  recall no test scripts: the collector's own empty view — the three lists
+ *  and the counts, the way pkg/memory/recall.go always answers. The sessions
+ *  list page is a different read and never its answer. */
+function emptyRecall() {
+  return { recalled: [], cited: [], counts: { recalled: 0, cited: 0, cited_percent: 0 }, sessions: [] }
+}
+
+/** The one memory-recall read (plan 586) — the composer chip's only read. */
+const isRecallRead = (path: string) => /^\/api\/chat\/sessions\/[^/]+\/memories$/.test(path)
+
 const fakeHost = {
   posted: [] as AnyFrame[],
   postMessage(message: unknown) {
@@ -34,12 +45,17 @@ const fakeHost = {
       const http = frame as HttpFrame
       const path = String(http.params?.path ?? '')
       const method = String(http.params?.method ?? 'GET')
+      // The sessions list's prefix catches every deeper session path, and the
+      // session detail's catches its sub-reads: a recall read no route names
+      // by itself answers the empty recall, as the gateway does for a
+      // conversation with no memory.
+      const recall = isRecallRead(path)
       const hit = routes
-        .filter((r) => (r.method ?? 'GET') === method)
+        .filter((r) => (r.method ?? 'GET') === method && (!recall || r.prefix === path))
         .sort((a, b) => b.prefix.length - a.prefix.length)
         .find((r) => path.startsWith(r.prefix))
-      const status = hit ? (hit.status ?? 200) : 404
-      const body = hit?.body ?? { error: 'no route' }
+      const status = hit ? (hit.status ?? 200) : recall ? 200 : 404
+      const body = hit?.body ?? (recall ? emptyRecall() : { error: 'no route' })
       queueMicrotask(() => {
         transport.onHostMessage({
           type: 'rpc', rpc: frame.rpc, ok: true,

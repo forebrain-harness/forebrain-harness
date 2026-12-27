@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import ComposerBar from './ComposerBar.vue'
@@ -50,6 +50,14 @@ function bar(
 }
 
 describe('the webview composer', () => {
+  // The composer mounts the conversation's memory-recall chip as well, and
+  // these cases script no recall for the session they mount: the read fails,
+  // which is the one answer that draws no chip. The chip's own cases below
+  // drive the answer they assert on.
+  beforeEach(() => {
+    vi.spyOn(forebrainApi, 'chatSessionMemories').mockRejectedValue(new Error('unavailable'))
+  })
+
   afterEach(() => {
     setForebrainHttpAdapter(null)
     vi.restoreAllMocks()

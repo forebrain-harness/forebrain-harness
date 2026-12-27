@@ -91,18 +91,6 @@ const hasProjectLink = computed(() => !!String(props.projectId ?? '').trim())
 
 let generation = 0
 
-/** A recall view the surface can draw: the collector's shape, or nothing at
- *  all. Anything else — an error body, a page behind a proxy — is no answer
- *  rather than a crash in the composer. */
-function readRecall(value: MemoryRecall | null | undefined): MemoryRecall | null {
-  if (!value || !Array.isArray(value.recalled) || !value.counts || typeof value.counts.recalled !== 'number') return null
-  return {
-    ...value,
-    cited: Array.isArray(value.cited) ? value.cited : [],
-    sessions: Array.isArray(value.sessions) ? value.sessions : [],
-  }
-}
-
 async function load(): Promise<void> {
   const sid = String(props.sessionId ?? '').trim()
   if (!sid) {
@@ -113,7 +101,7 @@ async function load(): Promise<void> {
   const current = ++generation
   try {
     const next = await forebrainApi.chatSessionMemories(sid)
-    if (current === generation) recall.value = readRecall(next)
+    if (current === generation) recall.value = next
   } catch {
     // A read-only entry has no error surface: without an answer there is no
     // chip to open, and the next load asks again.
