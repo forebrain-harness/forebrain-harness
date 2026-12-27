@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -540,4 +542,99 @@ func TestChatSessionResetMemoriesScopesNeverCross(t *testing.T) {
 
 	// An unknown scope is an error, never a guess.
 	require.Error(t, session.ResetMemories(ctx, "bogus"))
+}
+
+// memoryPanelClickFixture builds the scrolled-click scene: 60 project files
+// on disk (the listing serves its 50-row page), the panel over a
+// viewport-mode renderer whose overlay state says the paint showed the body
+// from top, at the test's pinned terminal size.
+func memoryPanelClickFixture(t *testing.T, top int) (*memoryPanel, *Renderer, func()) {
+	t.Helper()
+	setForcedTermSize(120, 40)
+	lib, _, project := newFakeMemoryLibrary(t)
+	for i := 0; i < 60; i++ {
+		writeMemoryTestFile(t, project, fmt.Sprintf("notes/file-%02d.md", i), fmt.Sprintf("body %d", i))
+	}
+	m := memoryPanelWithLibrary(t, lib)
+	require.Len(t, m.files[0], memory.MemoryListMaxPage)
+	renderer := NewRenderer(&strings.Builder{}, &strings.Builder{})
+	renderer.viewportMode = true
+	renderer.overlayActive = true
+	panel := m.currentPanel()
+	renderer.overlayPanel = &panel
+	renderer.overlayScrollOffset = top
+	m.sel = &rawSelector{renderer: renderer, mu: renderer.Mu(), composer: renderer}
+	return m, renderer, func() { setForcedTermSize(0, 0) }
+}
+
+// TestMemoriesPanelClickAfterScrollResolvesVisibleRow pins the scrolled
+// click: after the body window has scrolled (the renderer's overlay scroll
+// offset at 5), a click on a visible file row's painted line opens that row —
+// not the row that sits at the same line in an unscrolled layout.
+func TestMemoriesPanelClickAfterScrollResolvesVisibleRow(t *testing.T) {
+	const top = 5
+	m, _, cleanup := memoryPanelClickFixture(t, top)
+	defer cleanup()
+
+	want := 7 // a visible row strictly below the window's first
+	painted := m.currentPanel().layout(m.sel.panelWidth(), m.sel.panelRows(), top, false)
+	var hitLine, hitCol int
+	found := false
+	for _, hit := range painted.hits {
+		if hit.action == "open:"+strconv.Itoa(want) {
+			hitLine, hitCol, found = hit.line, hit.col, true
+			break
+		}
+	}
+	require.True(t, found, "row %d is inside the window and must be clickable", want)
+
+	m.placeClick(hitLine, hitCol)
+	require.Equal(t, memoryScreenDetail, m.screen, "the click opened the detail")
+	require.Equal(t, m.files[0][want].Path, m.row.Path,
+		"the click must open row %d, the row the painted window showed at that line", want)
+}
+
+// TestMemoriesPanelClickOnTailStaysExactWhenScrolled pins the tail's
+// exactness under scroll: the New note tail row fires wherever the body has
+// scrolled, and — with no painted panel to read and the cursor on the tail —
+// a body hit on the unknown window is refused instead of guessed.
+func TestMemoriesPanelClickOnTailStaysExactWhenScrolled(t *testing.T) {
+	const top = 5
+	m, renderer, cleanup := memoryPanelClickFixture(t, top)
+	defer cleanup()
+
+	painted := m.currentPanel().layout(m.sel.panelWidth(), m.sel.panelRows(), top, false)
+	var hitLine, hitCol int
+	found := false
+	for _, hit := range painted.hits {
+		if hit.action == "new" {
+			hitLine, hitCol, found = hit.line, hit.col, true
+			break
+		}
+	}
+	require.True(t, found, "the New note tail row must be clickable")
+
+	m.placeClick(hitLine, hitCol)
+	require.Equal(t, memoryScreenNewNote, m.screen, "the tail click opened the new-note form")
+
+	// No painted panel to read: the cursor sits on the tail (no body focus)
+	// and the body is longer than the window, so a body hit on the unknown
+	// window is refused — while the tail hit on its stable line still fires.
+	renderer.overlayActive = false
+	renderer.overlayPanel = nil
+	m.screen = memoryScreenList
+	m.cursor = len(m.files[0]) // the New note action; no body row is focused
+	unknown := m.currentPanel().layout(m.sel.panelWidth(), m.sel.panelRows(), 0, false)
+	var bodyLine, bodyCol int
+	for _, hit := range unknown.hits {
+		if strings.HasPrefix(hit.action, "open:") {
+			bodyLine, bodyCol = hit.line, hit.col
+			break
+		}
+	}
+	m.placeClick(bodyLine, bodyCol)
+	require.Equal(t, memoryScreenList, m.screen, "a body hit on an unknown window is refused")
+
+	m.placeClick(hitLine, hitCol)
+	require.Equal(t, memoryScreenNewNote, m.screen, "the tail hit is exact whatever the body window is")
 }

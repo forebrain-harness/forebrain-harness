@@ -549,23 +549,86 @@ func (m *memoryPanel) discardKey(key parsedKey) bool {
 }
 
 // placeClick is the panel's caret placer: a plain click resolves against the
-// open screen's laid-out hits and fires the action the click landed on. It is
-// exact wherever the body does not scroll — the tail, the reset and confirm
-// rows — which is where the actions live.
+// window the renderer painted and fires the action the click landed on. It
+// never fires a body hit whose row the painted window did not show — a
+// library that offers delete must not open the row that happens to sit at the
+// clicked line in some other window.
 func (m *memoryPanel) placeClick(line, col int) {
 	if m.sel == nil || m.sel.renderer == nil {
 		return
 	}
+	width, rows := m.sel.panelWidth(), m.sel.panelRows()
 	p := m.currentPanel()
-	layout := p.layout(m.sel.panelWidth(), m.sel.panelRows(), 0, false)
-	for _, hit := range layout.hits {
+	// The painted window: the panel paint path stores the laid-out body top
+	// back into the renderer's overlay scroll offset, and a wheel scroll moves
+	// that value and repaints, so while this panel is painted the value is
+	// exactly the window on screen.
+	top, trust := 0, false
+	if m.sel.renderer.overlayActive && m.sel.renderer.overlayPanel != nil {
+		top, trust = m.sel.renderer.overlayScrollOffset, true
+	}
+	// Without a painted panel to read (a bare selector), a cursor on a body
+	// row still reproduces the painted window by following the focus; a
+	// cursor on the tail has no window, and a body longer than the window
+	// then has no known first row — its body hits are refused rather than
+	// guessed.
+	follow := !trust && p.focusEnd > p.focusStart
+	layout := p.layout(width, rows, top, follow)
+	// The shift companion: a one-row window move tells the two hit kinds
+	// apart (see memoryClickAction). Where the clamp has no room upward it
+	// shifts down instead, and where the body fits at all every window is
+	// the same and nothing moves.
+	shift := 1
+	if top >= layout.maxTop {
+		shift = -1
+	}
+	shifted := p.layout(width, rows, top+shift, false).hits
+	action := memoryClickAction(layout.hits, shifted, line, col, trust)
+	if action == "" {
+		return
+	}
+	m.fire(action)
+	m.render()
+}
+
+// memoryClickAction is the action of the laid-out hit the click landed on, or
+// "" when the cell shows no hit or shows only a body hit the window does not
+// vouch for.
+//
+// Two facts decide it. First, the window: a body hit is only the row the
+// paint showed at that line when the window it was resolved against is the
+// painted one (trust); on an unknown window a body hit is refused rather
+// than guessed. Second, the overlap: panelHitsAt drops the hits the scroll
+// took out above the window but not those left below it, so a body row the
+// window no longer shows can leave a stale hit beside a tail hit on the same
+// laid-out line — and the paint drew the tail row there. A tail hit keeps
+// its line under a one-row window shift while a body hit moves with the
+// window, so when candidates disagree, the hit that survives the shift is
+// the one on screen and wins.
+func memoryClickAction(painted, shifted []panelHit, line, col int, trust bool) string {
+	var first, stable panelHit
+	var hasFirst, hasStable bool
+	for _, hit := range painted {
 		if hit.line != line || col < hit.col || col >= hit.col+hit.width {
 			continue
 		}
-		m.fire(hit.action)
-		m.render()
-		return
+		if !hasFirst {
+			first, hasFirst = hit, true
+		}
+		for _, moved := range shifted {
+			if moved.line == line && moved.action == hit.action && col >= moved.col && col < moved.col+moved.width {
+				stable, hasStable = hit, true
+				break
+			}
+		}
 	}
+	if hasStable {
+		return stable.action
+	}
+	if hasFirst && trust {
+		return first.action
+	}
+	return ""
 }
 
 // fire runs one click action — the same outcomes the panel's Enter rows take.
