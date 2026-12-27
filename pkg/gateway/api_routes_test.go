@@ -12218,3 +12218,148 @@ func TestRewindRoutesSavepointGate(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"savepoint_supported":true`)
 	require.Contains(t, rec.Body.String(), "large_or_unreadable")
 }
+
+// ---------------------------------------------------------------------------
+// Session memory-recall endpoint (plan 584). handleSessionMemories lives in
+// api_extra_sessions.go and its route is registered in api_routes.go; this is
+// the test home this file family uses (the underscore cap rules out an
+// api_extra_sessions_test.go name).
+// ---------------------------------------------------------------------------
+// newSessionMemoriesServer builds a server whose session store and memory
+// roots share one state home: the shape the route runs under in production.
+func newSessionMemoriesServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	home := t.TempDir()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	workspace := filepath.Join(home, "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := memory.ResolveRootsForAgent(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	projectKey := state.ProjectKeyForRoot(cwd)
+	root := roots.Scope(memory.Scope{Kind: memory.ScopeProject, Key: projectKey})
+	if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureAt(ctx, "s-web", "s-web", state.SessionBirth{Cwd: cwd}); err != nil {
+		t.Fatal(err)
+	}
+	runner := &run.Runner{Deps: &run.Deps{Home: home, WorkspaceRoot: workspace}}
+	return &Server{Home: home, Sessions: store, Runner: runner}, root.MemoryRoot
+}
+
+func freezeSessionManifest(t *testing.T, server *Server, session, instruction string, manifest *memory.InstructionManifest) {
+	t.Helper()
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := memory.MemoryInstructionStateKey + "|rc00|manifest-test"
+	if _, ok, err := server.Sessions.FreezeSessionPromptStateWithManifest(context.Background(), session, key, instruction, key+memory.MemoryInstructionManifestSuffix, string(encoded)); err != nil || !ok {
+		t.Fatalf("freeze: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestSessionMemoriesServesRecallShape runs the route against a session with
+// an injected manifest and one read: the response is the shared collector's
+// MemoryRecall JSON, not a gateway-local dialect.
+func TestSessionMemoriesServesRecallShape(t *testing.T) {
+	server, memoryRoot := newSessionMemoriesServer(t)
+	freezeSessionManifest(t, server, "s-web", "instruction", &memory.InstructionManifest{Entries: []memory.ManifestEntry{{
+		Scope:  "project",
+		Path:   "memory_summary.md",
+		Kind:   memory.RecallKindSummary,
+		Source: memory.RecallSourceInjected,
+		Tokens: 9,
+		Snapshot: &memory.RecallSnapshot{StartLine: 1, Lines: []memory.RecallSnapshotLine{
+			{Number: 1, Text: "rule one"},
+			{Number: 2, Text: "rule two"},
+		}},
+	}}})
+	// One memories_read on the same file, plus a citation naming it.
+	args := `{"path":"extensions/ad_hoc/notes/read.md"}`
+	call := llm.AssistantMessage(nil, llm.ToolCall{ID: "c1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "memories_read", Arguments: args}})
+	if _, err := server.Sessions.AppendStructuredMessageForRun(context.Background(), "s-web", "", "assistant", "calling", "", state.MessagePartsJSON(call, ""), "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := json.Marshal(memory.ReadResponse{Path: "extensions/ad_hoc/notes/read.md", StartLineNumber: 1, Content: "read line"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolMsg := llm.ToolResultMessage("c1", llm.Text(string(result)))
+	if _, err := server.Sessions.AppendStructuredMessageForRun(context.Background(), "s-web", "", "tool", "", "", state.MessagePartsJSON(toolMsg, ""), "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	answer := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	answer.MemoryCitation = &llm.MemoryCitation{Entries: []llm.MemoryCitationEntry{{Path: "memory_summary.md", LineStart: 1, LineEnd: 2, Note: "used"}}}
+	if _, err := server.Sessions.AppendStructuredMessageForRun(context.Background(), "s-web", "", "assistant", "answer", "", state.MessagePartsJSON(answer, ""), "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = memoryRoot
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s-web/memories", nil)
+	request = request.WithContext(context.WithValue(request.Context(), ParamsKey, Params{{Key: "id", Value: "s-web"}}))
+	server.handleSessionMemories(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	var recall memory.MemoryRecall
+	if err := json.Unmarshal(recorder.Body.Bytes(), &recall); err != nil {
+		t.Fatalf("response is not MemoryRecall JSON: %v: %s", err, recorder.Body.String())
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("recalled = %d, want the injected summary and the read note", len(recall.Recalled))
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available {
+		t.Fatalf("cited = %+v, want the matched available citation", recall.Cited)
+	}
+	if recall.Counts.Recalled != 2 || recall.Counts.Cited != 1 || recall.Counts.CitedPercent != 50 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+}
+
+// TestSessionMemoriesEmptyForNewSession keeps the new-session contract: a
+// session with no manifest and no memory tools is an empty recall with zero
+// counts — never an "unavailable" state.
+func TestSessionMemoriesEmptyForNewSession(t *testing.T) {
+	server, _ := newSessionMemoriesServer(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s-web/memories", nil)
+	request = request.WithContext(context.WithValue(request.Context(), ParamsKey, Params{{Key: "id", Value: "s-web"}}))
+	server.handleSessionMemories(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	var recall memory.MemoryRecall
+	if err := json.Unmarshal(recorder.Body.Bytes(), &recall); err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 0 || len(recall.Cited) != 0 || recall.Counts.Recalled != 0 || recall.Counts.CitedPercent != 0 {
+		t.Fatalf("empty recall expected: %+v", recall)
+	}
+}
+
+// TestSessionMemoriesForeignSessionIs404 keeps the per-session reads' rule: an
+// unknown or foreign id is 404, never an empty answer that reads as "nothing
+// recalled".
+func TestSessionMemoriesForeignSessionIs404(t *testing.T) {
+	server, _ := newSessionMemoriesServer(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/ghost/memories", nil)
+	request = request.WithContext(context.WithValue(request.Context(), ParamsKey, Params{{Key: "id", Value: "ghost"}}))
+	server.handleSessionMemories(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+}
