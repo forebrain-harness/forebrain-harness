@@ -116,7 +116,7 @@ h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;le
 .wv-composer-relative{position:relative}
 .wv-input{border:1px solid var(--forebrain-divider-strong);border-radius:12px;background:var(--forebrain-surface);padding:9px 8px 6px}
 .wv-placeholder{padding:0 2px 12px;font-size:13px;color:var(--forebrain-muted-text)}
-.wv-input-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wv-input-foot{position:relative;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .wv-sp{flex:1;min-width:0}
 .wv-composer .forebrain-chip-btn{height:26px;padding:0 8px;gap:5px;font-size:11.5px}
 .wv-composer .forebrain-chip-btn svg{width:12px;height:12px}
@@ -129,11 +129,10 @@ h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;le
 
 /* Recall panel: anchored above the composer, width capped by the composer so
    a narrow webview never clips it. The list scrolls inside the panel. */
-.dial{position:absolute;right:0;bottom:calc(100% + 8px);width:min(420px,100%);max-height:min(64vh,460px);display:flex;flex-direction:column;background:var(--forebrain-surface);border:1px solid var(--forebrain-divider);border-radius:10px;box-shadow:var(--forebrain-shadow-pop);overflow:hidden;z-index:20;text-align:left}
+.dial{position:absolute;right:0;bottom:calc(100% + 4px);width:min(420px,100%);max-height:min(64vh,460px);display:flex;flex-direction:column;background:var(--forebrain-surface);border:1px solid var(--forebrain-divider);border-radius:10px;box-shadow:var(--forebrain-shadow-pop);overflow:hidden;z-index:20;text-align:left}
 .dial-head{flex:none;display:flex;align-items:flex-start;gap:8px;padding:10px 8px 8px 12px;border-bottom:1px solid var(--forebrain-divider)}
 .dial-head-copy{min-width:0;flex:1}
 .dial-head b{display:block;font-size:13px;font-weight:600;line-height:1.35;color:var(--forebrain-text)}
-.dial-head small{display:block;margin-top:1px;font-size:11px;line-height:1.35;color:var(--forebrain-muted-text)}
 .dial-head .x{flex:none}
 .meter{flex:none;padding:10px 12px;border-bottom:1px solid var(--forebrain-divider)}
 .meter-top{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
@@ -453,7 +452,7 @@ function detailHtml(){
 
 function panelHtml(){
   return '<aside class="dial" id="memory-recall-dialog" role="dialog" aria-label="Memory recall for this session" aria-modal="false">' +
-    '<div class="dial-head"><div class="dial-head-copy"><b>Memory recall</b><small>This session</small></div>' +
+    '<div class="dial-head"><div class="dial-head-copy"><b>Memory recall</b></div>' +
     '<button type="button" class="wv-icon-btn x" data-act="close" aria-label="Close memory recall" title="Close memory recall">' + ICON.x + '</button></div>' +
     meterHtml() +
     '<div class="dbody">' + bodyHtml() + '</div>' +
@@ -474,7 +473,7 @@ function composerHtml(){
     chip +
     '<button type="button" class="forebrain-chip-btn"><span>⇄ 2</span></button>' +
     '<button type="button" class="wv-send" aria-label="Send">' + ICON.arrowUp + '</button>' +
-    '</div></div>';
+    ((ui.open && r > 0) ? panelHtml() : '') + '</div></div>';
 }
 
 function render(){
@@ -497,7 +496,6 @@ function render(){
     '<div class="wv-user"><div class="wv-user-bubble">Add replay protection to the billing webhook.</div></div>' +
     '<div class="wv-assistant"><span class="wv-role">Forebrain</span><p>The handler now checks the tenant-scoped dedupe table before the ledger entry is written. Only network failures use the retry budget; signature failures stop immediately.</p></div>' +
     '</div><div class="wv-composer"><div class="wv-composer-relative">' +
-    (open ? panelHtml() : '') +
     composerHtml() + '</div></div></div></div></div>';
 
   const cap = document.getElementById('caption');
@@ -506,7 +504,7 @@ function render(){
   } else if (ui.mode === 'uncited') {
     cap.innerHTML = '模型没有引用任何记忆时，只写它<b>没有引用</b>。没引用可能是没用上，也可能只是没记下来；这不是结论。';
   } else {
-    cap.innerHTML = '侧栏窄，所以先把读数收成一条线，再看列表与详情。浮层贴在输入框上方，宽度随侧栏收缩，内容在浮层内滚动，不会压住输入区。底部「Manage memory」打开扩展里的独立管理页，支持当前项目和全局记忆。';
+    cap.innerHTML = '侧栏窄，所以先把读数收成一条线，再看列表与详情。浮层紧贴 memories 按钮上方浮出，宽度随侧栏收缩，内容在浮层内滚动。底部「Manage memory」打开扩展里的独立管理页，支持当前项目和全局记忆。';
   }
 
   if (ui.focusReturn) {

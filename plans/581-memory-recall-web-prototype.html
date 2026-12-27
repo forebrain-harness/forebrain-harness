@@ -147,7 +147,7 @@ h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;le
 .composer-inner{position:relative}
 .input-card{border:1px solid var(--forebrain-divider-strong);border-radius:12px;background:var(--forebrain-surface);padding:11px 8px 8px}
 .composer-textarea{min-height:56px;padding:0 3px;font-size:14px;line-height:1.55;color:var(--forebrain-muted-text)}
-.input-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.input-footer{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .chips-left,.chips-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .forebrain-plus-btn{width:28px;height:28px;padding:0}
 .forebrain-plus-btn svg{width:16px;height:16px}
@@ -157,11 +157,10 @@ h1{margin:0;font-size:clamp(32px,4.4vw,48px);font-weight:600;line-height:1.25;le
 
 /* Read-only recall popover: opens above the composer, stays inside a narrow
    pane, and scrolls its own list instead of covering the composer. */
-.dial{position:absolute;right:0;bottom:calc(100% + 8px);width:min(420px,100%);max-height:min(64vh,460px);display:flex;flex-direction:column;background:var(--forebrain-surface);border:1px solid var(--forebrain-divider);border-radius:10px;box-shadow:var(--forebrain-shadow-pop);overflow:hidden;z-index:20;text-align:left}
+.dial{position:absolute;right:0;bottom:calc(100% + 4px);width:min(420px,100%);max-height:min(64vh,460px);display:flex;flex-direction:column;background:var(--forebrain-surface);border:1px solid var(--forebrain-divider);border-radius:10px;box-shadow:var(--forebrain-shadow-pop);overflow:hidden;z-index:20;text-align:left}
 .dial-head{flex:none;display:flex;align-items:flex-start;gap:10px;padding:12px 8px 10px 14px;border-bottom:1px solid var(--forebrain-divider)}
 .dial-head-copy{min-width:0;flex:1}
 .dial-head b{display:block;font-size:14px;font-weight:600;line-height:1.35;color:var(--forebrain-text)}
-.dial-head small{display:block;margin-top:1px;font-size:11.5px;line-height:1.35;color:var(--forebrain-muted-text)}
 .dial-head .x{flex:none}
 .meter{flex:none;padding:11px 14px;border-bottom:1px solid var(--forebrain-divider)}
 .meter-top{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
@@ -483,7 +482,7 @@ function detailHtml(){
 
 function panelHtml(){
   return '<aside class="dial" id="memory-recall-dialog" role="dialog" aria-label="Memory recall for this session" aria-modal="false">' +
-    '<div class="dial-head"><div class="dial-head-copy"><b>Memory recall</b><small>This session</small></div>' +
+    '<div class="dial-head"><div class="dial-head-copy"><b>Memory recall</b></div>' +
     '<button type="button" class="forebrain-icon-btn x" data-act="close" aria-label="Close memory recall" title="Close memory recall">' + ICON.x + '</button></div>' +
     meterHtml() +
     '<div class="dbody">' + bodyHtml() + '</div>' +
@@ -503,7 +502,7 @@ function composerHtml(){
     '<button type="button" class="forebrain-chip-btn">' + ICON.brain + '<span>high</span>' + ICON.chevronDown + '</button>' +
     chip +
     '<button type="button" class="forebrain-send" aria-label="Send">' + ICON.arrowUp + '</button>' +
-    '</div></div></div>';
+    '</div>' + ((ui.open && r > 0) ? panelHtml() : '') + '</div></div>';
 }
 
 function brandMarkHtml(){
@@ -536,7 +535,6 @@ function render(){
     '<div class="msg assistant"><span class="who">Forebrain</span><p>The handler now checks the tenant-scoped dedupe table before the ledger entry is written. Only network failures use the retry budget; signature failures stop immediately.</p></div>' +
     '</div></div>' +
     '<div class="chat-composer"><div class="composer-inner">' +
-    (open ? panelHtml() : '') +
     composerHtml() + '</div></div></main></div></div></div>';
 
   const cap = document.getElementById('caption');
@@ -545,7 +543,7 @@ function render(){
   } else if (ui.mode === 'uncited') {
     cap.innerHTML = '模型没有引用任何记忆时，只写它<b>没有引用</b>。没引用可能是没用上，也可能只是没记下来；这不是结论。';
   } else {
-    cap.innerHTML = '点开 chip 是只读的一页：召回、引用和每条的说明都在这里。浮层贴在输入框上方，宽度不超过输入框，内容在浮层内滚动。底部可以直接去项目记忆页或全局记忆页；这里没有任何编辑或删除。';
+    cap.innerHTML = '点开 chip 是只读的一页：召回、引用和每条的说明都在这里。浮层紧贴 memories 按钮上方浮出，宽度不超过输入框，内容在浮层内滚动。底部可以直接去项目记忆页或全局记忆页；这里没有任何编辑或删除。';
   }
 
   if (ui.focusReturn) {

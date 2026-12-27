@@ -361,6 +361,7 @@ h1{margin:0;font-size:26px;line-height:1.25;font-weight:650;letter-spacing:-.01e
 .tui-who{color:#A9B1A8}
 .tui-rule{height:1px;margin:0 18px 8px;background:rgba(255,255,255,.10)}
 .tui-panel{padding:0 18px}
+.tui-panel.tabbed{padding-top:10px}
 .tui-head{height:21px;padding-left:0;color:#87AFD7;font-weight:700;white-space:pre}
 .tui-tabs{display:flex;align-items:center;height:21px;white-space:pre}
 .tui-tab{padding:0;border:0;background:none;color:#5B645C;font:inherit;cursor:pointer;white-space:nowrap}
@@ -369,6 +370,8 @@ h1{margin:0;font-size:26px;line-height:1.25;font-weight:650;letter-spacing:-.01e
 .tui-gap{height:21px}
 .tui-panel-body{display:flex;flex-direction:column;height:420px;min-height:0}
 .tui-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#333A34 transparent}
+.tui-actions{flex:none;margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,.10)}
+.tui-actions-head{height:21px;white-space:pre;color:#87AFD7;font-weight:700}
 .tui-row{display:block;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .tui-row:hover .tui-main-line{color:#F0ECE0}
 .tui-line{display:block;height:21px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
@@ -464,7 +467,7 @@ h1{margin:0;font-size:26px;line-height:1.25;font-weight:650;letter-spacing:-.01e
     <div class="principle-grid">
       <div><b>只展示库内事实</b><p>路径、大小、更新时间、核心标记和正文。管理页不出现会话召回、引用率或使用状态。</p></div>
       <div><b>新建只有笔记</b><p>New note 只在当前作用域的 notes 下创建笔记；核心文件只允许编辑或清空，不提供删除按钮。</p></div>
-      <div><b>重置按作用域</b><p>项目重置不碰全局，全局重置不碰项目；TUI 的 Everything 才清全部，并默认把光标放在 Go back。</p></div>
+      <div><b>重置按作用域</b><p>项目重置不碰全局，全局重置不碰项目；TUI 的 Everything 才清全部，默认光标在影响范围最小的 This project's memories，Esc 返回。</p></div>
       <div><b>组件沿用真实规范</b><p>Web 复用现有 shell、DataTable、ForebrainModal 和 FileEditor；VS Code 复用既有 Forebrain Settings 设置页与 VS Code 主题；TUI 复用 slash 面板字形。</p></div>
     </div>
   </section>
@@ -557,15 +560,14 @@ const ui = {
   scene:'tui',
   state:'list',
   tuiScope:'project',
-  tuiListCursor:1,
+  tuiListCursor:0,
   tuiActionCursor:0,
   tuiFormCursor:0,
-  tuiResetCursor:3,
+  tuiResetCursor:0,
   tuiConfirm:null,
-  tuiConfirmCursor:1,
+  tuiConfirmCursor:0,
   tuiNotice:'',
   tuiError:'',
-  memoryOn:true,
   vsScope:'project',
   vsNoProject:false,
   query:'',
@@ -829,7 +831,7 @@ function clearTuiTransient(){
   ui.draftTitle = '';
   ui.draftBody = '';
   ui.tuiConfirm = null;
-  ui.tuiConfirmCursor = 1;
+  ui.tuiConfirmCursor = 0;
   ui.tuiError = '';
   ui.tuiFormCursor = 0;
   ui.tuiActionCursor = 0;
@@ -839,18 +841,17 @@ function enterTuiList(scope){
   clearTuiTransient();
   ui.tuiScope = scope;
   const list = entries(scope);
-  ui.tuiListCursor = list.length ? 1 : 1;
+  ui.tuiListCursor = 0;
 }
 function tuiListItems(scope, forceEmpty){
   const list = entries(scope);
   const showEmpty = forceEmpty || ui.state === 'empty' || !list.length;
   if (showEmpty) {
     return [
-      { type:'toggle', label:'Memory', desc:'Recalled memories appear in new sessions.' },
       { type:'new', label:'New note', desc:'Create a note in ' + scopeShort(scope) + ' memory.' }
     ];
   }
-  const items = [{ type:'toggle', label:'Memory', desc:'Recalled memories appear in new sessions.' }];
+  const items = [];
   list.forEach(e => items.push({ type:'entry', entry:e }));
   items.push({ type:'new', label:'New note', desc:'Create a note in ' + scopeShort(scope) + ' memory.' });
   items.push({ type:'reset', label:'Reset memory', desc:'Clear files in this scope or everywhere.' });
@@ -866,7 +867,7 @@ function enterTuiView(entry){
   ui.entryKey = key(entry);
   ui.editingKey = key(entry);
   ui.tuiConfirm = null;
-  ui.tuiConfirmCursor = 1;
+  ui.tuiConfirmCursor = 0;
   ui.tuiActionCursor = 0;
   ui.tuiNotice = '';
   ui.tuiError = '';
@@ -900,7 +901,7 @@ function enterTuiReset(scope){
   ui.editingKey = null;
   ui.entryKey = null;
   ui.draftScope = scope;
-  ui.tuiResetCursor = 3;
+  ui.tuiResetCursor = 0;
   ui.tuiError = '';
   ui.tuiNotice = '';
   ui.tuiConfirm = null;
@@ -909,7 +910,7 @@ function requestTuiDestructive(){
   const e = getEntry(ui.entryKey);
   if (!e) return;
   ui.tuiConfirm = e.core ? 'clear' : 'delete';
-  ui.tuiConfirmCursor = 1;
+  ui.tuiConfirmCursor = 0;
   ui.tuiNotice = '';
   render();
 }
@@ -926,12 +927,12 @@ function confirmTuiDestructive(){
     ui.tuiNotice = 'Deleted ' + e.path;
   }
   ui.tuiConfirm = null;
-  ui.tuiConfirmCursor = 1;
+  ui.tuiConfirmCursor = 0;
   ui.entryKey = null;
   ui.editingKey = null;
   ui.state = 'list';
   ui.tuiScope = e.scope;
-  ui.tuiListCursor = entries(e.scope).length ? 1 : 1;
+  ui.tuiListCursor = 0;
   render();
 }
 function saveTuiForm(){
@@ -962,7 +963,7 @@ function saveTuiForm(){
     ui.entryKey = null;
     ui.editingKey = null;
     ui.state = 'list';
-    ui.tuiListCursor = 1;
+    ui.tuiListCursor = 0;
     ui.draftTitle = '';
     ui.draftBody = '';
     render();
@@ -974,18 +975,16 @@ function tuiResetOptions(){
   return [
     { id:'project', label:'This project\'s memories', desc:'Clears ' + p + ' file' + (p === 1 ? '' : 's') + ' in this project. Global memory stays.' },
     { id:'global', label:'Global memory', desc:'Clears ' + g + ' global file' + (g === 1 ? '' : 's') + '. Project memory stays.' },
-    { id:'all', label:'Everything', desc:'Clears every project and global memory.' },
-    { id:'back', label:'Go back', desc:'' }
+    { id:'all', label:'Everything', desc:'Clears every project and global memory.' }
   ];
 }
 function chooseTuiReset(option){
-  if (option === 'back') { enterTuiList(ui.tuiScope); render(); return; }
   resetScope(option);
   const scope = ui.tuiScope;
   ui.state = 'list';
   clearTuiTransient();
   ui.tuiNotice = option === 'all' ? 'Memories reset.' : (option === 'project' ? 'Project memory reset.' : 'Global memory reset.');
-  ui.tuiListCursor = entries(scope).length ? 1 : 1;
+  ui.tuiListCursor = 0;
   render();
 }
 
@@ -1302,13 +1301,6 @@ function renderVs(){
 }
 
 function tuiCursor(isOn){ return isOn ? '<span class="tui-cursor">&gt;</span> ' : '  '; }
-function tuiToggleHtml(scope, idx){
-  const on = idx === ui.tuiListCursor;
-  return '<button class="tui-row" data-act="tui-toggle" data-index="' + idx + '" type="button">' +
-    '<span class="tui-line tui-main-line">' + tuiCursor(on) + '[' + (ui.memoryOn ? 'x' : ' ') + '] Memory</span>' +
-    '<span class="tui-line tui-desc">  Recalled memories appear in new sessions.</span>' +
-    '</button>';
-}
 function tuiEntryRowHtml(entry, idx){
   const on = idx === ui.tuiListCursor;
   return '<button class="tui-row" data-act="tui-row-open" data-key="' + esc(key(entry)) + '" data-index="' + idx + '" type="button">' +
@@ -1329,36 +1321,35 @@ function tuiMsgHtml(){
   return (ui.tuiNotice ? '<div class="tui-msg tui-ok">  ' + esc(ui.tuiNotice) + '</div>' : '') +
     (ui.tuiError ? '<div class="tui-msg tui-fail">  ' + esc(ui.tuiError) + '</div>' : '');
 }
-function tuiListBodyHtml(scope){
-  const forceEmpty = ui.state === 'empty';
+function tuiListRowsHtml(scope){
   const list = entries(scope);
-  const showEmpty = forceEmpty || !list.length;
+  const showEmpty = ui.state === 'empty' || !list.length;
+  let out = tuiMsgHtml();
   if (showEmpty){
-    const items = tuiListItems(scope, true);
-    let out = tuiMsgHtml();
-    out += tuiToggleHtml(scope, 0);
     out += '<div class="tui-empty">  No memory files yet</div>';
-    out += tuiActionRowHtml(items[1].label, items[1].desc, 'tui-list-action', 1, ui.tuiListCursor === 1, 'data-id="new"');
     return out;
   }
-  const items = tuiListItems(scope, false);
-  let out = tuiMsgHtml();
-  out += tuiToggleHtml(scope, 0);
-  let idx = 1;
-  list.forEach(e => {
+  list.forEach((e, idx) => {
     out += tuiEntryRowHtml(e, idx);
-    idx += 1;
-  });
-  items.slice(idx).forEach(item => {
-    if (item.type === 'new') out += tuiActionRowHtml(item.label, item.desc, 'tui-list-action', idx, ui.tuiListCursor === idx, 'data-id="new"');
-    else if (item.type === 'reset') out += tuiActionRowHtml(item.label, item.desc, 'tui-reset', idx, ui.tuiListCursor === idx);
-    idx += 1;
   });
   return out;
 }
+function tuiListActionsHtml(scope){
+  const list = entries(scope);
+  const showEmpty = ui.state === 'empty' || !list.length;
+  const items = tuiListItems(scope, showEmpty);
+  const start = showEmpty ? 0 : list.length;
+  let out = '<div class="tui-actions"><div class="tui-actions-head">  Actions</div>';
+  items.slice(start).forEach((item, i) => {
+    const idx = start + i;
+    if (item.type === 'new') out += tuiActionRowHtml(item.label, item.desc, 'tui-list-action', idx, ui.tuiListCursor === idx, 'data-id="new"');
+    else if (item.type === 'reset') out += tuiActionRowHtml(item.label, item.desc, 'tui-reset', idx, ui.tuiListCursor === idx);
+  });
+  return out + '</div>';
+}
 function tuiViewBodyHtml(){
   const e = getEntry(ui.entryKey);
-  if (!e) return tuiListBodyHtml(ui.tuiScope);
+  if (!e) return tuiListRowsHtml(ui.tuiScope);
   let out = tuiMsgHtml();
   out += '<div class="tui-detail-title">  ' + esc(e.path) + (e.core ? ' [core]' : '') + '</div>';
   out += '<div class="tui-detail-meta">  ' + esc(scopeLabel(e.scope)) + '  ' + fmtSize(e.size) + '  updated ' + esc(e.updated) + '</div>';
@@ -1376,8 +1367,7 @@ function tuiViewBodyHtml(){
     out += '<div class="tui-confirm-q">  ' + (e.core ? 'Clear content of this file?' : 'Delete this note?') + '</div>';
     out += '<div class="tui-confirm-sub">  This cannot be undone.</div>';
     const items = [
-      { id:'destructive', label:e.core ? 'Clear content' : 'Delete note' },
-      { id:'back', label:'Back' }
+      { id:'destructive', label:e.core ? 'Clear content' : 'Delete note' }
     ];
     items.forEach((it, i) => {
       out += '<button class="tui-row" data-act="tui-confirm" data-id="' + it.id + '" data-index="' + i + '" type="button">' +
@@ -1386,8 +1376,7 @@ function tuiViewBodyHtml(){
   } else {
     const actions = [
       { id:'edit', label:'Edit' },
-      { id:'destructive', label:e.core ? 'Clear content' : 'Delete note' },
-      { id:'back', label:'Back' }
+      { id:'destructive', label:e.core ? 'Clear content' : 'Delete note' }
     ];
     actions.forEach((it, i) => {
       out += '<button class="tui-row" data-act="tui-action" data-id="' + it.id + '" data-index="' + i + '" type="button">' +
@@ -1399,7 +1388,7 @@ function tuiViewBodyHtml(){
 function tuiEditorBodyHtml(){
   const isNew = ui.state === 'new';
   const e = isNew ? null : getEntry(ui.editingKey);
-  if (!isNew && !e) return tuiListBodyHtml(ui.tuiScope);
+  if (!isNew && !e) return tuiListRowsHtml(ui.tuiScope);
   const scope = isNew ? (ui.draftScope || ui.tuiScope) : e.scope;
   let out = tuiMsgHtml();
   if (isNew){
@@ -1415,7 +1404,7 @@ function tuiEditorBodyHtml(){
     out += '<div class="tui-field"><div class="tui-field-label">  Content</div><textarea class="tui-textarea" data-field="body" placeholder="Write what is worth remembering…" aria-label="Content">' + esc(ui.draftBody) + '</textarea></div>';
   }
   out += '<div class="tui-blank"></div>';
-  const actions = [{ id:'save', label:'Save' }, { id:'back', label:'Back' }];
+  const actions = [{ id:'save', label:'Save' }];
   actions.forEach((it, i) => {
     out += '<button class="tui-row" data-act="tui-form-action" data-id="' + it.id + '" data-index="' + i + '" type="button">' +
       '<span class="tui-line tui-main-line">' + tuiCursor(ui.tuiFormCursor === i) + it.label + '</span></button>';
@@ -1424,7 +1413,6 @@ function tuiEditorBodyHtml(){
 }
 function tuiResetBodyHtml(){
  	let out = tuiMsgHtml();
-  out += '<div class="tui-reset-title">  Reset memories</div>';
   out += '<div class="tui-reset-desc">  Choose what to clear. This cannot be undone.</div>';
   out += '<div class="tui-blank"></div>';
   tuiResetOptions().forEach((o, i) => {
@@ -1438,19 +1426,21 @@ function renderTui(){
   const showEmpty = ui.state === 'empty' || (ui.state === 'list' && !list.length);
   const counterProject = visibleEntries('project').length;
   const counterGlobal = visibleEntries('global').length;
-  const title = ui.state === 'clear' ? 'Reset memories' : 'Memories';
+  const title = ui.state === 'clear' ? 'Reset memories' : '';
   const tabs = ui.state === 'clear' ? '' :
     '<div class="tui-tabs"><span>  </span>' +
       '<button class="tui-tab' + (scope === 'project' ? ' on' : '') + '" data-act="tui-scope" data-id="project" type="button">Project ' + counterProject + '</button>' +
       '<span class="tui-tab-gap">  </span>' +
       '<button class="tui-tab' + (scope === 'global' ? ' on' : '') + '" data-act="tui-scope" data-id="global" type="button">Global ' + counterGlobal + '</button>' +
     '</div>';
+  const headHtml = title ? '<div class="tui-head">  ' + title + '</div>' : '';
   let body = '';
   let hint = '';
+  let actionsHtml = '';
   if (ui.state === 'view'){
     body = tuiViewBodyHtml();
     hint = ui.tuiConfirm
-      ? '↑/↓ to navigate enter to confirm esc to go back'
+      ? 'enter to confirm esc to go back'
       : '↑/↓ to navigate enter to choose esc to go back';
   } else if (ui.state === 'new' || ui.state === 'edit'){
     body = tuiEditorBodyHtml();
@@ -1459,11 +1449,13 @@ function renderTui(){
     body = tuiResetBodyHtml();
     hint = '↑/↓ to navigate enter to confirm esc to go back';
   } else if (showEmpty){
-    body = tuiListBodyHtml(scope);
+    body = tuiListRowsHtml(scope);
+    actionsHtml = tuiListActionsHtml(scope);
     hint = 'tab to switch enter to create esc to close';
   } else {
-    body = tuiListBodyHtml(scope);
-    hint = '↑/↓ to navigate enter to open space to toggle tab to switch esc to close';
+    body = tuiListRowsHtml(scope);
+    actionsHtml = tuiListActionsHtml(scope);
+    hint = '↑/↓ to navigate enter to open tab to switch esc to close';
   }
   return '<div class="tui-frame">' +
     '<div class="tui-bar"><span class="tui-bar-title">forebrain / atlas-billing</span><span>/memories</span></div>' +
@@ -1471,9 +1463,9 @@ function renderTui(){
       '<div class="tui-conv"><div class="tui-conv-line"><span class="tui-who">you</span> Review the billing webhook retry path.</div>' +
       '<div class="tui-conv-line"><span class="tui-who">forebrain</span> The handler checks the tenant-scoped dedupe table before writing the ledger entry.</div></div>' +
       '<div class="tui-rule"></div>' +
-      '<div class="tui-panel">' +
-        '<div class="tui-head">  ' + title + '</div>' + tabs + '<div class="tui-gap"></div>' +
-        '<div class="tui-panel-body"><div class="tui-scroll">' + body + '</div><div class="tui-hint">  ' + hint + '</div></div>' +
+      '<div class="tui-panel' + (tabs ? ' tabbed' : '') + '">' +
+        headHtml + tabs + '<div class="tui-gap"></div>' +
+        '<div class="tui-panel-body"><div class="tui-scroll">' + body + '</div>' + actionsHtml + '<div class="tui-hint">  ' + hint + '</div></div>' +
       '</div>' +
     '</div></div>' +
     '</div>';
@@ -1481,11 +1473,11 @@ function renderTui(){
 
 function captionText(){
   if (ui.scene === 'tui'){
-    if (ui.state === 'view') return '<b>TUI 查看</b>：只展示路径、大小、更新时间与正文行号。核心文件可编辑或清空，笔记可编辑或删除；销毁动作把光标默认放在 <b>Back</b>。';
+    if (ui.state === 'view') return '<b>TUI 查看</b>：只展示路径、大小、更新时间与正文行号。核心文件可编辑或清空，笔记可编辑或删除；销毁动作需要单独确认，Esc 返回。';
     if (ui.state === 'edit' || ui.state === 'new') return '<b>TUI 编辑</b>：新建只创建笔记并保存到当前范围；编辑保留核心文件，清空正文与清空内容等价，但核心文件不提供删除。';
-    if (ui.state === 'clear') return '<b>TUI 重置</b>：面板内直接选择项目、全局或 Everything，默认光标在 <b>Go back</b>；重置前不会顺手清掉另一侧。';
+    if (ui.state === 'clear') return '<b>TUI 重置</b>：面板内直接选择项目、全局或 Everything，默认光标在 <b>This project\'s memories</b>，Esc 返回；重置前不会顺手清掉另一侧。';
     if (ui.state === 'empty') return '<b>TUI 空库</b>：当前范围没有文件时仍保留新建入口，不混入其他范围的数据。';
-    return '<b>TUI /memories</b>：沿用 slash 面板的字形与配色，标题和 tab 缩进两格，光标是蓝色 <b>&gt;</b>，勾选用 <b>[x]</b>。列表只有库内文件、新建和重置，不显示会话召回状态。';
+    return '<b>TUI /memories</b>：沿用 <b>/config</b>、<b>/skills</b> 主面板的样式，有标签页时不再显示标题，tab 栏就是头部并缩进两格，光标是蓝色 <b>&gt;</b>。滚动列表只展示当前范围的记忆文件，新建和重置固定在下方独立的 <b>Actions</b> 区，不混进文件列表；不显示会话召回状态，记忆总开关在 <b>/config</b> 的 Feature switches 里。';
   }
   if (ui.scene === 'vscode'){
     if (ui.state === 'noproject' || (ui.vsNoProject && ui.state === 'list')) return '<b>VS Code 无项目</b>：复用设置页内容区，顶部用原生提示条说明只显示全局记忆；隐藏项目/全局切换，避免把全局数据当作项目作用域。';
@@ -1562,7 +1554,7 @@ function setScene(scene){
   clearTuiTransient();
   if (scene === 'tui'){
     ui.tuiScope = visibleEntries('project').length ? 'project' : 'global';
-    ui.tuiListCursor = 1;
+    ui.tuiListCursor = 0;
   } else if (scene === 'vscode'){
     ui.vsScope = visibleEntries('project').length ? 'project' : 'global';
   }
@@ -1576,7 +1568,7 @@ function setTuiScope(scope){
   ui.tuiError = '';
   closeModals();
   clearTuiTransient();
-  ui.tuiListCursor = 1;
+  ui.tuiListCursor = 0;
   render();
 }
 function setState(state){
@@ -1601,7 +1593,7 @@ function setState(state){
     const scope = ui.tuiScope;
     ui.state = state;
     if (state === 'list'){
-      ui.tuiListCursor = 1;
+      ui.tuiListCursor = 0;
     } else if (state === 'view'){
       const list = entries(scope);
       if (list.length) enterTuiView(list[0]); else ui.state = 'empty';
@@ -1614,7 +1606,7 @@ function setState(state){
       enterTuiReset(scope);
     } else if (state === 'empty'){
       ui.state = 'empty';
-      ui.tuiListCursor = 1;
+      ui.tuiListCursor = 0;
     }
     render();
     return;
@@ -1759,11 +1751,6 @@ stageEl.addEventListener('click', e => {
   }
   if (act === 'vs-clear-query'){ ui.query = ''; ui.notice = ''; render(); return; }
   if (act === 'vs-close'){ closeModalUi(); return; }
-  if (act === 'tui-toggle'){
-    ui.memoryOn = !ui.memoryOn;
-    render();
-    return;
-  }
   if (act === 'tui-scope'){
     setTuiScope(el.dataset.id);
     return;
@@ -1771,7 +1758,7 @@ stageEl.addEventListener('click', e => {
   if (act === 'tui-row-open'){
     const en = getEntry(el.dataset.key);
     if (!en) return;
-    if (el.dataset.index) ui.tuiListCursor = parseInt(el.dataset.index, 10) || 1;
+    if (el.dataset.index !== undefined) ui.tuiListCursor = parseInt(el.dataset.index, 10) || 0;
     enterTuiView(en);
     render();
     return;
@@ -1796,26 +1783,16 @@ stageEl.addEventListener('click', e => {
     } else if (id === 'destructive'){
       requestTuiDestructive();
       return;
-    } else if (id === 'back'){
-      ui.state = 'list';
-      clearTuiTransient();
-      ui.tuiListCursor = 1;
     }
     render();
     return;
   }
   if (act === 'tui-confirm'){
     if (el.dataset.id === 'destructive') confirmTuiDestructive();
-    else {
-      ui.tuiConfirm = null;
-      ui.tuiConfirmCursor = 1;
-      render();
-    }
     return;
   }
   if (act === 'tui-form-action'){
     if (el.dataset.id === 'save') saveTuiForm();
-    else { enterTuiList(ui.tuiScope); render(); }
     return;
   }
   if (act === 'tui-reset-choose'){
@@ -1847,11 +1824,11 @@ document.addEventListener('keydown', e => {
       if (ui.state === 'view'){
         if (ui.tuiConfirm){
           ui.tuiConfirm = null;
-          ui.tuiConfirmCursor = 1;
+          ui.tuiConfirmCursor = 0;
         } else {
           ui.state = 'list';
           clearTuiTransient();
-          ui.tuiListCursor = 1;
+          ui.tuiListCursor = 0;
         }
         e.preventDefault();
         render();
@@ -1900,18 +1877,11 @@ document.addEventListener('keydown', e => {
       render();
       return;
     }
-    if (e.key === ' '){
-      e.preventDefault();
-      const item = items[ui.tuiListCursor];
-      if (item && item.type === 'toggle'){ ui.memoryOn = !ui.memoryOn; render(); }
-      return;
-    }
     if (e.key === 'Enter'){
       e.preventDefault();
       const item = items[ui.tuiListCursor];
       if (!item) return;
-      if (item.type === 'toggle'){ ui.memoryOn = !ui.memoryOn; render(); }
-      else if (item.type === 'entry'){ enterTuiView(item.entry); render(); }
+      if (item.type === 'entry'){ enterTuiView(item.entry); render(); }
       else if (item.type === 'new'){ enterTuiNew(ui.tuiScope); render(); }
       else if (item.type === 'reset'){ enterTuiReset(ui.tuiScope); render(); }
       return;
@@ -1924,51 +1894,32 @@ document.addEventListener('keydown', e => {
     const en = getEntry(ui.entryKey);
     if (!en) return;
     if (ui.tuiConfirm){
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown'){
+      if (e.key === 'Enter'){
         e.preventDefault();
-        ui.tuiConfirmCursor = ui.tuiConfirmCursor === 1 ? 0 : 1;
-        render();
-      } else if (e.key === 'Enter'){
-        e.preventDefault();
-        if (ui.tuiConfirmCursor === 0) confirmTuiDestructive();
-        else { ui.tuiConfirm = null; ui.tuiConfirmCursor = 1; render(); }
+        confirmTuiDestructive();
       }
       return;
     }
-    if (e.key === 'ArrowUp'){
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown'){
       e.preventDefault();
-      ui.tuiActionCursor = (ui.tuiActionCursor + 2) % 3;
-      render();
-      return;
-    }
-    if (e.key === 'ArrowDown'){
-      e.preventDefault();
-      ui.tuiActionCursor = (ui.tuiActionCursor + 1) % 3;
+      ui.tuiActionCursor = (ui.tuiActionCursor + 1) % 2;
       render();
       return;
     }
     if (e.key === 'Enter'){
       e.preventDefault();
-      const id = ['edit','destructive','back'][ui.tuiActionCursor];
+      const id = ['edit','destructive'][ui.tuiActionCursor];
       if (id === 'edit'){ enterTuiEdit(en); render(); }
       else if (id === 'destructive'){ requestTuiDestructive(); }
-      else { ui.state = 'list'; clearTuiTransient(); ui.tuiListCursor = 1; render(); }
       return;
     }
     if (e.key === 'e'){ e.preventDefault(); enterTuiEdit(en); render(); return; }
     return;
   }
   if (ui.state === 'new' || ui.state === 'edit'){
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown'){
-      e.preventDefault();
-      ui.tuiFormCursor = ui.tuiFormCursor === 0 ? 1 : 0;
-      render();
-      return;
-    }
     if (e.key === 'Enter'){
       e.preventDefault();
-      if (ui.tuiFormCursor === 0) saveTuiForm();
-      else { enterTuiList(ui.tuiScope); render(); }
+      saveTuiForm();
       return;
     }
     return;
@@ -1976,13 +1927,13 @@ document.addEventListener('keydown', e => {
   if (ui.state === 'clear'){
     if (e.key === 'ArrowUp'){
       e.preventDefault();
-      ui.tuiResetCursor = (ui.tuiResetCursor + 3) % 4;
+      ui.tuiResetCursor = (ui.tuiResetCursor + 2) % 3;
       render();
       return;
     }
     if (e.key === 'ArrowDown'){
       e.preventDefault();
-      ui.tuiResetCursor = (ui.tuiResetCursor + 1) % 4;
+      ui.tuiResetCursor = (ui.tuiResetCursor + 1) % 3;
       render();
       return;
     }
@@ -2021,8 +1972,8 @@ document.addEventListener('keydown', e => {
       } else ui.state = 'empty';
     } else if (ui.state === 'new') enterTuiNew(ui.tuiScope);
     else if (ui.state === 'clear') enterTuiReset(ui.tuiScope);
-    else if (ui.state === 'empty') ui.tuiListCursor = 1;
-    else { ui.state = 'list'; ui.tuiListCursor = 1; }
+    else if (ui.state === 'empty') ui.tuiListCursor = 0;
+    else { ui.state = 'list'; ui.tuiListCursor = 0; }
   } else if (ui.scene === 'vscode'){
     if (ui.state === 'noproject'){
       ui.vsScope = 'global';
