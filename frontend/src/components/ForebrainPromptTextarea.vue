@@ -309,6 +309,10 @@ onBeforeUnmount(() => {
   uploadedPreviews.value = {}
   attResize?.disconnect()
   attResize = null
+  if (chipFitRaf) cancelAnimationFrame(chipFitRaf)
+  chipFitRaf = 0
+  chipFitResize?.disconnect()
+  chipFitResize = null
 })
 
 /** One chip in the composer's attachment row, in display order. */
@@ -516,6 +520,13 @@ const editingSlashStart = computed(() => {
   const p = parseSlash(textInput.value, cursorPos.value)
   return p ? p.start : -1
 })
+// Skill tokens whose pill would reach the mirror's clipped right edge (or
+// cross its left edge) render as full raw "/name" text instead of a clipped
+// pill; resets on text or width changes and re-measures.
+const hiddenChipStarts = ref<number[]>([])
+let chipFitRaf = 0
+let chipFitResize: ResizeObserver | null = null
+
 const skillSegments = computed(() => {
   const text = textInput.value
   const segments: Array<
@@ -531,7 +542,7 @@ const skillSegments = computed(() => {
       end: span.end,
       raw: span.raw,
       name: span.name,
-      editing: span.start === editingSlashStart.value,
+      editing: span.start === editingSlashStart.value || hiddenChipStarts.value.includes(span.start),
     })
     last = span.end
   }
@@ -548,9 +559,63 @@ function syncMirrorScroll() {
   }
 }
 
+// Read-only fit check: pills stay pure-CSS positioned inside the mirror's
+// normal inline flow, so falling back to raw text leaves layout unchanged.
+function syncChipFit() {
+  const mirror = mirrorRef.value
+  if (!mirror || !showSkillMirror.value) return
+  const mr = mirror.getBoundingClientRect()
+  const mcs = getComputedStyle(mirror)
+  const innerLeft = mr.left + (parseFloat(mcs.paddingLeft) || 0)
+  const innerRight = mr.right - (parseFloat(mcs.paddingRight) || 0)
+  // Zero inner width means no layout is available (e.g. jsdom): do not hide.
+  if (innerRight - innerLeft <= 0) return
+
+  const failing = new Set<number>()
+  for (const el of mirror.querySelectorAll<HTMLElement>('.composer-skill-token[data-start]')) {
+    const pill = el.querySelector<HTMLElement>('.composer-skill-chip')
+    const start = Number(el.dataset.start)
+    if (!pill || !Number.isFinite(start)) continue
+    const cr = pill.getBoundingClientRect()
+    if (cr.right > innerRight - 4 || cr.left < innerLeft - 1) failing.add(start)
+  }
+  const current = hiddenChipStarts.value
+  if (failing.size !== current.length || current.some((start) => !failing.has(start))) {
+    hiddenChipStarts.value = Array.from(failing).sort((a, b) => a - b)
+  }
+}
+
+function scheduleChipFit() {
+  void nextTick(() => {
+    if (chipFitRaf) cancelAnimationFrame(chipFitRaf)
+    chipFitRaf = requestAnimationFrame(() => {
+      chipFitRaf = 0
+      syncChipFit()
+    })
+  })
+}
+
+watch([showSkillMirror, skillChipSpansForText], () => {
+  hiddenChipStarts.value = []
+  scheduleChipFit()
+})
+
+watch(textareaRef, (el, previous) => {
+  if (previous) chipFitResize?.unobserve(previous)
+  if (!el) return
+  if (typeof ResizeObserver !== 'undefined') {
+    chipFitResize ??= new ResizeObserver(() => {
+      hiddenChipStarts.value = []
+      scheduleChipFit()
+    })
+    chipFitResize.observe(el)
+  }
+})
+
 onMounted(() => {
   void nextTick(measureAttachments)
   void loadSkillCatalog()
+  scheduleChipFit()
 })
 
 /** Put the caret in the composer, for a caller that has just moved the reader's
@@ -1181,7 +1246,7 @@ function onRootRowClick(e: MouseEvent) {
       aria-hidden="true"
       data-testid="composer-skill-mirror"
       class="composer-skill-mirror pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-3 py-3 text-base md:text-sm"
-    ><template v-for="(seg, i) in skillSegments" :key="`${i}-${seg.start ?? 0}`"><span v-if="seg.kind === 'text'" class="composer-skill-text">{{ seg.text }}</span><span v-else-if="seg.editing" class="composer-skill-text">{{ seg.raw }}</span><span v-else class="composer-skill-token" :data-skill="seg.name" data-testid="composer-skill-chip"><span class="composer-skill-raw">{{ seg.raw }}</span><span class="composer-skill-chip"><span class="composer-skill-chip-name">{{ seg.name }}</span></span></span></template></div>
+    ><template v-for="(seg, i) in skillSegments" :key="`${i}-${seg.start ?? 0}`"><span v-if="seg.kind === 'text'" class="composer-skill-text">{{ seg.text }}</span><span v-else-if="seg.editing" class="composer-skill-text">{{ seg.raw }}</span><span v-else class="composer-skill-token" :data-skill="seg.name" :data-start="seg.start" data-testid="composer-skill-chip"><span class="composer-skill-raw">{{ seg.raw }}</span><span class="composer-skill-chip"><span class="composer-skill-chip-name">{{ seg.name }}</span></span></span></template></div>
     <!-- No `leading-normal` beside `text-base … md:text-sm`: in Tailwind v4 a
          leading-* utility sets `--tw-leading`, which every text-* utility reads,
          so it would beat `md:text-sm`'s 20px line-height (v3's late-emitted
@@ -1361,23 +1426,20 @@ function onRootRowClick(e: MouseEvent) {
 .composer-skill-text { white-space: pre-wrap; }
 .composer-skill-token {
   position: relative;
-  display: inline-block;
-  white-space: pre;
-  vertical-align: baseline;
+  white-space: inherit;
 }
 .composer-skill-raw { visibility: hidden; }
 /* Full skill name, never ellipsized or clipped (owner 2026-12-27: "技能名无论长短
-   必须完整显示"). The hidden .composer-skill-raw span alone owns line layout, so
-   chip width never shifts wrapping or the native caret. The pill sizes to its
-   own label (width: max-content, no overflow:hidden / text-overflow) and is
-   centered over the hidden token; at 0.88em / 600 weight it fits within /name's
-   own width, and carrying no icon keeps even 1-letter names from overhanging
-   adjacent glyphs. */
+   必须完整显示"). The hidden .composer-skill-raw span alone owns line layout and
+   wraps with the textarea, so chip width never shifts wrapping or the caret. The
+   pill sizes to its own label (width: max-content, no overflow:hidden /
+   text-overflow) at the start of the token's first line; if a pill would exceed
+   the mirror's inner width it falls back to full raw text via syncChipFit. */
 .composer-skill-chip {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  top: 0.14em;
+  left: 0;
+  transform: none;
   display: flex;
   align-items: center;
   justify-content: center;

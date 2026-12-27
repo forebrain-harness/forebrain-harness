@@ -561,13 +561,22 @@ describe('ForebrainPromptTextarea', () => {
 
       // Vitest jsdom does not inject SFC <style scoped> sheets by default, so
       // assert the exact stylesheet rules deterministically from raw source.
+      const tokenCss = cssRuleBody('.composer-skill-token')
+      expect(tokenCss).toContain('position: relative')
+      expect(tokenCss).toContain('white-space: inherit')
+      expect(tokenCss).not.toContain('white-space: pre')
+      expect(tokenCss).not.toContain('display: inline-block')
+
       const chipCss = cssRuleBody('.composer-skill-chip')
       expect(chipCss).toContain('width: max-content')
       expect(chipCss).toContain('max-width: none')
       expect(chipCss).not.toMatch(/overflow\s*:\s*hidden/)
       expect(chipCss).not.toContain('text-overflow')
-      expect(chipCss).toContain('left: 50%')
-      expect(chipCss).toContain('transform: translate(-50%, -50%)')
+      expect(chipCss).toContain('left: 0')
+      expect(chipCss).toContain('top: 0.14em')
+      expect(chipCss).toContain('transform: none')
+      expect(chipCss).not.toContain('translate(')
+      expect(chipCss).not.toContain('left: 50%')
       expect(chipCss).toContain('height: 1.3em')
       expect(chipCss).toContain('font-size: 0.88em')
       expect(chipCss).toContain('padding: 0 0.16em')
@@ -595,6 +604,92 @@ describe('ForebrainPromptTextarea', () => {
       expect(textarea.classes()).toContain('composer-mirroring')
       wrapper.unmount()
     } finally {
+      list.mockRestore()
+    }
+  })
+
+  it('falls back to full raw text, never a clipped pill, when a pill would exceed the mirror inner width', async () => {
+    const longName = 'l' + 'ongname'.repeat(20)
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: [chipSkillRecord('a'), chipSkillRecord(longName)],
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+
+    const resizeInstances: Array<{ cb: ResizeObserverCallback; elements: Element[] }> = []
+    class FakeResizeObserver {
+      private entry: { cb: ResizeObserverCallback; elements: Element[] }
+      constructor(cb: ResizeObserverCallback) {
+        this.entry = { cb, elements: [] }
+        resizeInstances.push(this.entry)
+      }
+      observe(el: Element) { this.entry.elements.push(el) }
+      unobserve(el: Element) {
+        this.entry.elements = this.entry.elements.filter((item) => item !== el)
+      }
+      disconnect() { this.entry.elements = [] }
+    }
+    const globals = globalThis as unknown as { ResizeObserver?: unknown }
+    const originalResizeObserver = globals.ResizeObserver
+    globals.ResizeObserver = FakeResizeObserver
+
+    let mirrorRight = 200
+    const rect = (left: number, right: number): DOMRect => ({
+      left, right, width: right - left, top: 0, bottom: 20, height: 20, x: left, y: 0,
+      toJSON: () => ({}),
+    })
+    const rectSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-testid') === 'composer-skill-mirror') {
+        return rect(0, mirrorRight)
+      }
+      if (this.classList.contains('composer-skill-chip')) {
+        const width = this.textContent === 'a' ? 120 : 600
+        return rect(40, 40 + width)
+      }
+      return rect(0, 0)
+    })
+
+    try {
+      const { wrapper, composer, context } = mountComposer()
+      const original = '看 /a 和 /' + longName + ' 结束'
+      context().setTextInput(original)
+      await nextTick()
+      const area = composer.find('textarea').element as HTMLTextAreaElement
+      area.setSelectionRange(0, 0)
+      await composer.find('textarea').trigger('input')
+
+      // Inner width 200: 'a' pill (40..160) fits, long pill (40..640) would clip.
+      await vi.waitFor(() => {
+        const mirror = composer.find('[data-testid="composer-skill-mirror"]')
+        expect(mirror.exists()).toBe(true)
+        expect(composer.findAll('[data-testid="composer-skill-chip"]').map((chip) => chip.attributes('data-skill'))).toEqual(['a'])
+        expect(mirror.findAll('.composer-skill-text').map((el) => el.text())).toContain(`/${longName}`)
+      })
+
+      const mirror = composer.get('[data-testid="composer-skill-mirror"]')
+      expect(mirror.findAll('[data-testid="composer-skill-chip"]')).toHaveLength(1)
+      const rawSpan = mirror.findAll('.composer-skill-text').find((el) => el.text() === `/${longName}`)!
+      expect(rawSpan.element.textContent).toBe(`/${longName}`)
+      expect(rawSpan.element.textContent!.length).toBe(longName.length + 1)
+      expect(mirror.text()).not.toContain('…')
+      expect(area.value).toBe(original)
+      expect(context().textInput.value).toBe(original)
+
+      // After settle, no further re-renders flip chips (no update loop).
+      const settledHtml = composer.html()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(composer.html()).toBe(settledHtml)
+
+      // Growing the composer width brings the long-name chip back once it fits.
+      mirrorRight = 800
+      for (const entry of resizeInstances) entry.cb([] as ResizeObserverEntry[], {} as ResizeObserver)
+      await vi.waitFor(() => {
+        expect(composer.findAll('[data-testid="composer-skill-chip"]').map((chip) => chip.attributes('data-skill'))).toEqual(['a', longName])
+      })
+      expect(area.value).toBe(original)
+      wrapper.unmount()
+    } finally {
+      rectSpy.mockRestore()
+      if (originalResizeObserver === undefined) delete globals.ResizeObserver
+      else globals.ResizeObserver = originalResizeObserver
       list.mockRestore()
     }
   })
