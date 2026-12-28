@@ -26,6 +26,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSessionOutputRateReplaySeeding(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+	sessions := state.NewSessionStore(db, "main")
+	runs := &state.RunStore{DB: db}
+	session := sessionEnv{Home: home, SQL: db, SessStore: sessions, RunSvc: runs}.session()
+
+	require.NoError(t, sessions.Ensure(ctx, "s-rate-a", "s-rate-a"))
+	require.NoError(t, sessions.Ensure(ctx, "s-rate-b", "s-rate-b"))
+	_, err = sessions.Append(ctx, "s-rate-a", "assistant", "answer in A")
+	require.NoError(t, err)
+	_, err = sessions.Append(ctx, "s-rate-b", "assistant", "answer in B")
+	require.NoError(t, err)
+
+	runA, err := runs.CreateRun(ctx, "s-rate-a", "turn A")
+	require.NoError(t, err)
+	out := int64(184)
+	require.NoError(t, runs.InsertLLMAttempt(ctx, state.LLMAttempt{
+		RunID: runA.ID, Call: 1, Attempt: 1, ElapsedMs: 10000, OutputTokens: &out, Outcome: state.LLMAttemptSuccess,
+	}))
+	require.Equal(t, 18.4, state.OutputTokensPerSecond(184, 10000))
+
+	var outBuf bytes.Buffer
+	renderer := NewRenderer(&outBuf, &outBuf)
+	renderer.viewportMode = true
+	cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
+
+	// Session A re-seeds a stale reading from the projection.
+	renderer.SetSessionOutputRate(77.7)
+	cmds.replaySession("s-rate-a", nil)
+	require.Equal(t, 18.4, renderer.SessionOutputRate())
+
+	// A session with no measured reading clears the stale one.
+	renderer.SetSessionOutputRate(77.7)
+	cmds.replaySession("s-rate-b", nil)
+	require.Zero(t, renderer.SessionOutputRate())
+
+	// Switching back to A restores its reading even if composer stats are absent.
+	renderer.SetSessionOutputRate(0)
+	cmds.replaySession("s-rate-a", nil)
+	require.Equal(t, 18.4, renderer.SessionOutputRate())
+}
+
 type stubSelector struct {
 	selectValue   string
 	selectOK      bool

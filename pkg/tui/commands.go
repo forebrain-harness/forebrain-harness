@@ -181,6 +181,7 @@ func (c *commandController) replaySession(sessionID string, note func(messages i
 	} else if stats := c.session.SurfaceComposerTokenStats(sid, state.TokenCountFromLastAPIResponse(activeTurns)); stats.Active {
 		c.renderer.SetComposerTokenStats("", stats)
 	}
+	c.renderer.SetSessionOutputRate(measuredSessionOutputRate(c.session, sid))
 	if note != nil {
 		if frame := note(len(turns)); frame != nil {
 			c.renderer.RenderFrame(*frame)

@@ -27,6 +27,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSessionOutputRatePublishRunEvent(t *testing.T) {
+	s := &ChatSession{cards: testStepCards}
+	defer s.Close()
+	got := make(chan any, 4)
+	s.PrependUINotify(func(msg any) { got <- msg })
+
+	err := s.publishRunEvent(context.Background(), event.NewRunEvent("evt-rate-1", "run-1", "session-1", event.RunEventSessionRate, event.SessionRatePayload{
+		CompletionTokens: 100, LLMMs: 5435, OutputTokensPerSecond: 18.4,
+	}, time.Now()))
+	require.NoError(t, err)
+
+	select {
+	case raw := <-got:
+		m, ok := raw.(SessionRateUpdatedMsg)
+		require.True(t, ok, "message = %#v", raw)
+		require.Equal(t, "run-1", m.RunID)
+		require.Equal(t, 18.4, m.Rate)
+	case <-time.After(2 * time.Second):
+		t.Fatal("session rate message was not delivered")
+	}
+
+	// A zero or negative reading is no reading and publishes nothing.
+	err = s.publishRunEvent(context.Background(), event.NewRunEvent("evt-rate-0", "run-1", "session-1", event.RunEventSessionRate, event.SessionRatePayload{
+		CompletionTokens: 10, LLMMs: 5000, OutputTokensPerSecond: 0,
+	}, time.Now()))
+	require.NoError(t, err)
+	select {
+	case msg := <-got:
+		t.Fatalf("unexpected message for zero rate: %#v", msg)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 // mcpFailureRecord is one server's failed startup as the registry reports it.
 func mcpFailureRecord(name, text string) mcp.ServerRecord {
 	return mcp.ServerRecord{

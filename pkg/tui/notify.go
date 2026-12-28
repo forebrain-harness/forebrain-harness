@@ -473,6 +473,13 @@ type TokenBudgetUpdatedMsg struct {
 	AutoCompactThreshold int
 }
 
+// SessionRateUpdatedMsg carries the engine's current-session output-rate
+// reading (already rounded to one decimal) for the conversation footer.
+type SessionRateUpdatedMsg struct {
+	RunID string
+	Rate  float64
+}
+
 type PlanUpdatedMsg struct {
 	Payload event.PlanUpdatedPayload
 }
@@ -1141,6 +1148,11 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 		var p event.TokenBudgetUpdatedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
 			s.notifyUIForSession(evt.SessionID, tokenBudgetMsgFromPayload(p))
+		}
+	case event.RunEventSessionRate:
+		var p event.SessionRatePayload
+		if json.Unmarshal(evt.Payload, &p) == nil && p.OutputTokensPerSecond > 0 {
+			s.notifyUIForSession(evt.SessionID, SessionRateUpdatedMsg{RunID: evt.RunID, Rate: p.OutputTokensPerSecond})
 		}
 	// Both approval branches below are replay-and-subagent only: their guard
 	// stays. A conversation approval never reaches them, because the live

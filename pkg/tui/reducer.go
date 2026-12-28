@@ -247,6 +247,9 @@ type EventResult struct {
 	// conversation's own, a roster key for a subagent's). The caller routes
 	// the stats to that view's footer.
 	ComposerTokenStatsAgent string
+	// SessionOutputRate is the current session's output rate in tok/s from a
+	// session_rate_updated message; nil when the message carried none.
+	SessionOutputRate *float64
 }
 
 // composerTokenStatsFromBudget is the footer's reading of a budget: how much
@@ -1973,6 +1976,12 @@ func (r *Reducer) Reduce(msg any) EventResult {
 		// belongs to that subagent's view footer, never to the conversation's.
 		stats := composerTokenStatsFromBudget(m)
 		return EventResult{ComposerTokenStats: &stats, ComposerTokenStatsAgent: strings.TrimSpace(m.AgentID)}
+	case SessionRateUpdatedMsg:
+		if !(m.Rate > 0) {
+			return EventResult{}
+		}
+		rate := m.Rate
+		return EventResult{SessionOutputRate: &rate}
 	case PlanUpdatedMsg:
 		// A subagent's plan is its own: it belongs in that subagent's view, its
 		// progress belongs on that view's working line, and the composer's
@@ -4703,6 +4712,16 @@ func (r *Renderer) composerFooterLine(termWidth int) (text string, tokens footer
 	if footerMaxWidth > 0 {
 		if clip := r.clipNotificationText(); clip != "" {
 			right = clip
+		} else if rate := formatSessionOutputRate(r.sessionOutputRate); rate != "" &&
+			strings.TrimSpace(r.activeView) == "" && !r.ctrlCExitHint {
+			leftTrimmed := strings.TrimSpace(left)
+			combined := rate
+			if rightTrimmed := strings.TrimSpace(right); rightTrimmed != "" {
+				combined = rate + "  " + rightTrimmed
+			}
+			if leftTrimmed == "" || runewidth.StringWidth(leftTrimmed)+3+runewidth.StringWidth(combined) <= footerMaxWidth {
+				right = combined
+			}
 		}
 		left = layoutComposerFooter(left, right, footerMaxWidth)
 	}

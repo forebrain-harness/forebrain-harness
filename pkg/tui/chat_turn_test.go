@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +23,74 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/stretchr/testify/require"
 )
+
+// sessionRateNoMethodSession implements Session by promotion only, so it does
+// NOT carry SurfaceSessionOutputRate (optional-interface fallback case).
+type sessionRateNoMethodSession struct{ Session }
+
+type sessionRateStubSession struct {
+	Session
+	rate float64
+	ok   bool
+}
+
+func (s sessionRateStubSession) SurfaceSessionOutputRate(string) (float64, bool) {
+	return s.rate, s.ok
+}
+
+func TestSurfaceSessionOutputRateStoreSeeding(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+	sessions := state.NewSessionStore(db, "main")
+	runs := &state.RunStore{DB: db}
+	s := sessionEnv{Home: home, SQL: db, SessStore: sessions, RunSvc: runs}.session()
+
+	const sidA, sidB = "s-rate-a", "s-rate-b"
+	require.NoError(t, sessions.Ensure(ctx, sidA, sidA))
+	require.NoError(t, sessions.Ensure(ctx, sidB, sidB))
+
+	runA, err := runs.CreateRun(ctx, sidA, "turn A")
+	require.NoError(t, err)
+	_, err = runs.CreateRun(ctx, sidB, "turn B without attempts")
+	require.NoError(t, err)
+
+	// 100 completion tokens over 5435 ms of model time rounds to 18.4 tok/s.
+	require.Equal(t, 18.4, state.OutputTokensPerSecond(100, 5435))
+	out1, out2 := int64(50), int64(50)
+	require.NoError(t, runs.InsertLLMAttempt(ctx, state.LLMAttempt{
+		RunID: runA.ID, Call: 1, Attempt: 1, ElapsedMs: 2717, OutputTokens: &out1, Outcome: state.LLMAttemptSuccess,
+	}))
+	require.NoError(t, runs.InsertLLMAttempt(ctx, state.LLMAttempt{
+		RunID: runA.ID, Call: 2, Attempt: 1, ElapsedMs: 2718, OutputTokens: &out2, Outcome: state.LLMAttemptSuccess,
+	}))
+
+	got, ok := s.SurfaceSessionOutputRate(sidA)
+	require.True(t, ok)
+	require.Equal(t, 18.4, got)
+	require.Equal(t, 18.4, measuredSessionOutputRate(s, sidA))
+
+	for _, sid := range []string{sidB, "no-such-session", ""} {
+		v, ok := s.SurfaceSessionOutputRate(sid)
+		require.False(t, ok, "session %q", sid)
+		require.Zero(t, v, "session %q", sid)
+		require.Zero(t, measuredSessionOutputRate(s, sid), "session %q", sid)
+	}
+
+	require.Zero(t, measuredSessionOutputRate(nil, sidA))
+	require.Zero(t, measuredSessionOutputRate(sessionRateNoMethodSession{Session: s}, sidA))
+	require.Equal(t, 18.4, measuredSessionOutputRate(sessionRateStubSession{rate: 18.4, ok: true}, sidA))
+	for _, stub := range []sessionRateStubSession{
+		{rate: 0, ok: true},
+		{rate: -2, ok: true},
+		{rate: 18.4, ok: false},
+		{rate: math.NaN(), ok: true},
+	} {
+		require.Zero(t, measuredSessionOutputRate(stub, sidA))
+	}
+}
 
 // The withdrawal window closes at the model's first output-bearing event and at
 // nothing else. Each callback the provider can reach first has to close it, and

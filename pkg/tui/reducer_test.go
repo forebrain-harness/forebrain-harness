@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,6 +30,110 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/require"
 )
+
+func newSessionRateFooterRenderer(t *testing.T) *Renderer {
+	t.Helper()
+	r := NewRenderer(nil, nil)
+	r.SetComposerFooter(ComposerFooter{Model: "deepseek/deepseek-v4-flash", ReasoningEffort: "medium"})
+	r.SetComposerTokenStats("", ComposerTokenStats{Active: true, PercentLeft: 94, ContextWindow: 1000000})
+	return r
+}
+
+func TestSessionOutputRateComposerFooter(t *testing.T) {
+	t.Run("shown before budget with two spaces", func(t *testing.T) {
+		r := newSessionRateFooterRenderer(t)
+		r.SetSessionOutputRate(18.4)
+		footer := stripANSI(r.composerFooterText(140))
+		require.Contains(t, footer, "18.4 tok/s  94%/1M")
+		require.NotContains(t, footer, "·")
+		require.Contains(t, footer, "deepseek/deepseek-v4-flash medium")
+	})
+
+	t.Run("no reading is byte-identical to baseline", func(t *testing.T) {
+		r := newSessionRateFooterRenderer(t)
+		baseline := stripANSI(r.composerFooterText(140))
+		for _, v := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+			r.SetSessionOutputRate(18.4)
+			r.SetSessionOutputRate(v)
+			require.Equal(t, baseline, stripANSI(r.composerFooterText(140)), "rate %v", v)
+		}
+	})
+
+	t.Run("rate alone when budget is inactive", func(t *testing.T) {
+		r := NewRenderer(nil, nil)
+		r.SetComposerFooter(ComposerFooter{Model: "deepseek/deepseek-v4-flash", ReasoningEffort: "medium"})
+		r.SetSessionOutputRate(18.4)
+		footer := stripANSI(r.composerFooterText(140))
+		require.Contains(t, footer, "deepseek/deepseek-v4-flash medium")
+		require.Contains(t, footer, "18.4 tok/s")
+		require.NotContains(t, footer, "tok/s  ")
+	})
+
+	t.Run("subagent view omits rate", func(t *testing.T) {
+		const agentID = "subagent-bbfae04b-820d-421c-bf30-e67c406c0dda"
+		r := newSessionRateFooterRenderer(t)
+		r.SetSessionOutputRate(18.4)
+		r.NoteSubagentSpawned(agentID, "explore", ComposerFooter{Model: "openai/gpt-4.1-mini", ReasoningEffort: "low"})
+		r.setActiveViewLocked(agentID)
+		footer := stripANSI(r.composerFooterText(140))
+		require.NotContains(t, footer, "tok/s")
+		// Leaving the subagent view brings the conversation's reading back.
+		r.setActiveViewLocked("")
+		require.Contains(t, stripANSI(r.composerFooterText(140)), "18.4 tok/s  94%/1M")
+	})
+
+	t.Run("ctrl+c exit hint omits rate", func(t *testing.T) {
+		r := newSessionRateFooterRenderer(t)
+		r.SetSessionOutputRate(18.4)
+		r.ctrlCExitHint = true
+		footer := stripANSI(r.composerFooterText(140))
+		require.NotContains(t, footer, "tok/s")
+	})
+
+	t.Run("narrow width yields rate before touching existing content", func(t *testing.T) {
+		for _, width := range []int{50, 45, 40, 30} {
+			r := newSessionRateFooterRenderer(t)
+			baseline := stripANSI(r.composerFooterText(width))
+			r.SetSessionOutputRate(18.4)
+			withRate := stripANSI(r.composerFooterText(width))
+			require.Equal(t, baseline, withRate, "width %d", width)
+			require.NotContains(t, withRate, "tok/s", "width %d", width)
+		}
+	})
+
+	t.Run("notification clip omits rate", func(t *testing.T) {
+		r := newSessionRateFooterRenderer(t)
+		r.SetSessionOutputRate(18.4)
+		r.clipNotification = "copied to clipboard"
+		footer := stripANSI(r.composerFooterText(140))
+		require.Contains(t, footer, "copied to clipboard")
+		require.NotContains(t, footer, "tok/s")
+	})
+
+	t.Run("formatSessionOutputRate rejects non-positive and non-finite", func(t *testing.T) {
+		for _, v := range []float64{0, -0.01, math.NaN(), math.Inf(1), math.Inf(-1)} {
+			require.Empty(t, formatSessionOutputRate(v))
+		}
+		require.Equal(t, "18.4 tok/s", formatSessionOutputRate(18.4))
+	})
+
+	t.Run("nil renderer accessors are safe", func(t *testing.T) {
+		var nilR *Renderer
+		nilR.SetSessionOutputRate(18.4)
+		require.Zero(t, nilR.SessionOutputRate())
+	})
+}
+
+func TestSessionOutputRateReducer(t *testing.T) {
+	res := (&Reducer{}).Reduce(SessionRateUpdatedMsg{RunID: "r1", Rate: 18.4})
+	require.NotNil(t, res.SessionOutputRate)
+	require.Equal(t, 18.4, *res.SessionOutputRate)
+
+	for _, rate := range []float64{0, -1, math.NaN(), math.Inf(-1)} {
+		res := (&Reducer{}).Reduce(SessionRateUpdatedMsg{RunID: "r1", Rate: rate})
+		require.Nil(t, res.SessionOutputRate, "rate %v", rate)
+	}
+}
 
 // Every LLM request is streamed, and the answer must appear as it arrives
 // rather than all at once when the run ends. Each chunk emits a live frame

@@ -150,6 +150,7 @@ func Run(ctx context.Context, opts Options) error {
 		ModelRowID:      opts.Session.CurrentModelRowID(),
 	})
 	renderer.SetComposerTokenStats("", measuredComposerTokenStats(opts.Session, initialSessionID))
+	renderer.SetSessionOutputRate(measuredSessionOutputRate(opts.Session, initialSessionID))
 	// A resumed conversation's footer shows the memory recall counts of the
 	// session it opened, read before the first paint (plan 585).
 	refreshMemoryRecallFooter(renderer, opts.Session, initialSessionID)
@@ -531,6 +532,9 @@ func Run(ctx context.Context, opts Options) error {
 				stats.OutputTokens = snap.OutputTokens
 				renderer.SetComposerTokenStats("", stats)
 			}
+		}
+		if ev.SessionOutputRate != nil {
+			renderer.SetSessionOutputRate(*ev.SessionOutputRate)
 		}
 		if steerMsg, ok := m.(InputQueueChangedMsg); ok {
 			if sid := strings.TrimSpace(steerMsg.SessionID); sid == "" || sid == state.sessionID {
@@ -1379,6 +1383,29 @@ func measuredComposerTokenStats(session Session, sessionID string) ComposerToken
 		return ComposerTokenStats{}
 	}
 	return session.SurfaceComposerTokenStats(sessionID, usage)
+}
+
+// measuredSessionOutputRate reads the engine's output-rate projection for the
+// conversation as the store holds it. Zero when there is no reading or the
+// read fails: callers write it unconditionally so a failed read clears the
+// previous conversation's rate rather than leaving it on screen. Uses an
+// optional interface so test and embedder sessions without the method stay
+// valid.
+func measuredSessionOutputRate(session Session, sessionID string) float64 {
+	if session == nil {
+		return 0
+	}
+	reader, ok := session.(interface {
+		SurfaceSessionOutputRate(string) (float64, bool)
+	})
+	if !ok {
+		return 0
+	}
+	rate, ok := reader.SurfaceSessionOutputRate(sessionID)
+	if !ok || !(rate > 0) {
+		return 0
+	}
+	return rate
 }
 
 func abbreviateHomePath(path string, home string) string {
@@ -2404,6 +2431,7 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 		// unconditional for the same reason: on a failed read the footer shows
 		// nothing rather than the outgoing conversation's number.
 		renderer.SetComposerTokenStats("", measuredComposerTokenStats(state.session, state.sessionID))
+		renderer.SetSessionOutputRate(measuredSessionOutputRate(state.session, state.sessionID))
 		// A session switch invalidates every line that was on screen: the MCP
 		// startup, a migration and the previous session's working line all
 		// belonged to the session that just went away.

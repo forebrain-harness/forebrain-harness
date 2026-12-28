@@ -338,8 +338,12 @@ type Renderer struct {
 	// subagent's (each subagent's view answers "how much context is left for
 	// this subagent", decision D4 point 4).
 	composerTokens ComposerTokenStatsByView
-	fullBodyMode   bool
-	cwd            string
+	// sessionOutputRate is the current conversation's output rate in tok/s as
+	// the engine rounded it. Zero when there is no reading; the footer then
+	// shows no rate at all.
+	sessionOutputRate float64
+	fullBodyMode      bool
+	cwd               string
 	// spinnerPhase is the animation frame for in-flight tools' Braille spinner
 	// and for the indeterminate compact progress bar. It is derived from the
 	// time since spinnerEpoch rather than counted per paint, so the animation
@@ -4715,6 +4719,27 @@ func (r *Renderer) ComposerTokenStats(view string) ComposerTokenStats {
 	return r.composerTokens.get(view)
 }
 
+// SetSessionOutputRate updates the conversation footer's output-rate readout.
+// Zero or negative clears it: the footer then shows nothing for the rate.
+func (r *Renderer) SetSessionOutputRate(rate float64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.sessionOutputRate = rate
+	r.mu.Unlock()
+}
+
+// SessionOutputRate returns the conversation footer's current output-rate reading.
+func (r *Renderer) SessionOutputRate() float64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sessionOutputRate
+}
+
 // RefreshComposerTokenUsage updates only the in/out figures of one view's
 // composer footer, preserving the Active flag and PercentLeft captured from the
 // last budget update. The footer's in/out must stay in lockstep with the live
@@ -4757,6 +4782,16 @@ func formatComposerTokenStats(stats ComposerTokenStats) string {
 		parts = append(parts, formatTokensCompact(stats.ContextWindow))
 	}
 	return strings.Join(parts, "/")
+}
+
+// formatSessionOutputRate renders the engine's rounded reading. Anything that
+// is not a positive finite number has no reading and renders nothing: no
+// "0.0", no placeholder.
+func formatSessionOutputRate(rate float64) string {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.1f tok/s", rate)
 }
 
 func layoutComposerFooter(left, right string, maxWidth int) string {
