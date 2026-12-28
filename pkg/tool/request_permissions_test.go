@@ -1848,7 +1848,11 @@ func TestDedicatedMemoryToolsAcceptOmittedAndBlankOptionalArguments(t *testing.T
 	}
 	// "needle" only counts as a hit while it is rare, so the store needs a body
 	// of unrelated lines for it to be rare against.
-	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "other.md"), []byte(strings.Repeat(memoryFiller, 60)), 0o600); err != nil {
+	fillerDir := filepath.Join(root.MemoryRoot, "extensions", "ad_hoc", "notes")
+	if err := os.MkdirAll(fillerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fillerDir, "other.md"), []byte(strings.Repeat(memoryFiller, 60)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tools, err := newDedicatedMemoryTools(NewState(home), memorySearchRuntime(t, &AgentToolRuntime{Home: home, WorkspaceRoot: home, ProjectKey: testMemoryProjectKey, Cfg: &appcfg.Root{}}))
@@ -1885,7 +1889,7 @@ func TestDedicatedMemoryToolsAcceptOmittedAndBlankOptionalArguments(t *testing.T
 				// The project root always has a synthetic "global" entry
 				// alongside its real files: the global scope is reachable
 				// even before anything has been written there.
-				if len(response.Entries) != 3 || response.Entries[0].Path != "MEMORY.md" || response.Entries[1].Path != "global" {
+				if len(response.Entries) != 3 || response.Entries[0].Path != "MEMORY.md" || response.Entries[1].Path != "extensions" || response.Entries[2].Path != "global" {
 					t.Fatalf("entries = %#v", response.Entries)
 				}
 			case memory.ReadResponse:

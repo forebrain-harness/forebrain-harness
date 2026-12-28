@@ -31,7 +31,7 @@ const MemoryCitationCardAction = "Used memory"
 // memoryCitationToolDescription tells the model when the tool is for and what
 // the card shows. The card never names this tool, so nothing here is
 // user-visible wording — it is the model's contract.
-const memoryCitationToolDescription = "Report the memory files your answer actually used. Call it once, when you relied on a memory file (memory_summary.md, MEMORY.md, a rollout summary, a skill, an ad-hoc note) or on an injected summary or pending note; give each memory's model-visible path with the 1-indexed inclusive line range you used, and a short note on how it shaped the answer. Never restate these entries in your reply."
+const memoryCitationToolDescription = "Report the memory files your answer actually used. Call it once, when you relied on a memory file (memory_summary.md, MEMORY.md, a rollout summary, an ad-hoc note) or on an injected summary or pending note; give each memory's model-visible path with the 1-indexed inclusive line range you used, and a short note on how it shaped the answer. Never restate these entries in your reply."
 
 // memoryCitationToolSchema is the strict input schema: unknown fields rejected
 // at both levels, so the model cannot smuggle structure the validator would
@@ -43,7 +43,7 @@ func memoryCitationToolSchema() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Model-visible memory path: memory_summary.md, MEMORY.md, rollout_summaries/..., skills/<name>/SKILL.md, extensions/ad_hoc/notes/<file>.md; global files prefixed global/.",
+				"description": "Model-visible memory path: memory_summary.md, MEMORY.md, rollout_summaries/..., extensions/ad_hoc/notes/<file>.md; global files prefixed global/.",
 			},
 			"line_start": map[string]any{
 				"type":        "integer",

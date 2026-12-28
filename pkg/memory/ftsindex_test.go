@@ -92,12 +92,15 @@ func indexedBackend(t *testing.T, files map[string]string) Backend {
 	return indexPathBackend(t, testSearchIndexDB(t), files)
 }
 
-// indexPathBackend seeds files under a fresh root and binds them to db.
+// indexPathBackend seeds files under a fresh root and binds them to db. The
+// filler file pads the corpus so a term shared by one memory is still rare
+// enough for the relevance floor; it lives under rollout_summaries/ because
+// only memory files are indexed.
 func indexPathBackend(t *testing.T, db *sql.DB, files map[string]string) Backend {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "memories")
-	if _, seeded := files["filler.md"]; !seeded {
-		files["filler.md"] = strings.Repeat(filler, 30)
+	if _, seeded := files["rollout_summaries/filler.md"]; !seeded {
+		files["rollout_summaries/filler.md"] = strings.Repeat(filler, 30)
 	}
 	for name, body := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
@@ -157,14 +160,14 @@ func TestSearchRecallsAChineseMemoryThroughASharedWord(t *testing.T) {
 // small max_results depends on.
 func TestSearchRanksExactHitsAboveSharedWordRecall(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"a-shared.md": "审批流程的说明\n",
-		"b-exact.md":  "审批流程记录\n",
+		"rollout_summaries/a-shared.md": "审批流程的说明\n",
+		"rollout_summaries/b-exact.md":  "审批流程记录\n",
 	})
 	response := searchAll(t, b, "审批流程记录")
 	if len(response.Matches) < 2 {
 		t.Fatalf("want both files recalled, got %+v", response.Matches)
 	}
-	if response.Matches[0].Path != "b-exact.md" {
+	if response.Matches[0].Path != "rollout_summaries/b-exact.md" {
 		t.Fatalf("exact hit must rank first, got %q", response.Matches[0].Path)
 	}
 }
@@ -173,14 +176,14 @@ func TestSearchRanksExactHitsAboveSharedWordRecall(t *testing.T) {
 // that answers more of the query comes first even though its path sorts later.
 func TestSearchOrdersSharedWordRecallByRelevance(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"a-one.md":  "浮层说明\n",
-		"b-both.md": "审批浮层说明\n",
+		"rollout_summaries/a-one.md":  "浮层说明\n",
+		"rollout_summaries/b-both.md": "审批浮层说明\n",
 	})
 	response := searchAll(t, b, "审批", "浮层")
 	if len(response.Matches) < 2 {
 		t.Fatalf("want both files recalled, got %+v", response.Matches)
 	}
-	if response.Matches[0].Path != "b-both.md" {
+	if response.Matches[0].Path != "rollout_summaries/b-both.md" {
 		t.Fatalf("the line answering both queries must rank first, got %q (%+v)", response.Matches[0].Path, response.Matches)
 	}
 }
@@ -206,6 +209,45 @@ func TestSearchIndexNeverAnswersForContentNoLongerOnDisk(t *testing.T) {
 	}
 	if got := len(searchAll(t, b, "完全不同").Matches); got != 0 {
 		t.Fatalf("matches=%d want 0 after the file was deleted", got)
+	}
+}
+
+// The index only holds memory files: a row left behind for a path the search
+// no longer walks — a context-save checkpoint indexed before the boundary —
+// answers nothing and is dropped on the next sync.
+func TestSearchDropsRowsTheWalkNoLongerCovers(t *testing.T) {
+	db := testSearchIndexDB(t)
+	root := filepath.Join(t.TempDir(), "memories")
+	for _, dir := range []string{filepath.Join(root, "context"), filepath.Join(root, "rollout_summaries")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte("visible needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "rollout_summaries", "filler.md"), []byte(strings.Repeat(filler, 30)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed the checkpoint row the way an index written before the boundary
+	// would have carried it.
+	idx := newSearchIndex(db)
+	stale := indexedFile{path: "context/checkpoint.md", content: "needle from the checkpoint\n", size: 28, modTime: time.Unix(1, 0)}
+	if err := idx.sync(context.Background(), root, []indexedFile{stale}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	b := New(root).WithSearchIndex(db)
+	response := searchAll(t, b, "needle")
+	if len(response.Matches) != 1 || response.Matches[0].Path != "MEMORY.md" {
+		t.Fatalf("matches = %+v, want only the memory file", response.Matches)
+	}
+	var rows int
+	if err := db.QueryRow(dbx.Rebind(dbx.DialectOf(db), `SELECT count(*) FROM fb_memory_index_files WHERE path = ?`), stale.path).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("stale index rows for a non-memory path survived: %d", rows)
 	}
 }
 
@@ -275,16 +317,16 @@ func TestSearchDropsIndexRecallBelowTheRelevanceFloor(t *testing.T) {
 // as the reason it did.
 func TestSearchKeepsAnIdentifierWhole(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"paths.md": padded("cwd: /srv/guangfa/chatibsagent/chatibs_claw_client\n"),
-		"other.md": padded("the AgentEngineCompatClient is the client for this service\n"),
+		"rollout_summaries/paths.md": padded("cwd: /srv/guangfa/chatibsagent/chatibs_claw_client\n"),
+		"rollout_summaries/other.md": padded("the AgentEngineCompatClient is the client for this service\n"),
 	})
 	response := searchAll(t, b, "chatibs_claw_client")
 	if len(response.Matches) != 1 {
 		t.Fatalf("matches = %d, want 1: %+v", len(response.Matches), response.Matches)
 	}
 	match := response.Matches[0]
-	if match.Path != "paths.md" {
-		t.Fatalf("path = %q, want paths.md", match.Path)
+	if match.Path != "rollout_summaries/paths.md" {
+		t.Fatalf("path = %q, want rollout_summaries/paths.md", match.Path)
 	}
 	if len(match.MatchedTerms) != 1 || match.MatchedTerms[0] != "chatibs_claw_client" {
 		t.Fatalf("matched terms = %q, want the identifier whole", match.MatchedTerms)
@@ -299,16 +341,16 @@ func TestSearchKeepsAnIdentifierWhole(t *testing.T) {
 // mount permissions, with that "read" marked as the reason it did.
 func TestSearchKeepsAHyphenatedWordWhole(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"mounts.md": padded("the module cache is mounted read-only\n"),
-		"naming.md": padded("do not invent a filename: read_file does not exist\n"),
+		"rollout_summaries/mounts.md": padded("the module cache is mounted read-only\n"),
+		"rollout_summaries/naming.md": padded("do not invent a filename: read_file does not exist\n"),
 	})
 	response := searchAll(t, b, "isolated module cache read-only permission denied")
 	if len(response.Matches) != 1 {
 		t.Fatalf("matches = %d, want only the read-only line: %+v", len(response.Matches), response.Matches)
 	}
 	match := response.Matches[0]
-	if match.Path != "mounts.md" {
-		t.Fatalf("path = %q, want mounts.md", match.Path)
+	if match.Path != "rollout_summaries/mounts.md" {
+		t.Fatalf("path = %q, want rollout_summaries/mounts.md", match.Path)
 	}
 	for _, term := range match.MatchedTerms {
 		if term == "read" || term == "only" {
@@ -325,7 +367,7 @@ func TestSearchKeepsAHyphenatedWordWhole(t *testing.T) {
 // those is not asking about every line that names "task_outcome".
 func TestSearchDoesNotAnswerAWordWithACompoundThatContainsIt(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"run.md": padded("task_outcome: success\n"),
+		"rollout_summaries/run.md": padded("task_outcome: success\n"),
 	})
 	if response := searchAll(t, b, "task outcome"); len(response.Matches) != 0 {
 		t.Fatalf("matches = %+v, want none: a part is not the compound", response.Matches)
@@ -345,15 +387,15 @@ func TestSearchDoesNotAnswerAWordWithACompoundThatContainsIt(t *testing.T) {
 // release answered with every line that merely held an 8, a 4 or a 5.
 func TestSearchKeepsADottedWordWhole(t *testing.T) {
 	b, db := indexedBackendWithDB(t, map[string]string{
-		"release.md": padded("the fix shipped in 8.4.5.\n"),
-		"counts.md":  padded("8 retries, 4 workers and 5 shards\n"),
-		"later.md":   padded("upgrade to 18.4.5 or 8.4.50\n"),
+		"rollout_summaries/release.md": padded("the fix shipped in 8.4.5.\n"),
+		"rollout_summaries/counts.md":  padded("8 retries, 4 workers and 5 shards\n"),
+		"rollout_summaries/later.md":   padded("upgrade to 18.4.5 or 8.4.50\n"),
 	})
 	response := searchAll(t, b, "8.4.5")
 	// Precision holds on every engine: no line that merely holds an 8, a 4 or
 	// a 5 may come back.
 	for _, match := range response.Matches {
-		if match.Path != "release.md" {
+		if match.Path != "rollout_summaries/release.md" {
 			t.Fatalf("matches = %d, want only the line naming 8.4.5: %+v", len(response.Matches), response.Matches)
 		}
 	}
@@ -370,8 +412,8 @@ func TestSearchKeepsADottedWordWhole(t *testing.T) {
 		t.Fatalf("matches = %d, want only the line naming 8.4.5: %+v", len(response.Matches), response.Matches)
 	}
 	match := response.Matches[0]
-	if match.Path != "release.md" {
-		t.Fatalf("path = %q, want release.md", match.Path)
+	if match.Path != "rollout_summaries/release.md" {
+		t.Fatalf("path = %q, want rollout_summaries/release.md", match.Path)
 	}
 	if len(match.MatchedTerms) != 1 || match.MatchedTerms[0] != "8.4.5" {
 		t.Fatalf("matched terms = %q, want the version whole", match.MatchedTerms)
@@ -398,18 +440,18 @@ func TestMatchRangesKeepsADottedWordWhole(t *testing.T) {
 // word of "確認してからデプロイします", not of some longer blob.
 func TestSearchFindsAJapaneseWordInsideASentence(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"deploy.md": padded("東京都の天気予報を確認してからデプロイします。\n"),
-		"review.md": padded("承認プロセスは自動リファクタリングの前に必要です\n"),
+		"rollout_summaries/deploy.md": padded("東京都の天気予報を確認してからデプロイします。\n"),
+		"rollout_summaries/review.md": padded("承認プロセスは自動リファクタリングの前に必要です\n"),
 	})
 	response := searchAll(t, b, "デプロイ")
-	if len(response.Matches) != 1 || response.Matches[0].Path != "deploy.md" {
+	if len(response.Matches) != 1 || response.Matches[0].Path != "rollout_summaries/deploy.md" {
 		t.Fatalf("matches = %+v, want the line that deploys", response.Matches)
 	}
 	if got := response.Matches[0].MatchedTerms; len(got) != 1 || got[0] != "デプロイ" {
 		t.Fatalf("matched terms = %q, want デプロイ", got)
 	}
 	response = searchAll(t, b, "リファクタリングの承認")
-	if len(response.Matches) != 1 || response.Matches[0].Path != "review.md" {
+	if len(response.Matches) != 1 || response.Matches[0].Path != "rollout_summaries/review.md" {
 		t.Fatalf("matches = %+v, want the line about approval, and no line for a bare particle", response.Matches)
 	}
 }
@@ -418,11 +460,11 @@ func TestSearchFindsAJapaneseWordInsideASentence(t *testing.T) {
 // "검색" is what a reader asks for, and "검색에서" is how a line says it.
 func TestSearchFindsAKoreanWordUnderItsParticle(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"search.md": padded("메모리 검색에서 한국어 문장을 찾을 수 없는 문제를 수정했습니다\n"),
-		"other.md":  padded("배포 전에 승인 절차가 필요합니다\n"),
+		"rollout_summaries/search.md": padded("메모리 검색에서 한국어 문장을 찾을 수 없는 문제를 수정했습니다\n"),
+		"rollout_summaries/other.md":  padded("배포 전에 승인 절차가 필요합니다\n"),
 	})
 	response := searchAll(t, b, "검색")
-	if len(response.Matches) != 1 || response.Matches[0].Path != "search.md" {
+	if len(response.Matches) != 1 || response.Matches[0].Path != "rollout_summaries/search.md" {
 		t.Fatalf("matches = %+v, want the line that searches", response.Matches)
 	}
 }
@@ -436,10 +478,10 @@ func TestSearchFindsAKoreanWordUnderItsParticle(t *testing.T) {
 func TestSearchRebuildsRowsFromAnOlderTermsRevision(t *testing.T) {
 	db := testSearchIndexDB(t)
 	root := filepath.Join(t.TempDir(), "memories")
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "rollout_summaries"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "paths.md"), []byte(padded("cwd: /srv/chatibs_claw_client\n")), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "rollout_summaries", "paths.md"), []byte(padded("cwd: /srv/chatibs_claw_client\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b := New(root).WithSearchIndex(db)
@@ -447,10 +489,10 @@ func TestSearchRebuildsRowsFromAnOlderTermsRevision(t *testing.T) {
 
 	// Put the store back the way an older revision left it: the identifier
 	// shattered into words, recorded as current.
-	if _, err := db.Exec(`UPDATE fb_memory_fts SET terms = 'cwd srv chatibs claw client' WHERE path = 'paths.md' AND line_no = 1`); err != nil {
+	if _, err := db.Exec(`UPDATE fb_memory_fts SET terms = 'cwd srv chatibs claw client' WHERE path = 'rollout_summaries/paths.md' AND line_no = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db), `UPDATE fb_memory_index_files SET terms_revision = ? WHERE path = 'paths.md'`), TermsRevision-1); err != nil {
+	if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db), `UPDATE fb_memory_index_files SET terms_revision = ? WHERE path = 'rollout_summaries/paths.md'`), TermsRevision-1); err != nil {
 		t.Fatal(err)
 	}
 	response := searchAll(t, b, "chatibs_claw_client")
@@ -659,8 +701,8 @@ var calibrationCorpora = []struct {
 		name: "an identifier",
 		files: func() map[string]string {
 			return map[string]string{
-				"paths.md": padded("cwd: /srv/guangfa/chatibsagent/chatibs_claw_client\n"),
-				"other.md": padded("the AgentEngineCompatClient is the client for this service\n"),
+				"rollout_summaries/paths.md": padded("cwd: /srv/guangfa/chatibsagent/chatibs_claw_client\n"),
+				"rollout_summaries/other.md": padded("the AgentEngineCompatClient is the client for this service\n"),
 			}
 		},
 		query: "chatibs_claw_client",
@@ -669,8 +711,8 @@ var calibrationCorpora = []struct {
 		name: "a hyphenated word",
 		files: func() map[string]string {
 			return map[string]string{
-				"mounts.md": padded("the module cache is mounted read-only\n"),
-				"naming.md": padded("do not invent a filename: read_file does not exist\n"),
+				"rollout_summaries/mounts.md": padded("the module cache is mounted read-only\n"),
+				"rollout_summaries/naming.md": padded("do not invent a filename: read_file does not exist\n"),
 			}
 		},
 		query: "read-only",

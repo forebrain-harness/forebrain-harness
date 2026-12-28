@@ -85,7 +85,7 @@ func (o InstructionOptions) Empty() bool { return !o.Recall && !o.Capture }
 // writes lands is the memories_add_ad_hoc_note description's to say, since
 // that tool returns the path.
 const readPathToolGuidance = `Reading memory with the memories_* tools: ` + "`memories_read`" + `, ` + "`memories_list`" + ` and ` + "`memories_search`" + ` take a path relative to the
-  project memory base path above (` + "`MEMORY.md`" + `, ` + "`rollout_summaries/<file>.md`" + `, ` + "`skills/<skill-name>/SKILL.md`" + `); prefix ` + "`global/`" + ` for the global scope. An absolute path inside either base path also resolves. Paths never include the memories/ or projects/<key>/ components of the base path.
+  project memory base path above (` + "`MEMORY.md`" + `, ` + "`rollout_summaries/<file>.md`" + `); prefix ` + "`global/`" + ` for the global scope. An absolute path inside either base path also resolves. Paths never include the memories/ or projects/<key>/ components of the base path.
 Memory citations: when your answer actually used a memory file, call ` + "`report_memory_citations`" + ` once with every memory file you used. Cite an injected summary or pending note by the line numbers shown beside its lines (if none are shown, do not guess — cite only what you read with ` + "`memories_read`" + `).
 The summary's ` + "`## What's in Memory`" + ` index routes: ` + "`memories_search`" + ` a topic's keywords, then read the hit's lines with ` + "`line_offset`/`max_lines`" + `; one read returns at most 2,000 tokens, so read by line range, never a whole file.
 `

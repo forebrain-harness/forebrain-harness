@@ -260,10 +260,27 @@ func TestMemoryRecallNormalizerAliases(t *testing.T) {
 		{"global prefix", "global/MEMORY.md", ScopeGlobal, "MEMORY.md", true},
 		{"global note", "global/extensions/ad_hoc/notes/a.md", ScopeGlobal, "extensions/ad_hoc/notes/a.md", true},
 		{"absolute project root", project + "/memory_summary.md", ScopeProject, "memory_summary.md", true},
-		{"absolute global root", global + "/skills/x/SKILL.md", ScopeGlobal, "skills/x/SKILL.md", true},
+		{"absolute global root", global + "/rollout_summaries/x.md", ScopeGlobal, "rollout_summaries/x.md", true},
 		{"absolute projects alias", base + "/projects/" + key + "/MEMORY.md", ScopeProject, "MEMORY.md", true},
 		{"relative projects alias", "projects/" + key + "/MEMORY.md", ScopeProject, "MEMORY.md", true},
 		{"absolute global alias", base + "/global/MEMORY.md", ScopeGlobal, "MEMORY.md", true},
+		{"project skill refused", "skills/openclaw-7351-deploy/SKILL.md", "", "", false},
+		{"global skill refused", "global/skills/openclaw-7351-deploy/SKILL.md", "", "", false},
+		{"absolute project skill refused", project + "/skills/openclaw-7351-deploy/SKILL.md", "", "", false},
+		{"absolute global skill refused", global + "/skills/x/SKILL.md", "", "", false},
+		{"absolute projects alias skill refused", base + "/projects/" + key + "/skills/x/SKILL.md", "", "", false},
+		{"bare skills dir refused", "skills", "", "", false},
+		{"context checkpoint refused", "context/context-dev-316342ec.md", "", "", false},
+		{"global context checkpoint refused", "global/context/context-dev-1.md", "", "", false},
+		{"absolute context checkpoint refused", project + "/context/context-dev-316342ec.md", "", "", false},
+		{"raw memories refused", "raw_memories.md", "", "", false},
+		{"global candidates refused", "global_candidates.md", "", "", false},
+		{"promotion candidates refused", "global/promotion_candidates.md", "", "", false},
+		{"workspace diff refused", "phase2_workspace_diff.md", "", "", false},
+		{"hidden entry refused", ".git/config", "", "", false},
+		{"extension instructions allowed", "extensions/ad_hoc/instructions.md", ScopeProject, "extensions/ad_hoc/instructions.md", true},
+		{"extension note allowed", "extensions/ad_hoc/notes/a.md", ScopeProject, "extensions/ad_hoc/notes/a.md", true},
+		{"rollout recap allowed", "rollout_summaries/a.md", ScopeProject, "rollout_summaries/a.md", true},
 		{"other project refused", base + "/projects/-Users-ada-other/MEMORY.md", "", "", false},
 		{"relative other project refused", "projects/-Users-ada-other/MEMORY.md", "", "", false},
 		{"escape refused", "../secrets.md", "", "", false},
@@ -510,6 +527,133 @@ func TestMemoryRecallCollectShellGrep(t *testing.T) {
 	}
 	if len(recall.Recalled) != 2 {
 		t.Fatalf("echo must not count: recalled = %d", len(recall.Recalled))
+	}
+}
+
+// TestMemoryRecallSkillsExcluded pins the boundary: an authored skill lives
+// inside a scope root's skills/ subtree, yet it is a skill, not a memory file.
+// No way of reading or citing it — memories_search, memories_read, a generic
+// read_file, a shell grep hit or a citation — makes it a recalled entry.
+func TestMemoryRecallSkillsExcluded(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryRoot := recallScopeRoot(t, collector.roots, projectKey, false)
+	skillPath := "skills/openclaw-7351-deploy/SKILL.md"
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_search", `{"queries":["deploy"]}`, "c1"))
+	searchResult, err := json.Marshal(SearchResponse{Queries: []string{"deploy"}, Matches: []SearchMatch{
+		{Path: skillPath, MatchLineNumber: 3, ContentStartLineNumber: 1, Content: "---\nname: openclaw-7351-deploy\ndescription: deploy"},
+		{Path: "MEMORY.md", MatchLineNumber: 1, ContentStartLineNumber: 1, Content: "registry line"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(searchResult)))
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"`+skillPath+`"}`, "c2"))
+	readResult, err := json.Marshal(ReadResponse{Path: skillPath, StartLineNumber: 1, Content: "skill body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", string(readResult)))
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", `{"file_path":"`+memoryRoot+"/"+skillPath+`"}`, "c3"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c3", "1| skill body"))
+
+	shellArgs, err := json.Marshal(map[string]any{"command": "grep -rn deploy " + memoryRoot + "/skills"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(shellArgs), "c4"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c4", memoryRoot+"/"+skillPath+":3:description: deploy\n"))
+
+	appendStoredMessage(t, store, "s-main", citationMessage(t, skillPath, 1, 3, "skill used"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Recalled[0].Path != "MEMORY.md" {
+		t.Fatalf("recalled = %+v, want only the memory registry read", recall.Recalled)
+	}
+	if len(recall.Cited) != 0 {
+		t.Fatalf("a skill citation must be dropped: %+v", recall.Cited)
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 0 || recall.Counts.CitedPercent != 0 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+}
+
+// TestMemoryRecallNonMemoryArtifactsExcluded pins the whitelist: a memory root
+// also carries context-save checkpoints, consolidation working files and the
+// repository's own bookkeeping, and none of them is a memory file — reading or
+// citing one never puts it in the recall view.
+func TestMemoryRecallNonMemoryArtifactsExcluded(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryRoot := recallScopeRoot(t, collector.roots, projectKey, false)
+	checkpoint := "context/context-dev-316342ec.md"
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_search", `{"queries":["progress"]}`, "c1"))
+	searchResult, err := json.Marshal(SearchResponse{Queries: []string{"progress"}, Matches: []SearchMatch{
+		{Path: checkpoint, MatchLineNumber: 1, ContentStartLineNumber: 1, Content: "# Session Context"},
+		{Path: "raw_memories.md", MatchLineNumber: 2, ContentStartLineNumber: 1, Content: "raw capture"},
+		{Path: "MEMORY.md", MatchLineNumber: 1, ContentStartLineNumber: 1, Content: "registry line"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(searchResult)))
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"`+checkpoint+`"}`, "c2"))
+	readResult, err := json.Marshal(ReadResponse{Path: checkpoint, StartLineNumber: 1, Content: "# Session Context"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", string(readResult)))
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", `{"file_path":"`+memoryRoot+"/"+checkpoint+`"}`, "c3"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c3", "1| # Session Context"))
+
+	appendStoredMessage(t, store, "s-main", citationMessage(t, checkpoint, 1, 1, "checkpoint used"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Recalled[0].Path != "MEMORY.md" {
+		t.Fatalf("recalled = %+v, want only the memory registry read", recall.Recalled)
+	}
+	if len(recall.Cited) != 0 {
+		t.Fatalf("a checkpoint citation must be dropped: %+v", recall.Cited)
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 0 || recall.Counts.CitedPercent != 0 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+}
+
+// TestMemoryRecallFileToolsNeverReadWorkspacePathsAsMemory pins the rule that
+// memory files exist only under FOREBRAIN_HOME: a generic file tool addresses
+// the session's own filesystem, so a relative path from read_file or a shell
+// grep hit names a project-workspace file and is never a recalled memory —
+// even when that workspace holds a file named like a memory file.
+func TestMemoryRecallFileToolsNeverReadWorkspacePathsAsMemory(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", `{"file_path":"MEMORY.md"}`, "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", "1| workspace file"))
+
+	shellArgs, err := json.Marshal(map[string]any{"command": "grep -rn rule MEMORY.md extensions"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(shellArgs), "c2"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2",
+		"MEMORY.md:1:workspace rule\nextensions/ad_hoc/notes/ws.md:2:workspace note\n"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 0 || recall.Counts.Recalled != 0 {
+		t.Fatalf("project-workspace paths must not be recalled: %+v", recall.Recalled)
 	}
 }
 

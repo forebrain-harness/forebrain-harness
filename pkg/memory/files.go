@@ -142,6 +142,38 @@ func memoryHiddenEntry(rel string) bool {
 	return strings.HasPrefix(rel, ".")
 }
 
+// isMemoryFile reports whether a memory-root-relative path names a memory
+// file — the only thing memory search and the recall ledger count: the
+// summary, the registry, an extension input (ad-hoc notes and their
+// instructions included) or a rollout recap.
+//
+// A memory root also carries things that are not memory: authored skill
+// proposals (skills/), context-save checkpoints (context/), the consolidation
+// pipeline's working files (raw_memories.md, *_candidates.md,
+// phase2_workspace_diff.md) and hidden entries (.git, see memoryHiddenEntry).
+// None of them is a memory file, so the search walk, the listing and the
+// recall path map all ask this one predicate and cannot drift apart.
+func isMemoryFile(rel string) bool {
+	switch {
+	case rel == "MEMORY.md" || rel == "memory_summary.md":
+		return true
+	case strings.HasPrefix(rel, extensionsDir+"/"):
+		return true
+	case strings.HasPrefix(rel, rolloutSummariesDir+"/"):
+		return true
+	default:
+		return false
+	}
+}
+
+// isMemoryDir reports whether a memory-root-relative directory ("" is the root
+// itself) can hold a memory file, so a walk skips a whole non-memory subtree
+// instead of descending into it.
+func isMemoryDir(rel string) bool {
+	return rel == "" || rel == extensionsDir || strings.HasPrefix(rel, extensionsDir+"/") ||
+		rel == rolloutSummariesDir || strings.HasPrefix(rel, rolloutSummariesDir+"/")
+}
+
 // resolveMemoryFilePath pins one relative memory-file path inside its scope's
 // root: cleaned, non-absolute, traversal-free, not a hidden entry, not a
 // symlink, and resolved within the root.

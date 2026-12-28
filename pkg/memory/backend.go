@@ -342,7 +342,9 @@ func (b Backend) list(request ListRequest) (ListResponse, error) {
 	}
 	var entries []Entry
 	if info.Mode().IsRegular() {
-		entries = []Entry{{Path: displayPath(b.Root, path), EntryType: EntryFile}}
+		if rel := displayPath(b.Root, path); isMemoryFile(rel) {
+			entries = []Entry{{Path: rel, EntryType: EntryFile}}
+		}
 	} else if info.IsDir() {
 		dirEntries, err := os.ReadDir(path)
 		if err != nil {
@@ -352,13 +354,17 @@ func (b Backend) list(request ListRequest) (ListResponse, error) {
 			if strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}
+			entryRel := displayPath(b.Root, filepath.Join(path, entry.Name()))
 			entryType := EntryFile
 			if entry.IsDir() {
+				if !isMemoryDir(entryRel) {
+					continue
+				}
 				entryType = EntryDirectory
-			} else if !entry.Type().IsRegular() {
+			} else if !entry.Type().IsRegular() || !isMemoryFile(entryRel) {
 				continue
 			}
-			entries = append(entries, Entry{Path: displayPath(b.Root, filepath.Join(path, entry.Name())), EntryType: entryType})
+			entries = append(entries, Entry{Path: entryRel, EntryType: entryType})
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	}
@@ -531,10 +537,18 @@ func (b Backend) search(request SearchRequest) (SearchResponse, error) {
 			}
 			return nil
 		}
+		// Only memory files are searched: what a root also carries without
+		// being memory — authored skills, context-save checkpoints, the
+		// consolidation pipeline's working files — is skipped here and in the
+		// listing below, and a non-memory subtree is never descended into.
+		rel := displayPath(b.Root, path)
 		if entry.IsDir() {
+			if !isMemoryDir(rel) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if !entry.Type().IsRegular() {
+		if !entry.Type().IsRegular() || !isMemoryFile(rel) {
 			return nil
 		}
 		data, readErr := os.ReadFile(path)
@@ -554,7 +568,7 @@ func (b Backend) search(request SearchRequest) (SearchResponse, error) {
 			}
 			return infoErr
 		}
-		files = append(files, indexedFile{path: displayPath(b.Root, path), content: string(data), size: info.Size(), modTime: info.ModTime()})
+		files = append(files, indexedFile{path: rel, content: string(data), size: info.Size(), modTime: info.ModTime()})
 		return nil
 	})
 	if err != nil {

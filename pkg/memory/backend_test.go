@@ -14,30 +14,38 @@ import (
 func TestListAndSearchSkipHiddenFilesAndSymlinks(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "memories")
 	outside := filepath.Join(t.TempDir(), "outside")
-	for _, dir := range []string{filepath.Join(root, "nested"), outside} {
+	for _, dir := range []string{
+		filepath.Join(root, "rollout_summaries"), filepath.Join(root, "context"), filepath.Join(root, "skills", "demo"), outside,
+	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	fixtures := map[string]string{
-		filepath.Join(root, "a.md"):           padded("visible needle\n"),
-		filepath.Join(root, ".hidden.md"):     padded("hidden needle\n"),
-		filepath.Join(root, "nested", "z.md"): padded("nested needle\n"),
-		filepath.Join(outside, "secret.md"):   padded("outside needle\n"),
+		filepath.Join(root, "MEMORY.md"):                 padded("visible needle\n"),
+		filepath.Join(root, ".hidden.md"):                padded("hidden needle\n"),
+		filepath.Join(root, "rollout_summaries", "z.md"): padded("nested needle\n"),
+		filepath.Join(outside, "secret.md"):              padded("outside needle\n"),
+		// What a memory root also carries without being memory: a context-save
+		// checkpoint, a consolidation working file and a skill proposal are
+		// neither listed nor searched.
+		filepath.Join(root, "context", "checkpoint.md"):   padded("checkpoint needle\n"),
+		filepath.Join(root, "raw_memories.md"):            padded("raw needle\n"),
+		filepath.Join(root, "skills", "demo", "SKILL.md"): padded("skill needle\n"),
 	}
 	for path, content := range fixtures {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "linked"))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "rollout_summaries", "linked"))
 
 	backend := New(root).WithSearchIndex(testSearchIndexDB(t))
 	listed, err := backend.List(ListRequest{MaxResults: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Entries) != 2 || listed.Entries[0].Path != "a.md" || listed.Entries[1].Path != "nested" {
+	if len(listed.Entries) != 2 || listed.Entries[0].Path != "MEMORY.md" || listed.Entries[1].Path != "rollout_summaries" {
 		t.Fatalf("entries = %#v", listed.Entries)
 	}
 	searched, err := backend.Search(SearchRequest{
@@ -46,16 +54,17 @@ func TestListAndSearchSkipHiddenFilesAndSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both files, and nothing from the hidden file or the symlinked tree. The
-	// order is the engine's: SQLite's bm25 scores two lines of equal length
-	// alike, while MySQL's relevance counts n-grams and separates them, so the
-	// set is what this test holds every engine to.
+	// Both memory files, and nothing from the hidden file, the symlinked tree
+	// or the non-memory artifacts. The order is the engine's: SQLite's bm25
+	// scores two lines of equal length alike, while MySQL's relevance counts
+	// n-grams and separates them, so the set is what this test holds every
+	// engine to.
 	if len(searched.Matches) != 2 {
 		t.Fatalf("matches = %#v", searched.Matches)
 	}
 	paths := []string{searched.Matches[0].Path, searched.Matches[1].Path}
 	sort.Strings(paths)
-	if paths[0] != "a.md" || paths[1] != "nested/z.md" {
+	if paths[0] != "MEMORY.md" || paths[1] != "rollout_summaries/z.md" {
 		t.Fatalf("matches = %#v", searched.Matches)
 	}
 }
@@ -418,7 +427,7 @@ func TestMatchRangesLocateTheTermsThatRecalledAMemory(t *testing.T) {
 // and not the record — or bring back the document.
 func TestSearchAlwaysReturnsAWindowAroundTheMatch(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"notes.md": padded("one\ntwo\nthree\nneedle\nfive\nsix\nseven\n"),
+		"extensions/ad_hoc/notes/notes.md": padded("one\ntwo\nthree\nneedle\nfive\nsix\nseven\n"),
 	})
 	response, err := b.Search(SearchRequest{Queries: []string{"needle"}, TopK: MaxSearchResults})
 	if err != nil {
@@ -440,7 +449,7 @@ func TestSearchAlwaysReturnsAWindowAroundTheMatch(t *testing.T) {
 // comes back with its surroundings rather than with the rest of the memory.
 func TestSearchWindowStopsAtTheSidesOfTheMatch(t *testing.T) {
 	b := indexedBackend(t, map[string]string{
-		"notes.md": padded(strings.Repeat("filler line\n", 30) + "needle\n" + strings.Repeat("tail line\n", 30)),
+		"extensions/ad_hoc/notes/notes.md": padded(strings.Repeat("filler line\n", 30) + "needle\n" + strings.Repeat("tail line\n", 30)),
 	})
 	response, err := b.Search(SearchRequest{Queries: []string{"needle"}, TopK: MaxSearchResults})
 	if err != nil {

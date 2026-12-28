@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -217,23 +218,38 @@ type ManifestGap struct {
 // absolute paths under either scope's memory root, and the
 // `projects/<key>/...` alias for the session's own project. `./`, backslash
 // and duplicate-slash forms are cleaned; case is preserved and `global/` is
-// kept. ok=false for anything else — the caller skips it, never guesses.
+// kept. A path resolving to something a memory root carries but is not a
+// memory file — an authored skill, a context-save checkpoint, a pipeline
+// working file (see isMemoryFile) — is refused with everything else the map
+// does not recognize: the recall ledger counts memory files only. ok=false for
+// anything else: the caller skips it, never guesses.
 func NormalizeMemoryPath(roots Roots, projectKey, raw string) (scope ScopeKind, path string, ok bool) {
+	scope, path, ok = resolveMemoryPath(roots, projectKey, raw)
+	if !ok || !isMemoryFile(path) {
+		return "", "", false
+	}
+	return scope, path, true
+}
+
+// resolveMemoryPath is the alias map itself: which scope a raw path names and
+// the memory-root-relative path it resolves to, without judging whether the
+// resolved path is a memory file.
+func resolveMemoryPath(roots Roots, projectKey, raw string) (scope ScopeKind, path string, ok bool) {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	if trimmed == "" {
 		return "", "", false
 	}
 	projectRoot, globalRoot := scopeMemoryRoots(roots, projectKey)
-	if strings.HasPrefix(trimmed, "/") {
+	if absoluteMemoryPath(trimmed) {
 		// Absolute: containment under one of the two roots decides the scope.
 		// projects/<key> under the memories base is the same file as the
 		// project root's copy — the alias form of the layout comment.
-		base := roots.Base()
+		base := slashRoot(roots.Base())
 		switch {
-		case projectRoot != nil && underDir(trimmed, projectRoot.MemoryRoot):
-			return ScopeProject, relSlash(projectRoot.MemoryRoot, trimmed), true
-		case underDir(trimmed, globalRoot.MemoryRoot):
-			return ScopeGlobal, relSlash(globalRoot.MemoryRoot, trimmed), true
+		case projectRoot != nil && underDir(trimmed, slashRoot(projectRoot.MemoryRoot)):
+			return ScopeProject, relSlash(slashRoot(projectRoot.MemoryRoot), trimmed), true
+		case underDir(trimmed, slashRoot(globalRoot.MemoryRoot)):
+			return ScopeGlobal, relSlash(slashRoot(globalRoot.MemoryRoot), trimmed), true
 		case underDir(trimmed, base) && projectKey != "":
 			rel := relSlash(base, trimmed)
 			if rest, found := cutDirAlias(rel, "projects", projectKey); found {
@@ -245,7 +261,7 @@ func NormalizeMemoryPath(roots Roots, projectKey, raw string) (scope ScopeKind, 
 		}
 	}
 	cleaned := pathClean(trimmed)
-	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "../") || cleaned == ".." || strings.HasPrefix(cleaned, "/") {
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "../") || cleaned == ".." || absoluteMemoryPath(cleaned) {
 		return "", "", false
 	}
 	if rest, found := cutDirAlias(cleaned, "global", ""); found {
@@ -268,6 +284,19 @@ func NormalizeMemoryPath(roots Roots, projectKey, raw string) (scope ScopeKind, 
 	// Everything else is project-relative by the memories_* tools' addressing.
 	return ScopeProject, cleaned, true
 }
+
+// absoluteMemoryPath reports whether a slash path is an absolute filesystem
+// path on any supported platform: a leading "/" on POSIX, or a Windows drive
+// prefix ("C:/..."). An absolute path is never a memory-root-relative path.
+func absoluteMemoryPath(p string) bool {
+	if strings.HasPrefix(p, "/") {
+		return true
+	}
+	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))
+}
+
+// slashRoot is a memory root in the slash form the alias map compares paths in.
+func slashRoot(root string) string { return filepath.ToSlash(root) }
 
 // underDir reports whether path is root itself or lives under it.
 func underDir(path, root string) bool {
@@ -577,6 +606,7 @@ func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, 
 	}
 	var citations []citationSeed
 	results := toolResultsOf(messages)
+	cwds := map[string]*sessionDir{}
 	for _, msg := range messages {
 		agent := RecallAgentSubagent
 		if node.role == RecallRoleMain {
@@ -589,7 +619,7 @@ func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, 
 		if strings.TrimSpace(parsed.Role) == llm.RoleAssistant {
 			citations = append(citations, citationsOfMessage(parsed, msg.CreatedAt, node, agent)...)
 			for _, call := range parsed.ToolCalls {
-				records = append(records, c.recordOfToolCall(ctx, node, projectKey, agent, call, results[call.ID], msg.CreatedAt)...)
+				records = append(records, c.recordOfToolCall(ctx, node, projectKey, agent, call, results[call.ID], msg.CreatedAt, cwds)...)
 			}
 		}
 	}
@@ -691,7 +721,7 @@ func toolResultsOf(messages []state.Message) map[string]string {
 // recordOfToolCall turns one persisted tool call into recall records. Only
 // reads and searches of memory count: memories_list shows paths, not content,
 // and is explicitly not a recalled entry.
-func (c *RecallCollector) recordOfToolCall(ctx context.Context, node sessionNode, projectKey string, agent string, call llm.ToolCall, result string, at int64) []recalledSeed {
+func (c *RecallCollector) recordOfToolCall(ctx context.Context, node sessionNode, projectKey string, agent string, call llm.ToolCall, result string, at int64, cwds map[string]*sessionDir) []recalledSeed {
 	name := strings.TrimSpace(call.Function.Name)
 	switch name {
 	case "memories_read":
@@ -699,9 +729,9 @@ func (c *RecallCollector) recordOfToolCall(ctx context.Context, node sessionNode
 	case "memories_search":
 		return c.recordMemorySearch(node, projectKey, agent, result, at)
 	case "read_file":
-		return c.recordFileRead(ctx, node, projectKey, agent, call.Function.Arguments, result, at)
+		return c.recordFileRead(ctx, node, projectKey, agent, call.Function.Arguments, result, at, cwds)
 	case "shell":
-		return c.recordShellGrep(ctx, node, projectKey, agent, call.Function.Arguments, result, at)
+		return c.recordShellGrep(ctx, node, projectKey, agent, call.Function.Arguments, result, at, cwds)
 	default:
 		return nil
 	}
@@ -783,9 +813,11 @@ func (c *RecallCollector) recordMemorySearch(node sessionNode, projectKey string
 }
 
 // recordFileRead folds a generic read_file whose result carries `NN| text`
-// absolute-numbered lines. Only paths that name a memory root count.
-func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64) []recalledSeed {
-	scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, readArgPath(args))
+// absolute-numbered lines. read_file addresses the session's filesystem, so
+// its file_path is resolved as a filesystem path; only one that lands inside a
+// memory root is recalled.
+func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64, cwds map[string]*sessionDir) []recalledSeed {
+	scope, path, ok := c.resolveFileToolPath(ctx, node, projectKey, readArgPath(args), cwds)
 	if !ok {
 		return nil
 	}
@@ -798,12 +830,11 @@ func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, 
 
 // recordShellGrep folds a shell grep's shown hits. The command text decides
 // whether the result is grep output at all (the persisted arguments are the
-// only evidence); relative hit paths resolve against the calling session's
-// own project directory read from its persisted row — never the workspace
-// root — and a hit that cannot be resolved from persisted data is skipped,
-// never guessed. Only the hits the result actually shows are recorded: the
-// sampling caps mean everything else never entered context.
-func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64) []recalledSeed {
+// only evidence); hit paths are filesystem paths and are resolved as such — a
+// hit that cannot be resolved from persisted data is skipped, never guessed.
+// Only the hits the result actually shows are recorded: the sampling caps mean
+// everything else never entered context.
+func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64, cwds map[string]*sessionDir) []recalledSeed {
 	var input struct {
 		Command string `json:"command"`
 	}
@@ -816,9 +847,8 @@ func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode,
 	}
 	seen := make(map[string]bool)
 	var records []recalledSeed
-	cwdCache := map[string]bool{}
 	for _, hit := range hits {
-		scope, path, ok := c.resolveGrepHit(ctx, node, projectKey, hit.file, cwdCache)
+		scope, path, ok := c.resolveFileToolPath(ctx, node, projectKey, hit.file, cwds)
 		if !ok || seen[string(scope)+"|"+path] {
 			continue
 		}
@@ -842,29 +872,54 @@ func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode,
 	return records
 }
 
-// resolveGrepHit resolves one grep hit path against the session's persisted
-// working directory; absolute and already-normalized forms go straight through
-// the shared normalizer. The cwd is read once per session and only when a
-// relative path actually needs it.
-func (c *RecallCollector) resolveGrepHit(ctx context.Context, node sessionNode, projectKey, hitPath string, cache map[string]bool) (ScopeKind, string, bool) {
-	if scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, hitPath); ok {
-		return scope, path, true
+// sessionDir memoizes one session's persisted working directory for one
+// collection pass, so a transcript with many file reads asks the store once.
+type sessionDir struct {
+	loaded bool
+	dir    string
+}
+
+// sessionWorkingDir is the calling session's own persisted project directory
+// (the session row written at birth) — the base every relative filesystem path
+// of a generic file tool is resolved against. It is never the workspace root.
+func (c *RecallCollector) sessionWorkingDir(ctx context.Context, node sessionNode, cwds map[string]*sessionDir) string {
+	entry, ok := cwds[node.id]
+	if !ok {
+		entry = &sessionDir{}
+		cwds[node.id] = entry
 	}
-	// Relative to the session's project directory: the session row's cwd is
-	// the persisted base (written at session birth), never the workspace root.
-	if cache[node.id] {
+	if !entry.loaded {
+		entry.loaded = true
+		if cwd, _, _, err := c.store.SessionWorkingDir(ctx, node.id); err == nil {
+			entry.dir = strings.TrimSpace(cwd)
+		}
+	}
+	return entry.dir
+}
+
+// resolveFileToolPath resolves one path a generic file tool addressed —
+// read_file's file_path, a shell grep hit — into a recalled entry. Such a path
+// is a filesystem path: absolute, or relative to the session's own project
+// directory, never a memories_* path relative to a memory root. No project
+// workspace holds memory files — they exist only under FOREBRAIN_HOME — so a
+// relative path only names a memory file when the session itself works inside
+// one, and a relative path with no persisted directory is skipped, never
+// guessed.
+func (c *RecallCollector) resolveFileToolPath(ctx context.Context, node sessionNode, projectKey, raw string, cwds map[string]*sessionDir) (ScopeKind, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return "", "", false
 	}
-	cache[node.id] = true
-	cwd, _, _, err := c.store.SessionWorkingDir(ctx, node.id)
-	if err != nil || strings.TrimSpace(cwd) == "" {
+	slashed := strings.ReplaceAll(trimmed, "\\", "/")
+	if absoluteMemoryPath(slashed) {
+		return NormalizeMemoryPath(c.roots, projectKey, slashed)
+	}
+	cwd := c.sessionWorkingDir(ctx, node, cwds)
+	if cwd == "" {
 		return "", "", false
 	}
-	joined := cwd + "/" + strings.ReplaceAll(hitPath, "\\", "/")
-	if scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, joined); ok {
-		return scope, path, true
-	}
-	return "", "", false
+	joined := strings.TrimSuffix(strings.ReplaceAll(cwd, "\\", "/"), "/") + "/" + slashed
+	return NormalizeMemoryPath(c.roots, projectKey, joined)
 }
 
 // looksLikeGrepCommand mirrors the semantic filter's own match: grep, egrep,
