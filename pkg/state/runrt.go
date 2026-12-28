@@ -1124,12 +1124,7 @@ func (s *RunStore) SessionOutputRate(ctx context.Context, sessionID string) (com
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, u := range rows {
-		if u.LLMMs > 0 {
-			completionTokens += u.CompletionTokens
-			llmMs += int64(u.LLMMs)
-		}
-	}
+	completionTokens, llmMs = sessionRateTotals(rows)
 	return completionTokens, llmMs, nil
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -1031,14 +1030,11 @@ func SessionUsageTotalsOf(totals state.SessionUsage) StatusUsageTotals {
 	}
 }
 
-// OutputTokensPerSecond is completion tokens per second of model-call time:
-// the one place this rate is computed, so the terminal's Usage page and the
-// web's overview card cannot disagree. Zero when no run recorded a duration.
+// OutputTokensPerSecond delegates to state.OutputTokensPerSecond, the one
+// implementation of the rate shared by every surface. Zero when no run
+// recorded a duration.
 func OutputTokensPerSecond(completionTokens int, llmMs int64) float64 {
-	if llmMs <= 0 || completionTokens <= 0 {
-		return 0
-	}
-	return math.Round(float64(completionTokens)*1000/float64(llmMs)*10) / 10
+	return state.OutputTokensPerSecond(completionTokens, llmMs)
 }
 
 // CacheHitPercent is the provider-level cache-hit rate: read / (read + written

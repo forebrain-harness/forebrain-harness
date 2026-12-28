@@ -197,6 +197,26 @@ func TestOutputTokensPerSecondRoundsToOneDecimal(t *testing.T) {
 	}
 }
 
+func TestOutputTokensPerSecondDelegatesToState(t *testing.T) {
+	cases := []struct {
+		tokens int
+		llmMs  int64
+	}{
+		{tokens: 1000, llmMs: 3000},
+		{tokens: 1, llmMs: 3000},
+		{tokens: 1, llmMs: 100000},
+		{tokens: 100, llmMs: 0},
+		{tokens: 100, llmMs: -50},
+		{tokens: 0, llmMs: 3000},
+		{tokens: -10, llmMs: 3000},
+	}
+	for _, tc := range cases {
+		if got, want := OutputTokensPerSecond(tc.tokens, tc.llmMs), state.OutputTokensPerSecond(tc.tokens, tc.llmMs); got != want {
+			t.Fatalf("OutputTokensPerSecond(%d, %d) = %v, want state value %v", tc.tokens, tc.llmMs, got, want)
+		}
+	}
+}
+
 // TestUsageFactsCarriesTheOutputRate pins the Session row's rate segment and
 // the assembly that fills it: the paired rate query feeds the one algorithm,
 // the fact carries the result when there is one, and a session with no

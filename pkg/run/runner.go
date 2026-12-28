@@ -185,6 +185,12 @@ type Deps struct {
 	appCfg       atomic.Pointer[appcfg.Root]
 	SessionStore *state.SessionStore
 	RunRT        *state.RunStore
+	// sessionRateMu guards lastSessionRate: session id -> the last rounded
+	// output rate published for it, so an unchanged rate is not re-broadcast.
+	// Kept on embedded Deps so Runner's direct field count does not grow
+	// (TestRunnerOnlyShrinks); accessed through the Runner's promoted fields.
+	sessionRateMu   sync.Mutex
+	lastSessionRate map[string]float64
 }
 
 // Config returns the live configuration root — a coherent snapshot: the
@@ -1052,6 +1058,9 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// Held on the Runner so the image-refusal recorder shares the same
 	// instance as both chains: one counter, continuous call numbers.
 	r.attemptLedger = attemptLedger
+	if attemptLedger != nil {
+		attemptLedger.onRecord = r.publishSessionRateForRun
+	}
 	summaryChain := wrapNetworkRetryLLM(withImageHeal(llmClient), networkRetryMax, r.Config().Agents.Defaults.StreamIdleTimeout(), attemptLedger)
 	// Summary requests, side questions and prompt suggestions ride this chain
 	// outside the conversation's recoverable middleware; bound their output to

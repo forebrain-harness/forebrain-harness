@@ -268,6 +268,7 @@ func (x *runExecutor) Run(ctx context.Context, req turn.TurnRequest, started fun
 	// and the resume path files it when it does.
 	if !run.IsRequiresAction(err) {
 		run.PublishContextBudget(runner, runID, sid)
+		run.PublishSessionRate(runner, runID, sid)
 	}
 	// Only persist what this executor owns. A caller that supplied its own
 	// capture is persisting from it too, and doing both would write the same

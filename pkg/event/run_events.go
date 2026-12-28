@@ -138,6 +138,11 @@ const (
 	// RunEventPeerMessageSettled closes one held peer message with what became
 	// of it: released, denied, or expired without an answer.
 	RunEventPeerMessageSettled = "peer_message_settled"
+	// RunEventSessionRate reports the session run tree's current output rate
+	// (completion tokens per second of model-call time, one decimal). Durable by
+	// design: a reload, replay or reattach restores the last readout from the
+	// event log.
+	RunEventSessionRate = "session_rate_updated"
 )
 
 // IsPushOnlyStreamEvent reports a fragment of a run as it happens — answer and

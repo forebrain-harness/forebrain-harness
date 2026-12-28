@@ -26,6 +26,10 @@ type llmAttemptLedger struct {
 	// nextCall numbers the logical requests: one pass through the network
 	// retry wrapper each, however many physical attempts it spans.
 	nextCall atomic.Int64
+	// onRecord runs after a row is written; set once in Runner.Load. It is
+	// called synchronously on the request goroutine and must be cheap or
+	// spawn/guard its own work.
+	onRecord func(runID string)
 }
 
 // newLLMAttemptLedger returns nil when there is no store to write to, which
@@ -206,5 +210,9 @@ func (l *llmAttemptLedger) settle(ctx context.Context, res *llm.Result, err erro
 func (l *llmAttemptLedger) record(ctx context.Context, rec state.LLMAttempt) {
 	if err := l.store.InsertLLMAttempt(ctx, rec); err != nil {
 		slog.WarnContext(ctx, "llm attempt ledger write failed", "run_id", rec.RunID, "call", rec.Call, "attempt", rec.Attempt, "error", err)
+		return
+	}
+	if l.onRecord != nil {
+		l.onRecord(rec.RunID)
 	}
 }
