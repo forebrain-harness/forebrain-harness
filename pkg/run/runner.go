@@ -1087,6 +1087,14 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// conversation's next request, and a compaction's summary request must
 	// neither consume nor acknowledge it.
 	llmClient = wrapSessionTodoReminderLLM(llmClient, r.workspaceRoot())
+	// The memory-citation reminder joins here for the same reason the other
+	// four do: it belongs to this conversation's next request, and a
+	// compaction's summary request must neither consume nor acknowledge it.
+	// A batch task has no memory instruction and no citation tool (see the
+	// gate above), so it gets nothing to remind it with.
+	if r.ProjectType() != state.ProjectTypeBatch {
+		llmClient = wrapMemoryCitationReminderLLM(llmClient, r.workspaceRoot(), r.ProjectKey, r.Config(), r.SessionStore)
+	}
 	// Build compactDeps for the checkpoint path. SessionID is
 	// extracted from context at LLM call time.
 	compactBudget := CompactBudgetOptions(r.Config())
