@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>593 Web 当前会话速度</title>
+<style>
+:root{
+  --sheet-bg:#F4F6F7;
+  --sheet-surface:#FFFFFF;
+  --sheet-ink:#202A32;
+  --sheet-ink-2:#546371;
+  --sheet-ink-3:#667085;
+  --sheet-line:#DCE2E8;
+  --sheet-line-strong:#C9D1D9;
+  --sheet-accent:#1F4A9E;
+  --sheet-accent-soft:#EBF0F9;
+  --ui-font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono-font:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--sheet-bg);color:var(--sheet-ink);font:14px/1.6 var(--ui-font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+a{color:inherit}
+a:focus-visible,button:focus-visible{outline:2px solid var(--sheet-accent);outline-offset:2px}
+
+.sheet-top{border-bottom:1px solid var(--sheet-line)}
+.sheet-top-inner{max-width:1160px;margin:0 auto;height:56px;padding:0 24px;display:flex;align-items:center;gap:16px}
+.brand{display:inline-flex;align-items:center;gap:9px;font-size:13px;font-weight:600;color:var(--sheet-ink);text-decoration:none}
+.brand i{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--sheet-accent);color:#fff;font-style:normal;font-size:12px;font-weight:700;line-height:1}
+.crumb{padding-left:16px;border-left:1px solid var(--sheet-line);font-size:13px;color:var(--sheet-ink-2)}
+.nav{margin-left:auto;display:flex;align-items:center;gap:22px}
+.nav a{padding:6px 0 5px;border-bottom:2px solid transparent;font-size:13px;color:var(--sheet-ink-2);text-decoration:none}
+.nav a:hover{color:var(--sheet-ink)}
+.nav a.on{color:var(--sheet-ink);font-weight:600;border-bottom-color:var(--sheet-accent)}
+
+.sheet{max-width:1160px;margin:0 auto;padding:44px 24px 64px}
+.head h1{margin:0;font-size:30px;line-height:1.25;font-weight:600;letter-spacing:-.02em}
+.head p{margin:10px 0 0;font-size:14px;line-height:1.7;color:var(--sheet-ink-2)}
+
+.stage-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-top:36px;padding-bottom:12px;border-bottom:1px solid var(--sheet-line)}
+.tabs{display:flex;gap:22px;flex-wrap:wrap}
+.tab{padding:0 0 6px;border-bottom:2px solid transparent;font-size:13px;color:var(--sheet-ink-3)}
+.tab:hover{color:var(--sheet-ink-2)}
+.tab.on{color:var(--sheet-ink);font-weight:600;border-bottom-color:var(--sheet-accent)}
+.look{display:flex;align-items:center;gap:18px}
+.look-label{font-size:12px;color:var(--sheet-ink-3)}
+.look button{padding:0 0 6px;border-bottom:2px solid transparent;font-size:12px;color:var(--sheet-ink-3)}
+.look button:hover{color:var(--sheet-ink-2)}
+.look button.on{color:var(--sheet-ink);font-weight:600;border-bottom-color:var(--sheet-accent)}
+.stage{display:flex;justify-content:center;margin-top:30px}
+.caption{margin:18px auto 0;text-align:center;font-size:13px;line-height:1.6;color:var(--sheet-ink-2)}
+
+.specs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin:46px 0 0;padding-top:22px;border-top:1px solid var(--sheet-line)}
+.spec dt{font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--sheet-ink-3)}
+.spec dd{margin:5px 0 0;font-size:13px;line-height:1.6;color:var(--sheet-ink-2)}
+
+.sheet-foot{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-top:46px;padding-top:16px;border-top:1px solid var(--sheet-line);font-size:12px;color:var(--sheet-ink-3)}
+.sheet-foot a{color:var(--sheet-ink-2);text-decoration:none}
+.sheet-foot a:hover{color:var(--sheet-ink)}
+.sheet-foot .push{margin-left:auto}
+
+/* Web app surface: real Forebrain tokens (light and dark) and the real shell. */
+.app{width:min(1040px,100%);border:1px solid var(--sheet-line);border-radius:12px;overflow:hidden;box-shadow:0 24px 48px -24px rgba(16,24,40,.3);
+  --forebrain-bg:#FFFFFF; --forebrain-page-bg:#FFFFFF; --forebrain-surface:#FFFFFF; --forebrain-bg-alt:#F7F8FA;
+  --forebrain-button-alt-bg:#F2F4F7; --forebrain-divider:#E4E7EC; --forebrain-divider-strong:#D0D5DD;
+  --forebrain-text:#101828; --forebrain-text-2:#475467; --forebrain-muted-text:#667085;
+  --forebrain-brand-1:#1F4A9E; --forebrain-brand-hover:#173B80; --forebrain-on-brand:#FFFFFF; --forebrain-warning:#B54708;
+  --rail-bg:#0F1D38; --rail-fg:#E7ECF5; --rail-fg-2:#9FB0CC; --rail-line:#1E3055; --rail-active-bg:#1D3563; --rail-active-fg:#FFFFFF; --rail-btn-bg:#3A67C6; --rail-field-bg:#152646;
+}
+.app.dark{
+  --forebrain-bg:#13151A; --forebrain-page-bg:#13151A; --forebrain-surface:#13151A; --forebrain-bg-alt:#181B21;
+  --forebrain-button-alt-bg:#1D222A; --forebrain-divider:#282E37; --forebrain-divider-strong:#3A424D;
+  --forebrain-text:#E8EBF0; --forebrain-text-2:#B4BCC7; --forebrain-muted-text:#8B95A3;
+  --forebrain-brand-1:#7EA2EA; --forebrain-brand-hover:#9BB8F0; --forebrain-on-brand:#FFFFFF; --forebrain-warning:#F0B44E;
+}
+.app-shell{display:flex;height:620px;background:var(--forebrain-page-bg);color:var(--forebrain-text);font-size:14px}
+.rail{width:248px;flex:0 0 248px;display:flex;flex-direction:column;gap:14px;padding:14px 12px;background:var(--rail-bg);border-right:1px solid var(--rail-line);color:var(--rail-fg)}
+.rail-brand{display:flex;align-items:center;gap:10px;padding:2px 4px}
+.brand-mark{width:28px;height:28px;flex:none}
+.rail-wordmark{font-size:15px;line-height:1.2;color:var(--rail-fg)}
+.rail-wordmark b{font-weight:600}
+.rail-version{padding-left:8px;font-size:10px;letter-spacing:.06em;color:var(--rail-fg-2)}
+.tenant{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--rail-line);border-left:2px solid var(--rail-btn-bg);border-radius:8px;background:var(--rail-field-bg)}
+.tenant-copy{min-width:0;flex:1}
+.tenant-label{display:block;font-size:11px;color:var(--rail-fg-2)}
+.tenant-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500}
+.tenant svg{width:14px;height:14px;flex:none;color:var(--rail-fg-2)}
+.rail-nav{display:flex;flex-direction:column;gap:2px}
+.rail-link{display:flex;align-items:center;gap:9px;border-radius:8px;padding:7px 10px;font-size:13px;color:var(--rail-fg-2)}
+.rail-link svg{width:15px;height:15px;flex:none}
+.rail-link.active{background:var(--rail-active-bg);color:var(--rail-active-fg);font-weight:500}
+.rail-foot{margin-top:auto;border-top:1px solid var(--rail-line);padding-top:10px}
+
+.work{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--forebrain-page-bg)}
+.topbar{flex:none;display:flex;align-items:center;height:48px;padding:0 20px;border-bottom:1px solid var(--forebrain-divider);font-size:14px;font-weight:600}
+.chat-main{flex:1;min-height:0;display:flex;flex-direction:column}
+.thread{flex:1;min-height:0;overflow:hidden}
+.thread-col{width:min(700px,100% - 48px);margin-inline:auto;display:flex;flex-direction:column;gap:18px;padding:24px 0 8px}
+.msg.user{display:flex;justify-content:flex-end}
+.msg.user .bubble{max-width:78%;padding:10px 14px;border:1px solid var(--forebrain-divider);border-radius:10px;background:var(--forebrain-bg-alt);font-size:14px;line-height:1.6}
+.msg .who{display:block;margin-bottom:4px;font-size:11.5px;font-weight:600;color:var(--forebrain-text-2)}
+.msg.assistant p{margin:0;font-size:15px;line-height:1.75}
+.cursor-block{display:inline-block;width:7px;height:15px;margin-left:2px;vertical-align:-2px;background:var(--forebrain-text);opacity:.7}
+
+.fresh-empty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--forebrain-text-2)}
+.fresh-empty b{font-size:20px;font-weight:600;color:var(--forebrain-text)}
+.starters{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.starter{height:30px;padding:0 12px;border:1px solid var(--forebrain-divider);border-radius:999px;font-size:12px;color:var(--forebrain-text-2);background:var(--forebrain-surface)}
+
+.run-status{display:flex;align-items:center;gap:7px;margin-bottom:6px;padding:0 2px;font-size:12px;line-height:1.4;color:var(--forebrain-text-2)}
+.run-status-spin{width:13px;height:13px;flex:none;border:2px solid var(--forebrain-divider-strong);border-top-color:var(--forebrain-brand-1);border-radius:50%}
+.run-status-label{font-variant-numeric:tabular-nums}
+
+.chat-composer{flex:none;width:min(700px,100% - 48px);margin:0 auto 16px}
+.input-card{border:1px solid var(--forebrain-divider-strong);border-radius:12px;background:var(--forebrain-surface);padding:11px 8px 8px}
+.composer-textarea{min-height:52px;padding:0 3px;font-size:14px;line-height:1.55;color:var(--forebrain-muted-text)}
+.input-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.chips-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+.forebrain-chip-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;border:1px solid var(--forebrain-divider);border-radius:6px;padding:0 10px;font-size:12px;line-height:1;color:var(--forebrain-text-2);background:var(--forebrain-surface);white-space:nowrap}
+.forebrain-chip-btn:hover{border-color:var(--forebrain-divider-strong);color:var(--forebrain-text)}
+.forebrain-chip-btn svg{width:14px;height:14px;flex:none}
+.forebrain-chip-btn .caret{width:12px;height:12px;color:var(--forebrain-muted-text)}
+.forebrain-plus-btn{width:28px;height:28px;padding:0}
+.forebrain-plus-btn svg{width:16px;height:16px}
+.forebrain-send{width:32px;height:32px;border-radius:6px;background:var(--forebrain-brand-1);color:var(--forebrain-on-brand);display:grid;place-items:center;flex:none}
+.forebrain-send:hover{background:var(--forebrain-brand-hover)}
+.forebrain-send svg{width:16px;height:16px}
+.forebrain-send.stop svg{width:12px;height:12px}
+.forebrain-ctx-ring-btn{width:auto;min-width:28px;height:28px;padding:0 4px;display:inline-flex;align-items:center;gap:4px;border-radius:6px;color:var(--forebrain-muted-text)}
+.forebrain-ctx-ring{width:18px;height:18px;display:block}
+.forebrain-ctx-ring-pc{font-size:11.5px;color:var(--forebrain-warning);font-variant-numeric:tabular-nums}
+
+/* Session rate readout: quiet metadata, no container, no fixed height. */
+.forebrain-session-rate{position:relative;display:inline-flex;align-items:center;padding:0 2px;font-size:11.5px;font-weight:500;line-height:1;color:var(--forebrain-text-2);font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
+
+@media(prefers-reduced-motion:no-preference){
+  .nav a,.tab,.look button,.forebrain-chip-btn{transition:color .12s,border-color .12s,background .12s,opacity .12s,transform .12s}
+}
+@media(max-width:900px){
+  .specs{grid-template-columns:minmax(0,1fr);gap:18px}
+  .rail{display:none}
+}
+@media(max-width:600px){
+  .sheet-top-inner{height:auto;flex-wrap:wrap;padding:14px 20px;gap:10px}
+  .crumb{border-left:0;padding-left:0}
+  .nav{margin-left:0;width:100%}
+  .sheet{padding:32px 20px 48px}
+  .head h1{font-size:25px}
+  .stage-head{align-items:flex-start;flex-direction:column;gap:12px}
+  .app-shell{height:560px}
+}
+</style>
+</head>
+<body>
+<header class="sheet-top">
+  <div class="sheet-top-inner">
+    <a class="brand" href="593-session-tps-design-review.md"><i>F</i>Forebrain</a>
+    <span class="crumb">当前会话速度</span>
+    <nav class="nav" aria-label="原型">
+      <a href="593-session-tps-tui-prototype.html">TUI</a>
+      <a class="on" href="593-session-tps-web-prototype.html">Web</a>
+      <a href="593-session-tps-vscode-prototype.html">VS Code</a>
+    </nav>
+  </div>
+</header>
+
+<main class="sheet">
+  <section class="head">
+    <h1>输入框旁的会话速度</h1>
+    <p>右侧控件行里，上下文环前面，一个安静的数字。</p>
+  </section>
+
+  <div class="stage-head">
+    <div class="tabs" id="tabs" role="tablist" aria-label="状态"></div>
+    <div class="look" id="look" role="group" aria-label="外观">
+      <span class="look-label">外观</span>
+      <button type="button" data-theme="light">浅色</button>
+      <button type="button" data-theme="dark">深色</button>
+    </div>
+  </div>
+  <section class="stage" aria-live="polite" id="stage"></section>
+  <p class="caption" id="caption"></p>
+
+  <dl class="specs">
+    <div class="spec"><dt>位置</dt><dd>右侧控件行，上下文环之前</dd></div>
+    <div class="spec"><dt>刷新</dt><dd>每次模型调用结束后</dd></div>
+    <div class="spec"><dt>缺失</dt><dd>整段不渲染</dd></div>
+  </dl>
+
+  <footer class="sheet-foot">
+    <span>593 当前会话速度</span>
+    <a href="593-session-tps-tui-prototype.html">TUI →</a>
+    <a href="593-session-tps-vscode-prototype.html">VS Code →</a>
+    <a class="push" href="593-session-tps-design-review.md">评审记录</a>
+  </footer>
+</main>
+
+<script>
+(function(){
+'use strict';
+
+const STATES = {
+  idle: {
+    tab: '空闲', rate: 18.4, ctx: 94, status: null,
+    cap: '回答结束后，读数留在输入框旁。'
+  },
+  generating: {
+    tab: '生成中', rate: 21.4, ctx: 88, status: '工作中 (3s)',
+    cap: '显示上一次调用结束后的读数。'
+  },
+  fresh: {
+    tab: '新会话', rate: null, ctx: null, status: null,
+    cap: '还没有读数，这里什么都不放。'
+  }
+};
+const ui = { mode: 'idle', theme: 'light' };
+
+const ICON = {
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+  arrowUp:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>',
+  stop:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  chevronDown:'<svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+  cpu:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>',
+  brain:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg>',
+  message:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  folder:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+  settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>'
+};
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const fmtRate = r => r.toFixed(1) + ' tok/s';
+
+function brandMarkHtml(){
+  return '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#FFFFFF"/><path d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z" fill="#0F1D38"/><rect x="18.5" y="20.5" width="4" height="4" rx="0.6" fill="#0F1D38"/></svg>';
+}
+
+function ringHtml(pct){
+  if (pct == null) return '';
+  const r = 7, c = 2 * Math.PI * r;
+  const warn = pct >= 80;
+  const stroke = warn ? 'var(--forebrain-warning)' : 'var(--forebrain-brand-1)';
+  const arc = (c * pct / 100).toFixed(1);
+  return '<span class="forebrain-ctx-ring-btn" aria-label="' + esc('上下文已用 ' + pct + '%') + '">' +
+    '<svg class="forebrain-ctx-ring" viewBox="0 0 18 18" aria-hidden="true">' +
+      '<circle cx="9" cy="9" r="7" fill="none" stroke="var(--forebrain-divider-strong)" stroke-width="2.2"/>' +
+      '<circle cx="9" cy="9" r="7" fill="none" stroke="' + stroke + '" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="' + arc + ' ' + c.toFixed(1) + '" transform="rotate(-90 9 9)"/>' +
+    '</svg>' +
+    (warn ? '<span class="forebrain-ctx-ring-pc">' + pct + '%</span>' : '') +
+  '</span>';
+}
+
+function threadHtml(){
+  if (ui.mode === 'fresh') {
+    return '<div class="fresh-empty"><b>今天想聊点什么？</b>' +
+      '<div class="starters"><span class="starter">解释这个仓库</span><span class="starter">检查我的改动</span></div></div>';
+  }
+  if (ui.mode === 'generating') {
+    return '<div class="thread-col">' +
+      '<div class="msg user"><div class="bubble">给计费 webhook 加上重放保护。</div></div>' +
+      '<div class="msg assistant"><span class="who">Forebrain</span><p>先检查了按租户隔离的去重表。现在把回执和账本放进同一个事务里写入<span class="cursor-block"></span></p></div>' +
+    '</div>';
+  }
+  return '<div class="thread-col">' +
+    '<div class="msg user"><div class="bubble">给计费 webhook 加上重放保护。</div></div>' +
+    '<div class="msg assistant"><span class="who">Forebrain</span><p>处理函数现在会先查按租户隔离的去重表，再写账本。只有网络失败会走重试，签名校验失败直接拒绝。</p></div>' +
+  '</div>';
+}
+
+function composerHtml(st){
+  const rate = st.rate != null
+    ? '<span class="forebrain-session-rate" data-testid="session-rate">' + esc(fmtRate(st.rate)) + '</span>'
+    : '';
+  const send = ui.mode === 'generating'
+    ? '<button type="button" class="forebrain-send stop" aria-label="停止">' + ICON.stop + '</button>'
+    : '<button type="button" class="forebrain-send" aria-label="发送">' + ICON.arrowUp + '</button>';
+  return '<div class="chat-composer">' +
+    (st.status ? '<div class="run-status"><span class="run-status-spin" aria-hidden="true"></span><span class="run-status-label">' + esc(st.status) + '</span></div>' : '') +
+    '<div class="input-card"><div class="composer-textarea">输入消息…</div><div class="input-footer">' +
+      '<button type="button" class="forebrain-chip-btn forebrain-plus-btn" aria-label="添加">' + ICON.plus + '</button>' +
+      '<div class="chips-right">' +
+        rate +
+        ringHtml(st.ctx) +
+        '<button type="button" class="forebrain-chip-btn">' + ICON.cpu + '<span>atlas-4.1</span>' + ICON.chevronDown + '</button>' +
+        '<button type="button" class="forebrain-chip-btn">' + ICON.brain + '<span>high</span>' + ICON.chevronDown + '</button>' +
+        send +
+      '</div>' +
+    '</div></div>' +
+  '</div>';
+}
+
+function render(){
+  const st = STATES[ui.mode];
+  document.getElementById('tabs').innerHTML = Object.keys(STATES).map(k =>
+    '<button type="button" role="tab" aria-selected="' + (ui.mode === k) + '" data-mode="' + k + '" class="tab' + (ui.mode === k ? ' on' : '') + '">' + esc(STATES[k].tab) + '</button>'
+  ).join('');
+
+  document.getElementById('look').innerHTML =
+    '<span class="look-label">外观</span>' +
+    ['light', 'dark'].map(t =>
+      '<button type="button" data-theme="' + t + '" class="' + (ui.theme === t ? ' on' : '') + '">' + (t === 'light' ? '浅色' : '深色') + '</button>'
+    ).join('');
+
+  document.getElementById('stage').innerHTML = '<div class="app' + (ui.theme === 'dark' ? ' dark' : '') + '"><div class="app-shell">' +
+    '<aside class="rail" aria-hidden="true"><div class="rail-brand">' + brandMarkHtml() +
+      '<span class="rail-wordmark"><b>Forebrain</b></span><span class="rail-version">v0.1.0</span></div>' +
+      '<div class="tenant"><span class="tenant-copy"><span class="tenant-label">当前代理</span><span class="tenant-name">atlas-billing</span></span>' + ICON.chevronDown + '</div>' +
+      '<div class="rail-nav">' +
+        '<div class="rail-link active">' + ICON.message + '<span>对话</span></div>' +
+        '<div class="rail-link">' + ICON.folder + '<span>项目</span></div>' +
+        '<div class="rail-link">' + ICON.brain + '<span>记忆</span></div>' +
+      '</div>' +
+      '<div class="rail-foot"><div class="rail-link">' + ICON.settings + '<span>设置</span></div></div>' +
+    '</aside>' +
+    '<div class="work"><header class="topbar">对话</header>' +
+      '<main class="chat-main"><div class="thread">' + threadHtml() + '</div>' + composerHtml(st) + '</main>' +
+    '</div>' +
+  '</div></div>';
+
+  document.getElementById('caption').textContent = st.cap;
+}
+
+document.getElementById('tabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-mode]');
+  if (!b) return;
+  ui.mode = b.dataset.mode;
+  render();
+});
+document.getElementById('look').addEventListener('click', e => {
+  const b = e.target.closest('[data-theme]');
+  if (!b) return;
+  ui.theme = b.dataset.theme;
+  render();
+});
+
+(function(){
+  const tok = decodeURIComponent(location.hash.replace(/^#/, '')).split('+')[0];
+  if (tok && STATES[tok]) ui.mode = tok;
+})();
+
+render();
+})();
+</script>
+</body>
+</html>

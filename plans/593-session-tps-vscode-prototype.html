@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>593 VS Code 当前会话速度</title>
+<style>
+:root{
+  --sheet-bg:#F4F6F7;
+  --sheet-surface:#FFFFFF;
+  --sheet-ink:#202A32;
+  --sheet-ink-2:#546371;
+  --sheet-ink-3:#667085;
+  --sheet-line:#DCE2E8;
+  --sheet-line-strong:#C9D1D9;
+  --sheet-accent:#1F4A9E;
+  --sheet-accent-soft:#EBF0F9;
+  --ui-font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono-font:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--sheet-bg);color:var(--sheet-ink);font:14px/1.6 var(--ui-font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+a{color:inherit}
+a:focus-visible,button:focus-visible{outline:2px solid var(--sheet-accent);outline-offset:2px}
+
+.sheet-top{border-bottom:1px solid var(--sheet-line)}
+.sheet-top-inner{max-width:1160px;margin:0 auto;height:56px;padding:0 24px;display:flex;align-items:center;gap:16px}
+.brand{display:inline-flex;align-items:center;gap:9px;font-size:13px;font-weight:600;color:var(--sheet-ink);text-decoration:none}
+.brand i{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--sheet-accent);color:#fff;font-style:normal;font-size:12px;font-weight:700;line-height:1}
+.crumb{padding-left:16px;border-left:1px solid var(--sheet-line);font-size:13px;color:var(--sheet-ink-2)}
+.nav{margin-left:auto;display:flex;align-items:center;gap:22px}
+.nav a{padding:6px 0 5px;border-bottom:2px solid transparent;font-size:13px;color:var(--sheet-ink-2);text-decoration:none}
+.nav a:hover{color:var(--sheet-ink)}
+.nav a.on{color:var(--sheet-ink);font-weight:600;border-bottom-color:var(--sheet-accent)}
+
+.sheet{max-width:1160px;margin:0 auto;padding:44px 24px 64px}
+.head h1{margin:0;font-size:30px;line-height:1.25;font-weight:600;letter-spacing:-.02em}
+.head p{margin:10px 0 0;font-size:14px;line-height:1.7;color:var(--sheet-ink-2)}
+
+.stage-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-top:36px;padding-bottom:12px;border-bottom:1px solid var(--sheet-line)}
+.tabs{display:flex;gap:22px;flex-wrap:wrap}
+.tab{padding:0 0 6px;border-bottom:2px solid transparent;font-size:13px;color:var(--sheet-ink-3)}
+.tab:hover{color:var(--sheet-ink-2)}
+.tab.on{color:var(--sheet-ink);font-weight:600;border-bottom-color:var(--sheet-accent)}
+.look{display:flex;align-items:center;gap:18px}
+.look-label{font-size:12px;color:var(--sheet-ink-3)}
+.look button{padding:0 0 6px;border-bottom:2px solid transparent;font-size:12px;color:var(--sheet-ink-3)}
+.look button:hover{color:var(--sheet-ink-2)}
+.look button.on{color:var(--sheet-ink);font-weight:600;border-bottom-color:var(--sheet-accent)}
+.stage{display:flex;justify-content:center;margin-top:30px}
+.caption{margin:18px auto 0;text-align:center;font-size:13px;line-height:1.6;color:var(--sheet-ink-2)}
+
+.specs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin:46px 0 0;padding-top:22px;border-top:1px solid var(--sheet-line)}
+.spec dt{font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--sheet-ink-3)}
+.spec dd{margin:5px 0 0;font-size:13px;line-height:1.6;color:var(--sheet-ink-2)}
+
+.sheet-foot{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-top:46px;padding-top:16px;border-top:1px solid var(--sheet-line);font-size:12px;color:var(--sheet-ink-3)}
+.sheet-foot a{color:var(--sheet-ink-2);text-decoration:none}
+.sheet-foot a:hover{color:var(--sheet-ink)}
+.sheet-foot .push{margin-left:auto}
+
+/* VS Code workbench mock: editor + Forebrain panel + native status bar. */
+.vsc{--vsc-editor-bg:#1E1E1E; --vsc-editor-fg:#D4D4D4; --vsc-line:#858585; --vsc-panel-bg:#181818; --vsc-border:#2B2B2B;
+  --vsc-tab-bg:#181818; --vsc-tab-fg:#969696; --vsc-tab-active-bg:#1E1E1E; --vsc-tab-active-fg:#FFFFFF; --vsc-tab-top:#007FD4;
+  --vsc-status-bg:#181818; --vsc-status-fg:#CCCCCC; --vsc-status-hover:#2A2D2E; --vsc-tip-bg:#252526; --vsc-tip-border:#454545; --vsc-tip-fg:#CCCCCC;
+  --vsc-symbol:#569CD6; --vsc-string:#CE9178; --vsc-comment:#6A9955; --vsc-keyword:#C586C0; --vsc-fn:#DCDCAA;
+  --wv-bg:#13151A; --wv-bg-alt:#181B21; --wv-divider:#282E37; --wv-divider-strong:#3A424D;
+  --wv-text:#E8EBF0; --wv-text-2:#B4BCC7; --wv-muted:#8B95A3; --wv-brand:#7EA2EA; --wv-on-brand:#FFFFFF; --wv-warning:#F0B44E;
+  position:relative;width:min(1040px,100%);border:1px solid var(--vsc-border);border-radius:10px;overflow:hidden;background:var(--vsc-editor-bg);box-shadow:0 24px 48px -24px rgba(16,24,40,.45);font-size:13px}
+.vsc[data-theme="light"]{--vsc-editor-bg:#FFFFFF; --vsc-editor-fg:#333333; --vsc-line:#6E7681; --vsc-panel-bg:#F8F8F8; --vsc-border:#E5E5E5;
+  --vsc-tab-bg:#F3F3F3; --vsc-tab-fg:#6F6F6F; --vsc-tab-active-bg:#FFFFFF; --vsc-tab-active-fg:#333333; --vsc-tab-top:#005FB8;
+  --vsc-status-bg:#F3F3F3; --vsc-status-fg:#333333; --vsc-status-hover:#E8E8E8; --vsc-tip-bg:#FFFFFF; --vsc-tip-border:#C8C8C8; --vsc-tip-fg:#333333;
+  --vsc-symbol:#0451A5; --vsc-string:#A31515; --vsc-comment:#008000; --vsc-keyword:#AF00DB; --vsc-fn:#795E26;
+  --wv-bg:#FFFFFF; --wv-bg-alt:#F7F8FA; --wv-divider:#E4E7EC; --wv-divider-strong:#D0D5DD;
+  --wv-text:#101828; --wv-text-2:#475467; --wv-muted:#667085; --wv-brand:#1F4A9E; --wv-on-brand:#FFFFFF; --wv-warning:#B54708}
+
+.vsc-main{display:grid;grid-template-columns:minmax(0,1fr) 440px;height:600px}
+.vsc-editor{display:flex;flex-direction:column;min-width:0;background:var(--vsc-editor-bg);color:var(--vsc-editor-fg)}
+.vsc-tabs{display:flex;height:35px;flex:none;background:var(--vsc-tab-bg);border-bottom:1px solid var(--vsc-border);overflow:hidden}
+.vsc-tab{display:inline-flex;align-items:center;gap:7px;padding:0 12px;border-top:2px solid transparent;font-size:12px;color:var(--vsc-tab-fg);white-space:nowrap}
+.vsc-tab.active{background:var(--vsc-tab-active-bg);color:var(--vsc-tab-active-fg);border-top-color:var(--vsc-tab-top)}
+.vsc-tab .dot{width:7px;height:7px;border-radius:2px;background:currentColor;opacity:.55}
+.vsc-code{flex:1;min-height:0;overflow:hidden;padding:12px 0;font:12px/20px var(--mono-font)}
+.vsc-row{display:flex;height:20px;white-space:pre}
+.vsc-ln{flex:none;width:44px;padding-right:14px;text-align:right;color:var(--vsc-line);user-select:none}
+.vsc-code .k{color:var(--vsc-keyword)}
+.vsc-code .s{color:var(--vsc-symbol)}
+.vsc-code .t{color:var(--vsc-string)}
+.vsc-code .c{color:var(--vsc-comment)}
+.vsc-code .f{color:var(--vsc-fn)}
+
+.vsc-panel{display:flex;flex-direction:column;min-width:0;border-left:1px solid var(--vsc-border);background:var(--vsc-panel-bg)}
+.vsc-panel-head{flex:none;display:flex;align-items:center;justify-content:space-between;height:35px;padding:0 12px;border-bottom:1px solid var(--vsc-border);font-size:12px;font-weight:600;color:var(--vsc-status-fg)}
+.vsc-panel-head svg{width:14px;height:14px;color:var(--vsc-tab-fg)}
+.wv-app{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--wv-bg);color:var(--wv-text);font-size:13px}
+.wv-main{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.wv-thread{flex:1;min-height:0;overflow:hidden;padding:14px 12px 10px;display:flex;flex-direction:column;gap:12px}
+.wv-user{display:flex;justify-content:flex-end}
+.wv-user-bubble{max-width:86%;padding:8px 12px;border:1px solid var(--wv-divider);border-radius:8px;background:var(--wv-bg-alt);line-height:1.55}
+.wv-assistant{max-width:94%}
+.wv-role{display:block;margin-bottom:3px;font-size:11px;font-weight:600;color:var(--wv-text-2)}
+.wv-assistant p{margin:0;line-height:1.62}
+.wv-cursor{display:inline-block;width:6px;height:13px;margin-left:2px;vertical-align:-2px;background:var(--wv-text);opacity:.7}
+.wv-fresh{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--wv-text-2)}
+.wv-fresh b{font-size:15px;font-weight:600;color:var(--wv-text)}
+.wv-fresh span{font-size:12px}
+
+.wv-composer{flex:none;padding:6px 10px 10px;border-top:1px solid var(--wv-divider);background:var(--wv-bg)}
+.wv-input{border:1px solid var(--wv-divider-strong);border-radius:10px;background:var(--wv-bg);padding:9px 8px 6px}
+.wv-placeholder{padding:0 2px 12px;font-size:13px;color:var(--wv-muted)}
+.wv-input-foot{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.wv-sp{flex:1;min-width:0}
+.wv-input-foot .chip{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;padding:0 7px;border:1px solid var(--wv-divider);border-radius:6px;font-size:11.5px;line-height:1;color:var(--wv-text-2);background:var(--wv-bg);white-space:nowrap}
+.wv-input-foot .chip svg{width:12px;height:12px;flex:none}
+.wv-input-foot .chip .caret{width:11px;height:11px;color:var(--wv-muted)}
+.wv-input-foot .plus{width:28px;height:28px;padding:0}
+.wv-input-foot .plus svg{width:14px;height:14px}
+.wv-send{width:26px;height:26px;flex:none;display:grid;place-items:center;border-radius:6px;background:var(--wv-brand);color:var(--wv-on-brand)}
+.wv-send svg{width:14px;height:14px}
+.wv-send.stop svg{width:10px;height:10px}
+.wv-ring{width:auto;min-width:26px;height:26px;padding:0 3px;display:inline-flex;align-items:center;gap:3px;border-radius:6px;color:var(--wv-muted)}
+.wv-ring svg{width:16px;height:16px;display:block}
+.wv-ring-pc{font-size:11px;color:var(--wv-warning);font-variant-numeric:tabular-nums}
+
+/* Same shared readout as Web: quiet metadata, no container, no fixed height. */
+.forebrain-session-rate{position:relative;display:inline-flex;align-items:center;padding:0 2px;font-size:11.5px;font-weight:500;line-height:1;color:var(--wv-text-2);font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
+
+.vsc-status{display:flex;align-items:center;height:24px;background:var(--vsc-status-bg);color:var(--vsc-status-fg);font-size:11px;line-height:24px;white-space:nowrap;overflow:hidden}
+.vsc-item{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 6px;flex:none}
+.vsc-item svg{width:12px;height:12px;flex:none}
+.vsc-item:hover{background:var(--vsc-status-hover)}
+.vsc-spin{width:11px;height:11px;flex:none;border:1.5px solid var(--vsc-tab-fg);border-top-color:var(--vsc-status-fg);border-radius:50%}
+.vsc-right{margin-left:auto;display:inline-flex;align-items:center}
+.vsc-tip{position:absolute;left:8px;bottom:30px;max-width:360px;padding:7px 10px;border:1px solid var(--vsc-tip-border);border-radius:5px;background:var(--vsc-tip-bg);color:var(--vsc-tip-fg);font:11.5px/1.7 var(--ui-font);white-space:pre-line;box-shadow:0 6px 18px rgba(0,0,0,.32);z-index:4}
+
+@media(prefers-reduced-motion:no-preference){
+  .nav a,.tab,.look button{transition:color .12s,border-color .12s,opacity .12s,transform .12s}
+}
+@media(max-width:920px){
+  .specs{grid-template-columns:minmax(0,1fr);gap:18px}
+  .vsc-main{grid-template-columns:minmax(0,1fr) 360px}
+}
+@media(max-width:760px){
+  .vsc-editor{display:none}
+  .vsc-main{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:600px){
+  .sheet-top-inner{height:auto;flex-wrap:wrap;padding:14px 20px;gap:10px}
+  .crumb{border-left:0;padding-left:0}
+  .nav{margin-left:0;width:100%}
+  .sheet{padding:32px 20px 48px}
+  .head h1{font-size:25px}
+  .stage-head{align-items:flex-start;flex-direction:column;gap:12px}
+  .vsc-main{height:540px}
+}
+</style>
+</head>
+<body>
+<header class="sheet-top">
+  <div class="sheet-top-inner">
+    <a class="brand" href="593-session-tps-design-review.md"><i>F</i>Forebrain</a>
+    <span class="crumb">当前会话速度</span>
+    <nav class="nav" aria-label="原型">
+      <a href="593-session-tps-tui-prototype.html">TUI</a>
+      <a href="593-session-tps-web-prototype.html">Web</a>
+      <a class="on" href="593-session-tps-vscode-prototype.html">VS Code</a>
+    </nav>
+  </div>
+</header>
+
+<main class="sheet">
+  <section class="head">
+    <h1>面板和状态栏，同一个速度</h1>
+    <p>面板开着看输入框，收起就看状态栏。</p>
+  </section>
+
+  <div class="stage-head">
+    <div class="tabs" id="tabs" role="tablist" aria-label="状态"></div>
+    <div class="look" id="look" role="group" aria-label="外观">
+      <span class="look-label">外观</span>
+      <button type="button" data-theme="dark">深色</button>
+      <button type="button" data-theme="light">浅色</button>
+    </div>
+  </div>
+  <section class="stage" aria-live="polite" id="stage"></section>
+  <p class="caption" id="caption"></p>
+
+  <dl class="specs">
+    <div class="spec"><dt>位置</dt><dd>输入框旁；状态栏在上下文告警之前</dd></div>
+    <div class="spec"><dt>刷新</dt><dd>每次模型调用结束后</dd></div>
+    <div class="spec"><dt>缺失</dt><dd>两处都不显示</dd></div>
+  </dl>
+
+  <footer class="sheet-foot">
+    <span>593 当前会话速度</span>
+    <a href="593-session-tps-tui-prototype.html">TUI →</a>
+    <a href="593-session-tps-web-prototype.html">Web →</a>
+    <a class="push" href="593-session-tps-design-review.md">评审记录</a>
+  </footer>
+</main>
+
+<script>
+(function(){
+'use strict';
+
+const STATES = {
+  idle: {
+    tab: '空闲', rate: 18.4, ctx: 88, runActive: false, todo: '2/4', pending: 1, tip: true,
+    cap: '状态栏显示读数；悬停提示为原有各行（不含速率说明）。'
+  },
+  running: {
+    tab: '运行中', rate: 21.4, ctx: 88, runActive: true, todo: '2/4', pending: 0, tip: false,
+    cap: '生成时显示上一次调用结束后的读数。'
+  },
+  fresh: {
+    tab: '新会话', rate: null, ctx: null, runActive: false, todo: '', pending: 0, tip: false,
+    cap: '还没有读数，面板和状态栏都不显示。'
+  }
+};
+const ui = { mode: 'idle', theme: 'dark' };
+
+const ICON = {
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+  arrowUp:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>',
+  stop:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  chevronDown:'<svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+  cpu:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>',
+  brain:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg>',
+  split:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>'
+};
+const CODICON = {
+  radio:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><path d="M5.4 5.4a3.7 3.7 0 0 0 0 5.2M10.6 5.4a3.7 3.7 0 0 1 0 5.2M3.4 3.4a6.5 6.5 0 0 0 0 9.2M12.6 3.4a6.5 6.5 0 0 1 0 9.2"/></svg>',
+  check:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8.5 6 12l7.5-8"/></svg>',
+  bell:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5a4.5 4.5 0 0 1 9 0c0 4 2 4.5 2 5.5h-13c0-1 2-1.5 2-5.5z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/></svg>',
+  pulse:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1 8h3l1.5-4.5L8.5 12 10 8h5"/></svg>',
+  pie:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 2.2V8h5.8"/></svg>'
+};
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const fmtRate = r => r.toFixed(1) + ' tok/s';
+
+function ringHtml(pct){
+  if (pct == null) return '';
+  const r = 6.4, c = 2 * Math.PI * r;
+  const warn = pct >= 80;
+  const stroke = warn ? 'var(--wv-warning)' : 'var(--wv-brand)';
+  const arc = (c * pct / 100).toFixed(1);
+  return '<span class="wv-ring" aria-label="' + esc('上下文已用 ' + pct + '%') + '">' +
+    '<svg viewBox="0 0 16 16" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="' + r + '" fill="none" stroke="var(--wv-divider-strong)" stroke-width="2"/>' +
+      '<circle cx="8" cy="8" r="' + r + '" fill="none" stroke="' + stroke + '" stroke-width="2" stroke-linecap="round" stroke-dasharray="' + arc + ' ' + c.toFixed(1) + '" transform="rotate(-90 8 8)"/>' +
+    '</svg>' +
+    (warn ? '<span class="wv-ring-pc">' + pct + '%</span>' : '') +
+  '</span>';
+}
+
+function editorHtml(){
+  const rows = [
+    '<span class="c">// pkg/billing/webhook.go</span>',
+    '<span class="k">package</span> billing',
+    '',
+    '<span class="k">func</span> (h *<span class="f">Handler</span>) <span class="f">ServeHTTP</span>(w http.<span class="f">ResponseWriter</span>, r *http.<span class="f">Request</span>) {',
+    '    <span class="k">if</span> !h.<span class="f">verify</span>(r) {',
+    '        http.<span class="f">Error</span>(w, <span class="t">"bad signature"</span>, http.StatusUnauthorized)',
+    '        <span class="k">return</span>',
+    '    }',
+    '    <span class="k">if</span> h.<span class="f">seen</span>(r.<span class="f">Context</span>(), r.Header.<span class="f">Get</span>(<span class="t">"X-Event-Id"</span>)) {',
+    '        w.<span class="f">WriteHeader</span>(http.StatusOK)',
+    '        <span class="k">return</span>',
+    '    }',
+    '    h.ledger.<span class="f">Append</span>(r.<span class="f">Context</span>(), eventFrom(r))',
+    '}'
+  ];
+  return '<div class="vsc-tabs"><span class="vsc-tab active"><span class="dot"></span>webhook.go</span><span class="vsc-tab"><span class="dot"></span>handler_test.go</span></div>' +
+    '<div class="vsc-code">' + rows.map((row, i) =>
+      '<div class="vsc-row"><span class="vsc-ln">' + (i + 1) + '</span><span>' + (row || ' ') + '</span></div>'
+    ).join('') + '</div>';
+}
+
+function threadHtml(){
+  if (ui.mode === 'fresh') {
+    return '<div class="wv-fresh"><b>今天想聊点什么？</b><span>在这里问代码，或者让我改一处。</span></div>';
+  }
+  if (ui.mode === 'running') {
+    return '<div class="wv-user"><div class="wv-user-bubble">给计费 webhook 加上重放保护。</div></div>' +
+      '<div class="wv-assistant"><span class="wv-role">Forebrain</span><p>先检查了按租户隔离的去重表。现在把回执和账本放进同一个事务里写入<span class="wv-cursor"></span></p></div>';
+  }
+  return '<div class="wv-user"><div class="wv-user-bubble">给计费 webhook 加上重放保护。</div></div>' +
+    '<div class="wv-assistant"><span class="wv-role">Forebrain</span><p>处理函数现在会先查按租户隔离的去重表，再写账本。只有网络失败会走重试，签名校验失败直接拒绝。</p></div>';
+}
+
+function composerHtml(st){
+  const rate = st.rate != null
+    ? '<span class="forebrain-session-rate" data-testid="session-rate">' + esc(fmtRate(st.rate)) + '</span>'
+    : '';
+  const send = ui.mode === 'running'
+    ? '<button type="button" class="wv-send stop" aria-label="停止">' + ICON.stop + '</button>'
+    : '<button type="button" class="wv-send" aria-label="发送">' + ICON.arrowUp + '</button>';
+  return '<div class="wv-composer"><div class="wv-input"><div class="wv-placeholder">输入消息…</div><div class="wv-input-foot">' +
+    '<button type="button" class="chip plus" aria-label="添加">' + ICON.plus + '</button>' +
+    '<span class="wv-sp"></span>' +
+    rate +
+    ringHtml(st.ctx) +
+    '<button type="button" class="chip">' + ICON.cpu + '<span>atlas-4.1</span>' + ICON.chevronDown + '</button>' +
+    '<button type="button" class="chip">' + ICON.brain + '<span>high</span>' + ICON.chevronDown + '</button>' +
+    send +
+  '</div></div></div>';
+}
+
+function statusItemHtml(st){
+  const runIcon = st.runActive ? '<span class="vsc-spin" aria-hidden="true"></span>' : CODICON.radio;
+  let html = runIcon + '<span>Forebrain</span>';
+  if (st.todo) html += CODICON.check + '<span>' + esc(st.todo) + '</span>';
+  if (st.pending > 0) html += CODICON.bell + '<span>' + st.pending + '</span>';
+  if (st.rate != null) html += CODICON.pulse + '<span>' + esc(fmtRate(st.rate)) + '</span>';
+  if (st.ctx != null && st.ctx >= 80) html += CODICON.pie + '<span>' + st.ctx + '%</span>';
+  return '<span class="vsc-item">' + html + '</span>';
+}
+
+function tipHtml(st){
+  if (!st.tip) return '';
+  const lines = ['Forebrain：已连接', '会话：7f3a2c'];
+  if (st.todo) lines.push('待办：' + st.todo);
+  if (st.ctx != null) lines.push('上下文：已占用 ' + st.ctx + '%（' + Math.round(st.ctx * 1000) + '/100,000 tokens，达到 90,000 tokens 自动压缩）');
+  return '<div class="vsc-tip" role="tooltip">' + esc(lines.join('\n')) + '</div>';
+}
+
+function render(){
+  const st = STATES[ui.mode];
+  document.getElementById('tabs').innerHTML = Object.keys(STATES).map(k =>
+    '<button type="button" role="tab" aria-selected="' + (ui.mode === k) + '" data-mode="' + k + '" class="tab' + (ui.mode === k ? ' on' : '') + '">' + esc(STATES[k].tab) + '</button>'
+  ).join('');
+
+  document.getElementById('look').innerHTML =
+    '<span class="look-label">外观</span>' +
+    ['dark', 'light'].map(t =>
+      '<button type="button" data-theme="' + t + '" class="' + (ui.theme === t ? ' on' : '') + '">' + (t === 'dark' ? '深色' : '浅色') + '</button>'
+    ).join('');
+
+  document.getElementById('stage').innerHTML =
+    '<div class="vsc" data-theme="' + ui.theme + '">' +
+      '<div class="vsc-main">' +
+        '<section class="vsc-editor">' + editorHtml() + '</section>' +
+        '<aside class="vsc-panel">' +
+          '<div class="vsc-panel-head"><span>Forebrain</span>' + ICON.split + '</div>' +
+          '<div class="wv-app"><div class="wv-main">' +
+            '<div class="wv-thread">' + threadHtml() + '</div>' +
+            composerHtml(st) +
+          '</div></div>' +
+        '</aside>' +
+      '</div>' +
+      '<div class="vsc-status">' +
+        statusItemHtml(st) +
+        '<span class="vsc-right"><span class="vsc-item">Ln 42, Col 8</span><span class="vsc-item">UTF-8</span><span class="vsc-item">Go</span></span>' +
+      '</div>' +
+      tipHtml(st) +
+    '</div>';
+
+  document.getElementById('caption').textContent = st.cap;
+}
+
+document.getElementById('tabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-mode]');
+  if (!b) return;
+  ui.mode = b.dataset.mode;
+  render();
+});
+document.getElementById('look').addEventListener('click', e => {
+  const b = e.target.closest('[data-theme]');
+  if (!b) return;
+  ui.theme = b.dataset.theme;
+  render();
+});
+
+(function(){
+  const tok = decodeURIComponent(location.hash.replace(/^#/, '')).split('+')[0];
+  if (tok && STATES[tok]) ui.mode = tok;
+})();
+
+render();
+})();
+</script>
+</body>
+</html>
