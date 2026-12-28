@@ -12329,6 +12329,61 @@ func TestSessionMemoriesServesRecallShape(t *testing.T) {
 	}
 }
 
+// TestSessionMemoriesServesLaterSearchWindowCitation proves the REST endpoint
+// Web and VS Code both read serves a citation into a later search window (lines
+// hidden by the injected summary's budget cut but shown by memories_search)
+// with available=true and its exact source lines.
+func TestSessionMemoriesServesLaterSearchWindowCitation(t *testing.T) {
+	server, _ := newSessionMemoriesServer(t)
+	injected := []memory.RecallSnapshotLine{{Number: 75, Text: "injected 75"}, {Number: 76, Text: "injected 76"}, {Number: 121, Text: "injected 121"}}
+	freezeSessionManifest(t, server, "s-web", "instruction", &memory.InstructionManifest{Entries: []memory.ManifestEntry{{
+		Scope: "project", Path: "memory_summary.md", Kind: memory.RecallKindSummary, Source: memory.RecallSourceInjected,
+		Snapshot: &memory.RecallSnapshot{StartLine: 75, Lines: injected},
+	}}})
+
+	ctx := context.Background()
+	call := llm.AssistantMessage(nil, llm.ToolCall{ID: "c-search", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{
+		Name: "memories_search", Arguments: `{"queries":["rule"]}`,
+	}})
+	if _, err := server.Sessions.AppendStructuredMessageForRun(ctx, "s-web", "", "assistant", "calling", "", state.MessagePartsJSON(call, ""), "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	searchLines := []string{"l79", "l80", "l81", "l82", "l83", "l84", "l85"}
+	result, err := json.Marshal(memory.SearchResponse{Queries: []string{"rule"}, Matches: []memory.SearchMatch{{
+		Path: "memory_summary.md", MatchLineNumber: 82, ContentStartLineNumber: 79, Content: strings.Join(searchLines, "\n"),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolMsg := llm.ToolResultMessage("c-search", llm.Text(string(result)))
+	if _, err := server.Sessions.AppendStructuredMessageForRun(ctx, "s-web", "", "tool", "", "", state.MessagePartsJSON(toolMsg, ""), "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	answer := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	answer.MemoryCitation = &llm.MemoryCitation{Entries: []llm.MemoryCitationEntry{{Path: "memory_summary.md", LineStart: 80, LineEnd: 84, Note: "used"}}}
+	if _, err := server.Sessions.AppendStructuredMessageForRun(ctx, "s-web", "", "assistant", "answer", "", state.MessagePartsJSON(answer, ""), "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s-web/memories", nil)
+	request = request.WithContext(context.WithValue(request.Context(), ParamsKey, Params{{Key: "id", Value: "s-web"}}))
+	server.handleSessionMemories(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	var recall memory.MemoryRecall
+	if err := json.Unmarshal(recorder.Body.Bytes(), &recall); err != nil {
+		t.Fatalf("decode MemoryRecall: %v", err)
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available || recall.Cited[0].Window == nil || len(recall.Cited[0].Window.Lines) != 5 {
+		t.Fatalf("citation into later search window must be available with 5 lines: %+v", recall.Cited)
+	}
+	if recall.Cited[0].Window.StartLine != 80 || recall.Cited[0].Window.EndLine != 84 {
+		t.Fatalf("window range = %+v", recall.Cited[0].Window)
+	}
+}
+
 // TestSessionMemoriesEmptyForNewSession keeps the new-session contract: a
 // session with no manifest and no memory tools is an empty recall with zero
 // counts — never an "unavailable" state.

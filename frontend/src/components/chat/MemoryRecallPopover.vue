@@ -135,7 +135,7 @@
             >
               <span class="memrec-tag">{{ scopeLabel(entry) }}</span>
               <span class="memrec-ent-copy">
-                <span class="memrec-nm" data-testid="memory-recall-entry-path">{{ shortMemoryPath(entry.path) }}</span>
+                <span class="memrec-nm" data-testid="memory-recall-entry-path">{{ entry.path }}</span>
                 <span v-if="kindLabel(entry)" class="memrec-ds">{{ kindLabel(entry) }}</span>
               </span>
               <span v-if="isCited(recall, entry)" class="memrec-mark" data-testid="memory-recall-entry-cited">{{
@@ -193,7 +193,7 @@ import { computed, ref, watch } from 'vue'
 import { ChevronLeft, X } from 'lucide-vue-next'
 
 import type { CitationRecord, MemoryRecall, RecalledEntry } from '@/lib/api'
-import { citationSource, citationsOf, excerptOf, hasCitationRange, isCited, recallClock, shortMemoryPath } from '@/lib/memoryRecall'
+import { citationSource, citationsOf, excerptOf, hasCitationRange, isCited, recallClock } from '@/lib/memoryRecall'
 import { useI18n, type I18nKey } from '@/locales'
 
 const props = withDefaults(defineProps<{
@@ -438,9 +438,8 @@ function rangeLabel(start: number, end: number): string {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--forebrain-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .memrec-ds {
   display: flex;

@@ -347,7 +347,7 @@ func TestMemoryRecallOverlayOpensFromFooterClick(t *testing.T) {
 }
 
 // TestMemoryRecallPanelListShowsCountsGroupsAndCited pins the list layout: the
-// title alone, the summary figures, the two groups, each row's scope, short
+// title alone, the summary figures, the two groups, each row's scope, full
 // path, auto-entry kind and cited mark, and nothing the prototype does not say.
 func TestMemoryRecallPanelListShowsCountsGroupsAndCited(t *testing.T) {
 	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), -1), 100)
@@ -361,15 +361,15 @@ func TestMemoryRecallPanelListShowsCountsGroupsAndCited(t *testing.T) {
 	require.Contains(t, lineWith(lines, "Brought in automatically"), "Brought in automatically")
 	require.Contains(t, lineWith(lines, "Looked up by the model"), "Looked up by the model")
 
-	// A brought-in entry names its kind and its cited mark; the timestamp of a
-	// generated note is dropped from the row's path.
+	// A brought-in entry names its kind and its cited mark; its row shows the
+	// whole file path, timestamp included, with no ellipsis.
 	summary := lineWith(lines, "memory_summary.md")
 	require.Contains(t, summary, "project")
 	require.Contains(t, summary, "summary")
 	require.Contains(t, summary, "cited")
 	note := lineWith(lines, "webhooks.md")
-	require.Contains(t, note, "extensions/ad_hoc")
-	require.Contains(t, note, "…", "a note path too long for the column is elided, never wrapped")
+	require.Contains(t, note, "extensions/ad_hoc/notes/2026-11-04T08-12-09-replay-safe-webhooks.md")
+	require.NotContains(t, note, "…")
 	require.Equal(t, "note", lastField(note))
 	require.NotContains(t, note, "cited")
 
@@ -379,8 +379,8 @@ func TestMemoryRecallPanelListShowsCountsGroupsAndCited(t *testing.T) {
 	require.Contains(t, looked, "global")
 	require.Contains(t, looked, "cited")
 	require.NotContains(t, looked, "file")
-	summaryRow := lineWith(lines, "test.md")
-	require.Contains(t, summaryRow, "rollout_summaries")
+	summaryRow := lineWith(lines, "rollout_summaries")
+	require.Contains(t, summaryRow, "rollout_summaries/2026-11-03T16-40-22-CHK9-retry-backoff-test.md")
 	require.Len(t, strings.Fields(summaryRow), 2, "a looked-up, uncited row carries its scope and path and nothing else")
 
 	// A trimmed entry counts and reads like any other: nothing says partial or
@@ -393,6 +393,81 @@ func TestMemoryRecallPanelListShowsCountsGroupsAndCited(t *testing.T) {
 	// carries its own arrival label.
 	require.Equal(t, 1, strings.Count(body, "automatically"))
 	require.Equal(t, "  ↑/↓ to navigate enter to open esc to close", lines[len(lines)-1])
+}
+
+// TestMemoryRecallPanelPathsWrapWholeWithoutEllipsis pins the full-path rule
+// on narrow terminals: a long memory path in a list row or the detail header
+// folds across lines whole — no ellipsis, no timestamp stripped, no line drawn
+// wider than the panel.
+func TestMemoryRecallPanelPathsWrapWholeWithoutEllipsis(t *testing.T) {
+	const longPath = "extensions/ad_hoc/notes/2026-12-26T17-59-49-cross-platform-behavior-parity-windows-macos-linux-and-memory-recall.md"
+	recall := &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{{
+			ID: "r-long", Scope: memory.RecallScopeProject, Path: longPath,
+			Kind: memory.RecallKindNote, Source: memory.RecallSourceRead, Tokens: 80,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-28T11:00:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+		}},
+		Counts: memory.RecallCounts{Recalled: 1},
+	}
+	const width = 52
+
+	t.Run("list row soft wraps", func(t *testing.T) {
+		layout := recallPanelLayout(t, recallPanelFor(recall, -1), width)
+		plain := recallPlainLines(layout)
+		start := -1
+		var chunks []string
+		for _, line := range plain {
+			if start < 0 {
+				if strings.Contains(line, "Looked up by the model") {
+					start = 0
+				}
+				continue
+			}
+			if strings.Contains(line, "esc to close") {
+				break
+			}
+			text := strings.TrimSpace(line)
+			text = strings.TrimSpace(strings.TrimPrefix(text, ">"))
+			if text != "" {
+				chunks = append(chunks, text)
+			}
+		}
+		require.GreaterOrEqual(t, len(chunks), 3, "long path must fold across lines")
+		chunks[0] = strings.TrimSpace(strings.TrimPrefix(chunks[0], "project"))
+		require.Equal(t, longPath, strings.Join(chunks, ""))
+		var entryHits []panelHit
+		for _, hit := range layout.hits {
+			if strings.HasPrefix(hit.action, memoryRecallEntryAction) {
+				entryHits = append(entryHits, hit)
+			}
+		}
+		require.Len(t, entryHits, 1)
+		require.Contains(t, plain[entryHits[0].line], longPath[:20])
+		for _, line := range layout.lines {
+			require.LessOrEqual(t, displayLineWidth(line), width)
+			require.NotContains(t, stripANSI(line), "…")
+		}
+	})
+
+	t.Run("detail header soft wraps", func(t *testing.T) {
+		layout := recallPanelLayout(t, recallPanelFor(recall, 0), width)
+		plain := recallPlainLines(layout)
+		var chunks []string
+		for _, line := range plain[2:] {
+			if strings.Contains(line, "looked up") {
+				break
+			}
+			if text := strings.TrimSpace(line); text != "" {
+				chunks = append(chunks, text)
+			}
+		}
+		require.GreaterOrEqual(t, len(chunks), 3, "detail path must fold across lines")
+		require.Equal(t, longPath, strings.Join(chunks, ""))
+		for _, line := range layout.lines {
+			require.LessOrEqual(t, displayLineWidth(line), width)
+			require.NotContains(t, stripANSI(line), "…")
+		}
+	})
 }
 
 // TestMemoryRecallPanelDetailHighlightsCitedRange pins the cited detail: the

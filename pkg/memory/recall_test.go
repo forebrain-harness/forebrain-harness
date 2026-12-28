@@ -388,7 +388,8 @@ func TestMemoryRecallCollectMemoriesRead(t *testing.T) {
 }
 
 // TestMemoryRecallCollectMemoriesSearch folds a search result: one entry per
-// file even when several matches hit it, the first shown window as snapshot.
+// file even when several matches hit it, its snapshot the union of every shown
+// match window so a citation into any of them can be placed.
 func TestMemoryRecallCollectMemoriesSearch(t *testing.T) {
 	ctx, store, collector, _ := newRecallFixture(t)
 	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_search", `{"queries":["rule"]}`, "c1"))
@@ -427,8 +428,17 @@ func TestMemoryRecallCollectMemoriesSearch(t *testing.T) {
 	if globalFile.Scope != string(ScopeGlobal) {
 		t.Fatalf("global entry wrong: %+v", globalFile)
 	}
-	if note.Snapshot.StartLine != 1 || len(note.Snapshot.Lines) != 3 {
-		t.Fatalf("note snapshot should be the first match's window: %+v", note.Snapshot)
+	if note.Snapshot.StartLine != 1 || len(note.Snapshot.Lines) != 6 {
+		t.Fatalf("note snapshot should union both match windows (lines 1-6): %+v", note.Snapshot)
+	}
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "extensions/ad_hoc/notes/n1.md", 5, 5, "second window"))
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available || recall.Cited[0].Window == nil ||
+		len(recall.Cited[0].Window.Lines) != 1 || recall.Cited[0].Window.Lines[0].Text != "five" {
+		t.Fatalf("citation into the second search window must be available: %+v", recall.Cited)
 	}
 }
 
@@ -855,6 +865,70 @@ func TestMemoryRecallCitationMatchedAndClamped(t *testing.T) {
 	}
 	if recall.Counts.Cited != 1 || recall.Counts.CitedPercent != 100 {
 		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+}
+
+// TestMemoryRecallCitationUsesLaterSearchWindow reproduces the production gap
+// where a budget-cut injected summary (lines 77-120 hidden) is followed by a
+// memories_search window showing lines 79-85: a citation into 80-84 names lines
+// the model actually saw, while a line outside every shown window stays honest.
+func TestMemoryRecallCitationUsesLaterSearchWindow(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	var injected []RecallSnapshotLine
+	for _, n := range []int{1, 2, 3, 4, 75, 76, 121, 122} {
+		injected = append(injected, RecallSnapshotLine{Number: n, Text: fmt.Sprintf("injected line %d", n)})
+	}
+	freezeManifest(t, collector.store, "s-main", "rws|"+projectKey, "i", &InstructionManifest{Entries: []ManifestEntry{{
+		Scope: string(ScopeProject), Path: "memory_summary.md", Kind: RecallKindSummary, Source: RecallSourceInjected,
+		Snapshot: &RecallSnapshot{StartLine: 1, Lines: injected},
+	}}})
+
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_search", `{"queries":["openclaw"]}`, "c-search"))
+	searchLines := make([]string, 0, 7)
+	for n := 79; n <= 85; n++ {
+		searchLines = append(searchLines, fmt.Sprintf("search line %d", n))
+	}
+	result, err := json.Marshal(SearchResponse{Queries: []string{"openclaw"}, Matches: []SearchMatch{{
+		Path: "memory_summary.md", MatchLineNumber: 82, ContentStartLineNumber: 79, Content: strings.Join(searchLines, "\n"),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c-search", string(result)))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 80, 84, "rules used"))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "memory_summary.md", 78, 78, "never shown"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Recalled[0].Source != RecallSourceInjected {
+		t.Fatalf("one injected-first recalled entry expected: %+v", recall.Recalled)
+	}
+	byNumber := map[int]string{}
+	for _, line := range recall.Recalled[0].Snapshot.Lines {
+		byNumber[line.Number] = line.Text
+	}
+	if byNumber[75] != "injected line 75" || byNumber[80] != "search line 80" || byNumber[78] != "" {
+		t.Fatalf("merged snapshot must union both sources without gap lines: %+v", recall.Recalled[0].Snapshot)
+	}
+	if len(recall.Cited) != 2 {
+		t.Fatalf("cited records = %d, want 2: %+v", len(recall.Cited), recall.Cited)
+	}
+	var shown, unseen CitationRecord
+	for _, record := range recall.Cited {
+		switch record.LineStart {
+		case 80:
+			shown = record
+		case 78:
+			unseen = record
+		}
+	}
+	if shown.LineStart != 80 || !shown.Available || shown.Window == nil || shown.Window.StartLine != 80 || shown.Window.EndLine != 84 || len(shown.Window.Lines) != 5 {
+		t.Fatalf("citation into later search window unavailable: %+v", shown)
+	}
+	if unseen.LineStart != 78 || unseen.Available || unseen.Window != nil || unseen.UnavailableReason == "" {
+		t.Fatalf("never-shown gap line must stay honest unavailable: %+v", unseen)
 	}
 }
 

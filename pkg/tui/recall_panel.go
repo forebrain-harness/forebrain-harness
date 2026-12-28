@@ -15,7 +15,6 @@ package tui
 
 import (
 	"context"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,14 +32,9 @@ const (
 	memoryRecallCitationAction = "recall-citation:"
 )
 
-// The list row's two fixed columns: the scope, padded so the path column lines
-// up under both scopes, and the path, elided to fit and padded so the kind and
-// cited marks do not wander with the path's length.
-const (
-	recallRowScopeWidth = 8
-	recallRowPathWidth  = 36
-	recallRowPathElide  = 34
-)
+// recallRowScopeWidth pads the scope in a list row's lead so every path starts
+// at the same column; the path itself never elides and soft wraps instead.
+const recallRowScopeWidth = 8
 
 // recallMaxExcerptLines is how many lines of an uncited entry's excerpt the
 // detail draws: the excerpt is a reminder of the entry, not the entry itself.
@@ -323,7 +317,14 @@ func buildMemoryRecallList(b *panelBuilder, panel *uiPanel, st *memoryRecallPane
 	cited := st.citedIDs()
 	row := 0
 	emit := func(entry memory.RecalledEntry) {
-		b.addSelectable(row == cursor, panelLine{text: memoryRecallListRow(entry, cited[entry.ID]), prelaid: true})
+		scope := entry.Scope
+		if pad := recallRowScopeWidth - displayLineWidth(scope); pad > 0 {
+			scope += strings.Repeat(" ", pad)
+		}
+		b.addSelectable(row == cursor, panelLine{
+			lead: panelGlyphStyle.Render(scope + "  "),
+			text: memoryRecallListRow(entry, cited[entry.ID]),
+		})
 		b.hit(0, width, memoryRecallClickAction(memoryRecallEntryAction, row))
 		row++
 	}
@@ -368,33 +369,23 @@ func memoryRecallStatsLine(counts memory.RecallCounts) string {
 		"  " + meter
 }
 
-// memoryRecallListRow is one list row: the scope, the short path, the kind of
-// an automatically brought-in entry, and the cited mark when the model cited
-// it. A looked-up entry names no kind — how it arrived is already its group
-// heading — and nothing on the row says a memory was cut short: a trimmed
-// entry counts and reads like any other.
+// memoryRecallListRow is the text half of one list row: the full path with
+// its timestamp and no ellipsis, then the kind of an automatically brought-in
+// entry and the cited mark when the model cited it. The scope sits in the
+// row's lead so soft-wrapped lines hang under the path's first column. A
+// looked-up entry names no kind, and nothing on the row says a memory was cut
+// short: a trimmed entry counts and reads like any other.
 func memoryRecallListRow(entry memory.RecalledEntry, cited bool) string {
-	scope := entry.Scope
-	if pad := recallRowScopeWidth - displayLineWidth(scope); pad > 0 {
-		scope += strings.Repeat(" ", pad)
-	}
-	path := recallElide(recallShortPath(entry.Path), recallRowPathElide)
-	padded := path
-	if pad := recallRowPathWidth - displayLineWidth(path); pad > 0 {
-		padded += strings.Repeat(" ", pad)
-	}
-	row := panelGlyphStyle.Render(scope) + "  " + padded
+	row := entry.Path
 	if recallEntryBroughtIn(entry) {
 		if kind := strings.TrimSpace(entry.Kind); kind != "" {
-			row += "  " + panelGlyphStyle.Render(kind)
+			row += " " + panelGlyphStyle.Render(kind)
 		}
 	}
 	if cited {
-		row += "  " + panelAccentStyle.Render("cited")
+		row += " " + panelAccentStyle.Render("cited")
 	}
-	// The column padding only lines up the marks behind the path; a row with
-	// no mark behind it does not drag its padding to the end of the line.
-	return strings.TrimRight(row, " ")
+	return row
 }
 
 // buildMemoryRecallDetail draws one recalled memory: what it is, and — when
@@ -404,7 +395,7 @@ func memoryRecallListRow(entry memory.RecalledEntry, cited bool) string {
 func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPanelState, width int) {
 	entry := st.entries[st.detail]
 	records := st.citations(st.detail)
-	b.prelaid(panelIndent, entry.Path)
+	b.text(panelIndent, entry.Path, nil)
 	b.prelaid(panelIndent, recallDetailMeta(st.recall, entry))
 	if len(records) == 0 {
 		b.group(recallExcerptHeading(entry))
@@ -618,42 +609,4 @@ func recallClock(at string) string {
 		return trimmed
 	}
 	return parsed.Local().Format("15:04")
-}
-
-// recallTimestampPrefix is the timestamp a generated note or rollout summary
-// file name starts with.
-var recallTimestampPrefix = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-[A-Za-z0-9]{4})?-`)
-
-// recallShortPath shortens a memory path for a list row: a generated file
-// keeps its directory and drops the timestamp prefix, so two notes of one day
-// are told apart by what they are about rather than by when they were written.
-func recallShortPath(path string) string {
-	dir, base := "", path
-	if i := strings.LastIndex(path, "/"); i >= 0 {
-		dir, base = path[:i+1], path[i+1:]
-	}
-	switch dir {
-	case memory.AdHocNotesDir + "/", "rollout_summaries/", "context/":
-		base = recallTimestampPrefix.ReplaceAllString(base, "")
-	}
-	return dir + base
-}
-
-// recallElide shortens a path to n display cells by keeping its head and its
-// tail around one ellipsis: a note's name at the end is what tells two notes
-// apart, so it is the last thing to go.
-func recallElide(text string, n int) string {
-	if n < 2 || displayLineWidth(text) <= n {
-		return text
-	}
-	runes := []rune(text)
-	head := (n - 1) * 52 / 100
-	if head < 1 {
-		head = 1
-	}
-	tail := n - 1 - head
-	if head+tail >= len(runes) {
-		return text
-	}
-	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
 }

@@ -553,7 +553,8 @@ type recalledSeed struct {
 
 // mergeRecalled keeps one entry per normalized (scope, path); the earliest
 // arrival wins first-seen and its source. A duplicate read of the same file
-// never grows the recalled total.
+// never grows the recalled total, but every window the model was shown stays
+// in the snapshot so a citation can point at any of them.
 func mergeRecalled(merged map[string]*recalledSeed, record recalledSeed) {
 	name := record.entry.Scope + "|" + record.entry.Path
 	existing, ok := merged[name]
@@ -561,15 +562,49 @@ func mergeRecalled(merged map[string]*recalledSeed, record recalledSeed) {
 		merged[name] = &record
 		return
 	}
+	existing.entry.Snapshot = unionSnapshots(existing.entry.Snapshot, record.entry.Snapshot)
 	if record.at > 0 && (existing.at <= 0 || record.at < existing.at) {
 		existing.entry.FirstSeen = record.entry.FirstSeen
 		existing.entry.Source = record.entry.Source
 		existing.entry.Kind = record.entry.Kind
 		existing.entry.Tokens = record.entry.Tokens
 		existing.entry.Excerpt = record.entry.Excerpt
-		existing.entry.Snapshot = record.entry.Snapshot
 		existing.at = record.at
 	}
+}
+
+// unionSnapshots merges two snapshots into one line-number-sorted snapshot
+// capped at RecallMaxSnapshotLines. Line numbers stay absolute and gaps a
+// source never showed stay gaps; a line both snapshots hold keeps a's text.
+func unionSnapshots(a, b *RecallSnapshot) *RecallSnapshot {
+	if a == nil || len(a.Lines) == 0 {
+		return b
+	}
+	if b == nil || len(b.Lines) == 0 {
+		return a
+	}
+	textByNumber := make(map[int]string, len(a.Lines)+len(b.Lines))
+	for _, line := range a.Lines {
+		textByNumber[line.Number] = line.Text
+	}
+	for _, line := range b.Lines {
+		if _, seen := textByNumber[line.Number]; !seen {
+			textByNumber[line.Number] = line.Text
+		}
+	}
+	numbers := make([]int, 0, len(textByNumber))
+	for number := range textByNumber {
+		numbers = append(numbers, number)
+	}
+	sort.Ints(numbers)
+	if len(numbers) > RecallMaxSnapshotLines {
+		numbers = numbers[:RecallMaxSnapshotLines]
+	}
+	lines := make([]RecallSnapshotLine, 0, len(numbers))
+	for _, number := range numbers {
+		lines = append(lines, RecallSnapshotLine{Number: number, Text: textByNumber[number]})
+	}
+	return &RecallSnapshot{StartLine: lines[0].Number, Lines: lines}
 }
 
 // sortedRecalled finalizes entries: deterministic order (scope, path) and
@@ -784,8 +819,8 @@ func (c *RecallCollector) recordMemoryRead(node sessionNode, projectKey string, 
 	return []recalledSeed{c.seed(node, agent, scope, path, RecallSourceRead, at, lines, response.StartLineNumber)}
 }
 
-// recordMemorySearch folds a memories_search result: one entry per file, the
-// first match's shown window as the snapshot.
+// recordMemorySearch folds a memories_search result: one seed per shown match
+// window; mergeRecalled unions all windows of one file into one recalled entry.
 func (c *RecallCollector) recordMemorySearch(node sessionNode, projectKey string, agent, result string, at int64) []recalledSeed {
 	var response struct {
 		Matches []struct {
@@ -798,14 +833,12 @@ func (c *RecallCollector) recordMemorySearch(node sessionNode, projectKey string
 	if err := json.Unmarshal([]byte(result), &response); err != nil {
 		return nil
 	}
-	seen := make(map[string]bool)
 	var records []recalledSeed
 	for _, match := range response.Matches {
 		scope, path, ok := NormalizeMemoryPath(c.roots, projectKey, match.Path)
-		if !ok || seen[string(scope)+"|"+path] {
+		if !ok {
 			continue
 		}
-		seen[string(scope)+"|"+path] = true
 		lines := strings.Split(match.Content, "\n")
 		records = append(records, c.seed(node, agent, scope, path, RecallSourceSearch, at, lines, match.ContentStartLineNumber))
 	}

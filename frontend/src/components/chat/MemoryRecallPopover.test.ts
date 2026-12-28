@@ -118,8 +118,8 @@ describe('MemoryRecallPopover', () => {
     expect(rows[0]!.text()).toContain('memory_summary.md')
     expect(rows[0]!.text()).toContain('summary')
     expect(rows[0]!.find('[data-testid="memory-recall-entry-cited"]').text()).toBe('cited')
-    // The note's timestamp is dropped from the row: the name is what it is.
-    expect(rows[1]!.get('[data-testid="memory-recall-entry-path"]').text()).toBe('notes/replay-safe-webhooks.md')
+    // The row carries the full model-visible path, timestamp included, never elided.
+    expect(rows[1]!.get('[data-testid="memory-recall-entry-path"]').text()).toBe('notes/2026-11-04T08-12-09-replay-safe-webhooks.md')
     expect(rows[1]!.text()).toContain('project')
     expect(rows[1]!.find('[data-testid="memory-recall-entry-cited"]').exists()).toBe(false)
 
@@ -260,6 +260,59 @@ describe('MemoryRecallPopover', () => {
     const wrapper = panel()
     await wrapper.get('[data-testid="memory-recall-close"]').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('shows full paths and merged-snapshot highlights identically on web and vscode', async () => {
+    const longNotePath = 'extensions/ad_hoc/notes/2026-12-26T17-59-49-cross-platform-behavior-parity-windows-macos-linux.md'
+    const summaryLines = [75, 76, ...Array.from({ length: 7 }, (_, i) => 79 + i), 121].map((number) => ({
+      number,
+      text: `line ${number} text`,
+    }))
+    const windowLines = Array.from({ length: 5 }, (_, i) => ({ number: 80 + i, text: `line ${80 + i} text` }))
+    const data: MemoryRecall = {
+      recalled: [
+        {
+          ...summary(),
+          snapshot: { startLine: 75, lines: summaryLines },
+        },
+        { ...note(), path: longNotePath },
+      ],
+      cited: [{
+        ...summaryCitation(),
+        lineStart: 80,
+        lineEnd: 84,
+        window: { startLine: 80, endLine: 84, lines: windowLines },
+      }],
+      counts: { recalled: 2, cited: 1, citedPercent: 50 },
+      sessions: [{ id: 's1', role: 'main' }],
+    }
+
+    for (const surface of ['web', 'vscode'] as const) {
+      const wrapper = panel(data, { surface })
+      const paths = wrapper.findAll('[data-testid="memory-recall-entry-path"]')
+      expect(paths[0]!.text()).toBe('memory_summary.md')
+      expect(paths[1]!.text()).toBe(longNotePath)
+
+      // The cited 80-84 lines come from the later shown window merged into the
+      // snapshot; they highlight without falling back to "no location".
+      await wrapper.findAll('[data-testid="memory-recall-entry"]')[0]!.trigger('click')
+      expect(wrapper.find('[data-testid="memory-recall-no-location"]').exists()).toBe(false)
+      const srcLines = wrapper.findAll('[data-testid="memory-recall-source-line"]')
+      expect(srcLines.map((line) => Number(line.attributes('data-line')))).toEqual([79, 80, 81, 82, 83, 84, 85])
+      expect(srcLines.map((line) => line.attributes('data-hit'))).toEqual(['false', 'true', 'true', 'true', 'true', 'true', 'false'])
+
+      await wrapper.get('[data-testid="memory-recall-back"]').trigger('click')
+      await wrapper.findAll('[data-testid="memory-recall-entry"]')[1]!.trigger('click')
+      expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe(longNotePath)
+      wrapper.unmount()
+    }
+
+    const popover = read('./MemoryRecallPopover.vue')
+    const nmRule = popover.match(/\.memrec-nm\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(nmRule).not.toBe('')
+    expect(nmRule).not.toContain('text-overflow: ellipsis')
+    expect(nmRule).not.toContain('white-space: nowrap')
+    expect(nmRule).toMatch(/overflow-wrap:\s*anywhere/)
   })
 
   it('is anchored above the chip: a relative wrapper and a 4px gap in the component styles', () => {

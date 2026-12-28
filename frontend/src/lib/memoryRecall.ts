@@ -24,24 +24,6 @@ export interface RecallSourceWindow {
   endLine: number
 }
 
-/**
- * The path a row reads as: the library's note directories carry a stamp ahead
- * of the name (`notes/2026-11-04T08-12-09-replay-safe-webhooks.md`), which is
- * the file's identity on disk and noise in a one-line row. A path outside
- * those directories — `MEMORY.md`, `memory_summary.md` — is shown whole.
- */
-export function shortMemoryPath(path: string): string {
-  const value = String(path ?? '')
-  const prefix = value.startsWith('global/') ? 'global/' : ''
-  const rest = prefix ? value.slice(prefix.length) : value
-  const match = rest.match(/^(notes\/|rollout_summaries\/|context\/)(.*)$/)
-  if (!match) return value
-  const stamp = match[1] === 'rollout_summaries/'
-    ? /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-[A-Za-z0-9]{4})?-/
-    : /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-/
-  return prefix + match[1] + match[2]!.replace(stamp, '')
-}
-
 /** The citation records that name one recalled entry, in the order sent. */
 export function citationsOf(recall: MemoryRecall, entry: RecalledEntry): CitationRecord[] {
   return (recall.cited ?? []).filter((record) => record.recalledId === entry.id)
