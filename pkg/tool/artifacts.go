@@ -48,6 +48,11 @@ import (
 // only the primary agent may call it.
 const presentFilesToolName = "present_files"
 
+// PresentFilesToolName is the deliverable action's tool name, exported for
+// layers that must recognise the call without a second spelling of it
+// (pkg/run's reminder recognises the call and gates on the tool table).
+const PresentFilesToolName = presentFilesToolName
+
 // The tool's contract with the model, one set of words per project type
 // (presentFilesCopyFor): each description leads with that type's delivery
 // rule — the first rule the type's prompt states — and closes with the

@@ -1097,6 +1097,12 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	if r.ProjectType() != state.ProjectTypeBatch {
 		llmClient = wrapMemoryCitationReminderLLM(llmClient, r.workspaceRoot(), r.ProjectKey, r.Config(), r.SessionStore)
 	}
+	// The deliverable reminder joins here for the same reason the other
+	// reminders do: it belongs to this conversation's next request, and a
+	// compaction's summary request must neither consume nor acknowledge it.
+	// present_files is registered for every project type, so there is no
+	// project-type gate here — the request's tool table decides.
+	llmClient = wrapPresentFilesReminderLLM(llmClient, r.SessionStore, r.ProjectType())
 	// Build compactDeps for the checkpoint path. SessionID is
 	// extracted from context at LLM call time.
 	compactBudget := CompactBudgetOptions(r.Config())
