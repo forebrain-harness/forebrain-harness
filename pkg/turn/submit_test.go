@@ -17,6 +17,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 	"github.com/forebrain-harness/forebrain-harness/pkg/telemetry"
 	"github.com/google/uuid"
 )
@@ -1262,12 +1263,13 @@ func TestStartedRecordFallsBackToUserTextWhenThereIsNoRawInput(t *testing.T) {
 // deliverableEnv is one project conversation with its real stores, so the
 // delivery assertions run against the same reads and writes production uses.
 type deliverableEnv struct {
-	projects *state.ProjectStore
-	sessions *state.SessionStore
-	runs     *state.RunStore
-	root     string
-	session  string
-	runID    string
+	projects  *state.ProjectStore
+	sessions  *state.SessionStore
+	runs      *state.RunStore
+	projectID string
+	root      string
+	session   string
+	runID     string
 }
 
 func newDeliverableEnv(t *testing.T, projectType string) *deliverableEnv {
@@ -1293,7 +1295,7 @@ func newDeliverableEnv(t *testing.T, projectType string) *deliverableEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &deliverableEnv{projects: projects, sessions: sessions, runs: &state.RunStore{DB: db}, root: root, session: sid, runID: run.ID}
+	return &deliverableEnv{projects: projects, sessions: sessions, runs: &state.RunStore{DB: db}, projectID: p.ID, root: root, session: sid, runID: run.ID}
 }
 
 func (e *deliverableEnv) write(t *testing.T, rel, content string) string {
@@ -1860,4 +1862,415 @@ func rowsOf(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return sum
+}
+
+func (e *deliverableEnv) openConcurrentPeer(t *testing.T, sid, projectID string) *state.Run {
+	t.Helper()
+	ctx := context.Background()
+	if err := e.sessions.EnsureAt(ctx, sid, sid, state.SessionBirth{ProjectID: projectID}); err != nil {
+		t.Fatal(err)
+	}
+	// ListSessionsRecent only lists sessions that already hold a message.
+	if err := e.sessions.AppendMessageSequence(ctx, sid, []llm.Message{llm.UserMessage(llm.Text("peer turn"))}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The row is created the way a live turn creates it (status running); it
+	// carries no owner lease or heartbeat, so the system's own liveness rule
+	// would already call it abandoned — the top-up only reads its status.
+	run, err := e.runs.CreateRun(ctx, sid, "peer work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+func (e *deliverableEnv) backdateConcurrentRun(t *testing.T, runID string, createdSec, updatedSec int64) {
+	t.Helper()
+	if _, err := e.runs.DB.ExecContext(context.Background(),
+		dbx.Rebind(dbx.DialectOf(e.runs.DB), `UPDATE fb_runs SET created_at=?, updated_at=? WHERE id=?`),
+		createdSec, updatedSec, runID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *deliverableEnv) backdateConcurrentSessionTouch(t *testing.T, sessionID string, updatedSec int64) {
+	t.Helper()
+	if _, err := e.runs.DB.ExecContext(context.Background(),
+		dbx.Rebind(dbx.DialectOf(e.runs.DB), `UPDATE fb_sessions SET updated_at=? WHERE id=?`),
+		updatedSec, sessionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *deliverableEnv) backdateConcurrentLedgerRow(t *testing.T, path string, createdMs int64) {
+	t.Helper()
+	if _, err := e.runs.DB.ExecContext(context.Background(),
+		dbx.Rebind(dbx.DialectOf(e.runs.DB), `UPDATE fb_file_changes SET created_at_ms=? WHERE session_id=? AND path=?`),
+		createdMs, e.session, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordConcurrentShellWrite(t *testing.T, e *deliverableEnv, runID, path string) {
+	t.Helper()
+	if err := e.appendShellStep(runID, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sessions.RecordFileChange(context.Background(), state.FileChange{
+		SessionID: e.session, RunID: runID, Path: path, Origin: "shell",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordConcurrentOriginRow(t *testing.T, e *deliverableEnv, sid, runID, path, origin string) {
+	t.Helper()
+	if err := e.sessions.RecordFileChange(context.Background(), state.FileChange{
+		SessionID: sid, RunID: runID, Path: path, Origin: origin,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func concurrentFallbackRelSet(rows []state.Artifact) map[string]int {
+	out := map[string]int{}
+	for _, r := range rows {
+		if r.Origin == state.ArtifactOriginFallback {
+			out[r.RelPath]++
+		}
+	}
+	return out
+}
+
+func assertShellRowsContested(t *testing.T, e *deliverableEnv, path string) {
+	t.Helper()
+	rows, err := e.sessions.AllFileChanges(context.Background(), e.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := 0
+	for _, row := range rows {
+		if row.Path != path || row.Deleted {
+			continue
+		}
+		if row.Origin != state.ShellContestedOrigin {
+			t.Fatalf("row for %s still has origin %q, want %q", path, row.Origin, state.ShellContestedOrigin)
+		}
+		marked++
+	}
+	if marked == 0 {
+		t.Fatalf("no ledger row for %s", path)
+	}
+}
+
+func TestDeliverableConcurrentActivePeerDropsShellOnlyKeepsOwnFileTool(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	peerRun := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	if peerRun.Status != state.RunStatusRunning {
+		t.Fatalf("fixture: peer run status = %q, want running", peerRun.Status)
+	}
+	peerFile := env.write(t, "plans/peer.md", "peer content")
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	mineFileTool := env.write(t, "src/mine.go", "package main\n")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		recordConcurrentShellWrite(t, env, parent.ID, peerFile)
+		recordConcurrentOriginRow(t, env, "s-peer", peerRun.ID, peerFile, "file_tool")
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		recordConcurrentOriginRow(t, env, env.session, parent.ID, mineFileTool, "file_tool")
+		// Even when a shell window also listed mine.go, our file_tool row wins.
+		return env.appendShellStep(parent.ID, mineFileTool)
+	})
+	fb := concurrentFallbackRelSet(rows)
+	if fb["plans/peer.md"] != 0 || fb["out/shell-only.md"] != 0 {
+		t.Fatalf("concurrent shell-only paths must not be auto-topped-up: fallback=%v rows=%+v", fb, rows)
+	}
+	if len(rows) != 1 || rows[0].RelPath != "src/mine.go" || rows[0].Origin != state.ArtifactOriginFallback {
+		t.Fatalf("own file_tool row must still be topped up: rows=%+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentNoPeerRunKeepsShellOnly(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		return nil
+	})
+	if len(rows) != 1 || rows[0].RelPath != "out/shell-only.md" || rows[0].Origin != state.ArtifactOriginFallback {
+		t.Fatalf("solo shell output must still be topped up: rows=%+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentOtherProjectPeerKeepsShellOnly(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	otherRoot := t.TempDir()
+	otherProj, err := env.projects.Create(context.Background(), state.CreateProjectInput{
+		Name: "other", Root: otherRoot, ProjectType: state.ProjectTypeCoding,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.openConcurrentPeer(t, "s-peer-other", otherProj.ID)
+	_, peerRoot, err := env.sessions.SessionProjectScope(context.Background(), "s-peer-other")
+	if err != nil || peerRoot == "" || canonicalDeliverablePath(peerRoot) == canonicalDeliverablePath(env.root) {
+		t.Fatalf("fixture: peer must belong to a different project root: peerRoot=%q err=%v", peerRoot, err)
+	}
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		return nil
+	})
+	if len(rows) != 1 || rows[0].RelPath != "out/shell-only.md" {
+		t.Fatalf("peer in another project must not suppress our shell output: rows=%+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentFinishedEarlierRunKeepsShellOnly(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	peerRun := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	if err := env.runs.SetStatus(context.Background(), peerRun.ID, state.RunStatusDone); err != nil {
+		t.Fatal(err)
+	}
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		// Peer run ended 5 minutes before our run began; peer session's own
+		// updated_at stays recent (now), proving the probe checks run windows.
+		env.backdateConcurrentRun(t, peerRun.ID, parent.CreatedAt-600, parent.CreatedAt-300)
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		return nil
+	})
+	if len(rows) != 1 || rows[0].RelPath != "out/shell-only.md" {
+		t.Fatalf("peer run finished before our turn must not suppress shell output: rows=%+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentModelPresentedPathUntouched(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	env.openConcurrentPeer(t, "s-peer", env.projectID)
+	delivered := env.write(t, "out/model.md", "final")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		recordConcurrentShellWrite(t, env, parent.ID, delivered)
+		if _, err := env.sessions.AddArtifact(context.Background(), state.Artifact{
+			SessionID: env.session, RunID: parent.ID, Path: delivered,
+			RelPath: "out/model.md", Name: "model.md", Kind: "document",
+			SHA256: rowsOf(t, delivered), Origin: state.ArtifactOriginModel,
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if len(rows) != 1 || rows[0].Origin != state.ArtifactOriginModel || rows[0].RelPath != "out/model.md" {
+		t.Fatalf("model's own present_files rows must be untouched: rows=%+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentOldSessionTouchWithLiveRunStillBlocks(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	peerRun := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	mineFileTool := env.write(t, "src/mine.go", "package main\n")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		// Both the peer session's updated_at and its live run's updated_at are
+		// 30 minutes old (< since-120s): only run status=running proves it is live.
+		env.backdateConcurrentRun(t, peerRun.ID, parent.CreatedAt-1800, parent.CreatedAt-1800)
+		env.backdateConcurrentSessionTouch(t, "s-peer", parent.CreatedAt-1800)
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		recordConcurrentOriginRow(t, env, env.session, parent.ID, mineFileTool, "file_tool")
+		return nil
+	})
+	if len(rows) != 1 || rows[0].RelPath != "src/mine.go" || rows[0].Origin != state.ArtifactOriginFallback {
+		t.Fatalf("long in-flight peer run must still be detected and only file_tool topped up: rows=%+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentSweepSkipsPeerFileWhilePeerRuns(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	peerRun := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	peerFile := env.write(t, "plans/peer.md", "peer content")
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		recordConcurrentShellWrite(t, env, parent.ID, peerFile)
+		recordConcurrentOriginRow(t, env, "s-peer", peerRun.ID, peerFile, "file_tool")
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		return nil
+	})
+	if got := concurrentFallbackRelSet(rows); len(got) != 0 {
+		t.Fatalf("turn 1 under an active peer must top up nothing: %v", got)
+	}
+	assertShellRowsContested(t, env, peerFile)
+	assertShellRowsContested(t, env, shellOnly)
+	// Turn 2 while the peer still runs has only file-tool evidence: the
+	// earlier-path sweep must not claim the abstained paths.
+	mine := env.write(t, "src/mine.go", "package main\n")
+	rows, _ = env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		recordConcurrentOriginRow(t, env, env.session, parent.ID, mine, "file_tool")
+		return nil
+	})
+	if fb := concurrentFallbackRelSet(rows); len(fb) != 1 || fb["src/mine.go"] != 1 {
+		t.Fatalf("turn 2 sweep claimed an abstained path or missed mine.go: %v rows=%+v", fb, rows)
+	}
+}
+
+func TestDeliverableConcurrentCancelledTurnStaysAbstainedAfterPeerEnds(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	peerRun := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	peerFile := env.write(t, "plans/peer.md", "peer content")
+	rows, _ := env.submitCodingTurn(t, context.Canceled, func(parent *state.Run) error {
+		recordConcurrentShellWrite(t, env, parent.ID, peerFile)
+		return nil
+	})
+	if len(rows) != 0 {
+		t.Fatalf("a cancelled turn delivers nothing: %+v", rows)
+	}
+	assertShellRowsContested(t, env, peerFile)
+	if err := env.runs.SetStatus(context.Background(), peerRun.ID, state.RunStatusDone); err != nil {
+		t.Fatal(err)
+	}
+	// The next done turn sweeps what the stopped turn left — except the rows
+	// marked contested, now that the peer has ended and nothing is concurrent.
+	rows, _ = env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		env.backdateConcurrentRun(t, peerRun.ID, parent.CreatedAt-600, parent.CreatedAt-300)
+		return nil
+	})
+	if len(rows) != 0 {
+		t.Fatalf("a marked shell row must stay abstained after the peer ends: %+v", rows)
+	}
+}
+
+func TestDeliverableConcurrentContendedTurnStillTopsUpEarlierFileTool(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	env.openConcurrentPeer(t, "s-peer", env.projectID)
+	// An earlier turn's file-tool write no turn has delivered yet: its row sits
+	// outside this turn's run tree, so only the earlier-path sweep can reach it.
+	earlier := env.write(t, "src/earlier.go", "package earlier\n")
+	if err := env.sessions.RecordFileChange(context.Background(), state.FileChange{
+		SessionID: env.session, RunID: "earlier-run", Path: earlier, Origin: "file_tool",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		env.backdateConcurrentLedgerRow(t, earlier, (parent.CreatedAt-600)*1000)
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		return nil
+	})
+	fb := concurrentFallbackRelSet(rows)
+	if len(fb) != 1 || fb["src/earlier.go"] != 1 {
+		t.Fatalf("contended done turn must sweep the earlier file-tool write and skip its shell-only path: %v rows=%+v", fb, rows)
+	}
+}
+
+// concurrentMarkerlessStore is SessionRepository plus the optional read
+// interfaces the top-up probes for, but deliberately NOT the marker interface.
+type concurrentMarkerlessStore struct {
+	SessionRepository
+	inner *state.SessionStore
+}
+
+func (w concurrentMarkerlessStore) FileChangesForRunTree(ctx context.Context, sid, runID string) ([]state.FileChangeRow, error) {
+	return w.inner.FileChangesForRunTree(ctx, sid, runID)
+}
+func (w concurrentMarkerlessStore) RunTreeIDs(ctx context.Context, sid, runID string) ([]string, error) {
+	return w.inner.RunTreeIDs(ctx, sid, runID)
+}
+func (w concurrentMarkerlessStore) SessionProjectScope(ctx context.Context, sid string) (string, string, error) {
+	return w.inner.SessionProjectScope(ctx, sid)
+}
+func (w concurrentMarkerlessStore) ListSessionsRecent(ctx context.Context, limit int) ([]state.SessionSummary, error) {
+	return w.inner.ListSessionsRecent(ctx, limit)
+}
+func (w concurrentMarkerlessStore) AllFileChanges(ctx context.Context, sid string) ([]state.FileChangeRow, error) {
+	return w.inner.AllFileChanges(ctx, sid)
+}
+
+func TestDeliverableConcurrentAbstainsEvenWhenMarkerMissing(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	peerRun := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	// The store cannot mark rows (no deliverableContestedMarker on it): this
+	// turn must still abstain in memory, and the row stays plain "shell".
+	store := concurrentMarkerlessStore{SessionRepository: env.sessions, inner: env.sessions}
+	ctx := context.Background()
+	var parentRunID string
+	svc := New(
+		WithSessionStore(store),
+		WithRunEventStore(env.runs),
+		WithBatchTasks(nil, env.sessions, nil),
+		WithRunExecutor(runFunc(func(context.Context, TurnRequest, func(string)) (*agent.Result, error) {
+			return &agent.Result{}, nil
+		})),
+	)
+	svc.runner = runFunc(func(runCtx context.Context, _ TurnRequest, started func(string)) (*agent.Result, error) {
+		parent, err := env.runs.CreateRun(runCtx, env.session, "work")
+		if err != nil {
+			return nil, err
+		}
+		parentRunID = parent.ID
+		// Ledger shell row without a shell-step report (e.g. a card-skipped command):
+		// only the ledger loop, not shellOnlySteps, could abstain it.
+		recordConcurrentOriginRow(t, env, env.session, parent.ID, shellOnly, "shell")
+		started(parent.ID)
+		return &agent.Result{}, nil
+	})
+	out, err := svc.Submit(ctx, TurnRequest{SessionID: env.session}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.RunID != parentRunID || out.RunID == "" {
+		t.Fatalf("run id mismatch: out=%q parent=%q", out.RunID, parentRunID)
+	}
+	rows := env.runArtifacts(t, out.RunID)
+	if len(rows) != 0 {
+		t.Fatalf("a store that cannot mark rows must still abstain this turn, got %+v", rows)
+	}
+	all, err := env.sessions.AllFileChanges(context.Background(), env.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range all {
+		if row.Path == shellOnly {
+			found = true
+			if row.Origin != "shell" {
+				t.Fatalf("row marked unexpectedly on a markerless store: %q", row.Origin)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected a shell ledger row for shellOnly")
+	}
+	_ = peerRun
+}
+
+func TestDeliverableConcurrentParkedPeerBeforeTurnDoesNotBlock(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	parked := env.openConcurrentPeer(t, "s-peer", env.projectID)
+	if err := env.runs.SetStatus(context.Background(), parked.ID, state.RunStatusWaitingAction); err != nil {
+		t.Fatal(err)
+	}
+	shellOnly := env.write(t, "out/shell-only.md", "shell out")
+	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		// Parked before our turn began (SetStatus stamped the parking time):
+		// an approval-parked peer is writing nothing, so it is not contention.
+		env.backdateConcurrentRun(t, parked.ID, parent.CreatedAt-600, parent.CreatedAt-300)
+		recordConcurrentShellWrite(t, env, parent.ID, shellOnly)
+		return nil
+	})
+	if len(rows) != 1 || rows[0].RelPath != "out/shell-only.md" {
+		t.Fatalf("a peer parked before our turn must not suppress shell output: rows=%+v", rows)
+	}
+	// Parked inside our turn: its parking time is the run's end inside our
+	// window, so it counts as contention.
+	parkedNow := env.openConcurrentPeer(t, "s-peer-2", env.projectID)
+	second := env.write(t, "out/second.md", "second")
+	rows, _ = env.submitCodingTurn(t, nil, func(parent *state.Run) error {
+		if err := env.runs.SetStatus(context.Background(), parkedNow.ID, state.RunStatusWaitingAction); err != nil {
+			return err
+		}
+		recordConcurrentShellWrite(t, env, parent.ID, second)
+		return nil
+	})
+	if len(rows) != 0 {
+		t.Fatalf("a peer parked inside our turn must still count as concurrent: rows=%+v", rows)
+	}
 }

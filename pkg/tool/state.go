@@ -2032,12 +2032,17 @@ func (s *State) stampFileChange(ctx context.Context, c *state.FileChange) {
 	c.Path = resolveForLedger(c.Path)
 }
 
-// recordFileChange reports one file-tool write to the recorder, stamped with
-// the conversation, run, step and anchor message the context carries. A state
-// with no recorder, a non-gated conversation, or a context with no
-// conversation records nothing. The write itself already landed, so a failed
-// ledger append is not turned into a failed tool call.
+// recordFileChange announces one file-tool write to the shared tool-writes
+// ledger and, when savepoints are on, records it to the file-change ledger
+// stamped with the conversation, run, step and anchor message the context
+// carries. The announcement runs before the savepoint gate so a concurrent
+// shell window in any process of this user subtracts the write even when this
+// conversation records no ledger rows. A state with no recorder or a context
+// with no conversation still announces; it records no ledger row. The write
+// itself already landed, so a failed ledger append is not turned into a failed
+// tool call.
 func (s *State) recordFileChange(ctx context.Context, c state.FileChange) {
+	noteToolFileWrite(c.Path, time.Now())
 	if !s.savepointEnabled(ctx) {
 		return
 	}

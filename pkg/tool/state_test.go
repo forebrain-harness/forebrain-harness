@@ -16,6 +16,7 @@ import (
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
@@ -847,5 +848,25 @@ func TestToolsCannotWriteOperatorUserRuleFiles(t *testing.T) {
 	}
 	if err := st.GuardWrite(ctx, filepath.Join(link, "rules.json")); err == nil {
 		t.Fatal("GuardWrite must refuse a symlink leading into operator rule files")
+	}
+}
+
+func TestRecordFileChangeAnnouncesBeforeSavepointGate(t *testing.T) {
+	t.Setenv(toolWriteDirEnv, t.TempDir())
+	st := NewState(t.TempDir())
+	ctx := context.Background()
+	if st.savepointEnabled(ctx) {
+		t.Fatal("fixture precondition: context without project root must be non-savepoint")
+	}
+	target := filepath.Join(t.TempDir(), "created.go")
+	removed := filepath.Join(t.TempDir(), "removed.go")
+	start := time.Now().Add(-time.Second)
+	st.recordFileChange(ctx, state.FileChange{Path: target, Origin: "file_tool"})
+	st.recordFileChange(ctx, state.FileChange{Path: removed, Origin: "file_tool", Deleted: true})
+	got := toolWritesBetween(start, time.Now().Add(time.Second))
+	for _, path := range []string{target, removed} {
+		if _, ok := got[resolveForLedger(path)]; !ok {
+			t.Fatalf("tool-writes ledger missing %s: %v", path, got)
+		}
 	}
 }

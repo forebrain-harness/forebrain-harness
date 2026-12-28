@@ -218,8 +218,9 @@ type FileChange struct {
 	// 0120000 (33206) for a symlink whose snapshot holds the link target.
 	// Zero reads as 33188.
 	BeforeMode int
-	// Origin says what wrote the row: "file_tool" or "shell". Empty reads as
-	// "file_tool".
+	// Origin says what wrote the row: "file_tool" or "shell", or
+	// ShellContestedOrigin once the deliverable top-up abstained from a shell
+	// row. Empty reads as "file_tool".
 	Origin string
 	// CreatedAtMs is when the write happened, in Unix milliseconds; zero
 	// reads as now.
@@ -340,6 +341,32 @@ func (s *SessionStore) AllFileChanges(ctx context.Context, sessionID string) ([]
 		MySQL:    changedFileColumns + changedFileFromSQLite + ` ORDER BY created_at_ms ASC, id ASC`,
 		Postgres: changedFileColumns + changedFileFromPostgres + ` ORDER BY created_at_ms ASC, id ASC`,
 	}, strings.TrimSpace(sessionID))
+}
+
+// ShellContestedOrigin is the origin of a shell ledger row the turn-end
+// deliverable top-up abstained from: when the row would have been auto-claimed,
+// another session's run overlapped the turn in the same project root, and a
+// whole-tree snapshot cannot say whose write it was. The row stays exactly as
+// recorded for rewind; only deliverables stop treating it as this
+// conversation's work. A file_tool row for the same path is exact authorship
+// evidence and makes the path deliverable again.
+const ShellContestedOrigin = "shell_contested"
+
+var markShellContestedSQL = dbx.SQL{
+	SQLite:   `UPDATE fb_file_changes SET origin='shell_contested' WHERE session_id=? AND path=? AND origin='shell'`,
+	MySQL:    `UPDATE fb_file_changes SET origin='shell_contested' WHERE session_id=? AND path=? AND origin='shell'`,
+	Postgres: `UPDATE fb_file_changes SET origin='shell_contested' WHERE session_id=$1 AND path=$2 AND origin='shell'`,
+}
+
+// MarkShellContested rewrites every shell row of path in the conversation to
+// ShellContestedOrigin. Rows of another origin are left alone.
+func (s *SessionStore) MarkShellContested(ctx context.Context, sessionID, path string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("mark shell contested: session store unavailable")
+	}
+	_, err := s.db.ExecContext(ctx, markShellContestedSQL.For(dbx.DialectOf(s.db)),
+		strings.TrimSpace(sessionID), strings.TrimSpace(path))
+	return err
 }
 
 // runTreeCTE is the recursive descent from one run to every run it spawned

@@ -2108,11 +2108,8 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 					return "", err
 				}
 				st.RememberWrite(abs, time.Now(), 0, nil)
-				// The moved-from path never reaches attachTurnDiff — the entry
-				// below carries only the destination — so announce it here: a
-				// concurrent shell card, in this process or another, must not
-				// claim this deletion (plans 180, 186).
-				noteToolFileWrite(abs, time.Now())
+				// The moved-from deletion is announced by the recordFileChange
+				// call below (the tool-writes funnel covers deletions too).
 				// The same deletion goes into the peer identity ledger: the
 				// source of a move is gone, and the other agents' guards need to
 				// know who removed it (plan 198).

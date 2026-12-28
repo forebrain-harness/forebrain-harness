@@ -85,8 +85,9 @@ func toolWriteShardMinute(name string) (int64, bool) {
 	return minute, true
 }
 
-// noteToolFileWrite records that a tool (not a shell command) wrote absPath at
-// at. Called from the one place every file-writing tool passes through.
+// noteToolFileWrite records that a file tool (not a shell command) wrote or
+// deleted absPath at at. Its one production caller is (*State).recordFileChange,
+// the funnel every file-tool write passes through.
 func noteToolFileWrite(absPath string, at time.Time) {
 	resolved := resolveForLedger(absPath)
 	if resolved == "" {

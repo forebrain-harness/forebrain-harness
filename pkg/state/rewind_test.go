@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -438,4 +439,36 @@ func TestListVisibleUserMessagesPageSearchesFullContentAndPagesNonMeta(t *testin
 	require.NoError(t, err)
 	require.Len(t, literal, 1)
 	require.Equal(t, "discount 100% off", literal[0].Content)
+}
+
+func TestMarkShellContestedArtifactOrigin(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewSessionStore(db, "main")
+	require.NoError(t, store.Ensure(ctx, "s-a", "s-a"))
+	require.NoError(t, store.Ensure(ctx, "s-b", "s-b"))
+	rec := func(sid, path, origin string) {
+		require.NoError(t, store.RecordFileChange(ctx, FileChange{SessionID: sid, Path: path, Origin: origin}))
+	}
+	rec("s-a", "/w/shell.txt", "shell")
+	rec("s-a", "/w/tool.txt", "file_tool")
+	rec("s-b", "/w/shell.txt", "shell")
+	require.NoError(t, store.MarkShellContested(ctx, "s-a", "/w/shell.txt"))
+	origins := func(sid string) map[string]string {
+		rows, err := store.AllFileChanges(ctx, sid)
+		require.NoError(t, err)
+		out := map[string]string{}
+		for _, row := range rows {
+			out[row.Path] = row.Origin
+		}
+		return out
+	}
+	got := origins("s-a")
+	require.Equal(t, ShellContestedOrigin, got["/w/shell.txt"], "the conversation's shell row is marked")
+	require.Equal(t, "file_tool", got["/w/tool.txt"], "a file-tool row is exact evidence and stays")
+	require.Equal(t, "shell", origins("s-b")["/w/shell.txt"], "another session's rows are untouched")
+	require.NoError(t, store.MarkShellContested(ctx, "s-a", "/w/tool.txt"))
+	require.Equal(t, "file_tool", origins("s-a")["/w/tool.txt"], "marking never rewrites a file-tool row")
 }

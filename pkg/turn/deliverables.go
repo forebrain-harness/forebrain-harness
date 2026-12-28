@@ -66,6 +66,42 @@ type deliverableChangeSource interface {
 	RunTreeIDs(ctx context.Context, sessionID, runID string) ([]string, error)
 }
 
+// deliverableSessionListSource is the optional slice the concurrency probe uses
+// to list recently updated primary sessions of this store's agent.
+type deliverableSessionListSource interface {
+	ListSessionsRecent(ctx context.Context, limit int) ([]state.SessionSummary, error)
+}
+
+// deliverableSessionRunsSource is the optional slice read off the run store to
+// inspect one candidate session's recent primary runs.
+type deliverableSessionRunsSource interface {
+	ListRunsBySession(ctx context.Context, sessionID string, limit int) ([]state.Run, error)
+}
+
+// deliverableSessionLedgerSource is the optional slice the top-up reads the
+// conversation's whole ledger through: a file_tool row from any turn is exact
+// authorship evidence, a shell_contested row a shell claim it already abstained
+// from.
+type deliverableSessionLedgerSource interface {
+	AllFileChanges(ctx context.Context, sessionID string) ([]state.FileChangeRow, error)
+}
+
+// deliverableContestedMarker is the optional slice the top-up marks the shell
+// rows it abstains from.
+type deliverableContestedMarker interface {
+	MarkShellContested(ctx context.Context, sessionID, path string) error
+}
+
+const (
+	// deliverableConcurrentSessionScan caps how many recent sessions the
+	// concurrency probe inspects (ListSessionsRecent orders by updated_at DESC).
+	deliverableConcurrentSessionScan = 50
+	// deliverableSessionRunScan caps how many recent runs per candidate session
+	// the probe reads. Subagent runs share the primary's session_id and are
+	// updated more recently, so the primary run can sit behind many of them.
+	deliverableSessionRunScan = 500
+)
+
 // deliverableEventSource is the optional slice the raw shell-step payloads
 // are read through — the uncapped per-type reader the replay path uses, not
 // the capped general list.
@@ -168,6 +204,70 @@ func shellChangedPaths(ctx context.Context, events deliverableEventSource, runID
 	return out
 }
 
+// hasConcurrentProjectRun reports whether another primary session bound to the
+// same project root holds a primary run whose lifetime overlaps
+// [sinceSec, nowSec]. It reuses only existing store queries (no new SQL): recent
+// sessions from ListSessionsRecent, their recent runs from ListRunsBySession,
+// and the session's birth project root from SessionProjectScope.
+//
+// A missing optional interface or a failed read returns false (fail open: the
+// turn's deliverability is not broken by a failed concurrency probe). A running
+// run is treated as ending at nowSec rather than at its last status write, so a
+// long in-flight turn is never missed by a stale updated_at. A run parked on an
+// approval is writing nothing: it ends at its parking time (SetStatus stamps
+// updated_at then), so a parked peer does not silence other sessions for as
+// long as the approval waits.
+func (s *Service) hasConcurrentProjectRun(ctx context.Context, sid, root string, sinceSec, nowSec int64) bool {
+	sessions, ok := s.sessionStore.(deliverableSessionListSource)
+	if !ok || sessions == nil {
+		return false
+	}
+	runs, ok := s.runEventStore.(deliverableSessionRunsSource)
+	if !ok || runs == nil {
+		return false
+	}
+	scope, ok := s.sessionStore.(deliverableScopeSource)
+	if !ok || scope == nil {
+		return false
+	}
+	summaries, err := sessions.ListSessionsRecent(ctx, deliverableConcurrentSessionScan)
+	if err != nil {
+		slog.WarnContext(ctx, "concurrent deliverable session scan not read", "session", sid, "err", err)
+		return false
+	}
+	for _, sum := range summaries {
+		peerID := strings.TrimSpace(sum.ID)
+		if peerID == "" || peerID == sid {
+			continue
+		}
+		peerRuns, err := runs.ListRunsBySession(ctx, peerID, deliverableSessionRunScan)
+		if err != nil {
+			slog.WarnContext(ctx, "concurrent deliverable run scan not read", "session", sid, "peer", peerID, "err", err)
+			return false
+		}
+		for _, pr := range peerRuns {
+			if strings.TrimSpace(pr.ParentRunID) != "" {
+				continue
+			}
+			endSec := pr.UpdatedAt
+			if pr.Status == state.RunStatusRunning {
+				endSec = nowSec
+			}
+			if pr.CreatedAt > nowSec || endSec < sinceSec {
+				continue
+			}
+			// A session's project root is fixed at birth, so the first
+			// overlapping primary run decides for the whole session.
+			_, peerRoot, err := scope.SessionProjectScope(ctx, peerID)
+			if err == nil && strings.TrimSpace(peerRoot) != "" && canonicalDeliverablePath(peerRoot) == root {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
 // CollectRunDeliverables settles one run's coding deliverables now: the turn-end
 // top-up, callable by a surface that writes a run's terminal frame itself.
 // Idempotent — the same bytes are never registered twice. It takes no session
@@ -207,7 +307,11 @@ func (s *Service) CollectRunDeliverables(ctx context.Context, sessionID, runID s
 
 // collectTurnDeliverables is the turn-end top-up itself: every tracked change
 // the turn made that the conversation does not already hold as this version is
-// registered as a fallback deliverable of the run. The turn is more than the
+// registered as a fallback deliverable of the run — except shell-snapshot-only
+// paths while another session's run overlaps this one in the same project
+// root, which are left to the model's present_files rather than guessed by
+// snapshot, and whose shell rows are marked so a later sweep never claims them.
+// The turn is more than the
 // run's tree: a subagent the turn continued (subagent_continue) keeps the run
 // id and the parent of the turn that dispatched it, so it is found by the
 // clock instead — what the conversation recorded since the run began is the
@@ -298,24 +402,110 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 		}
 		paths[key] = append(paths[key], path)
 	}
+	// The conversation's whole ledger classifies every path the top-up may
+	// touch: a file_tool row from any turn is exact authorship evidence (owner
+	// 2026-12-05: a stopped turn's file-tool writes are topped up by the next
+	// turn that ends done), a shell_contested row a shell claim the top-up
+	// already abstained from. session_id on these rows is this conversation's
+	// own (subagents stamp the conversation id), so a file_tool row can only
+	// be ours.
+	oursFileTool := make(map[string]struct{})
+	abstained := make(map[string]struct{})
+	if ledger, ok := s.sessionStore.(deliverableSessionLedgerSource); ok && ledger != nil {
+		if all, err := ledger.AllFileChanges(ctx, sid); err != nil {
+			slog.WarnContext(ctx, "turn deliverable ledger origins not read", "session", sid, "run_id", runID, "err", err)
+		} else {
+			for _, row := range all {
+				if row.Deleted {
+					continue
+				}
+				key := canonicalDeliverablePath(row.Path)
+				switch row.Origin {
+				case "file_tool":
+					oursFileTool[key] = struct{}{}
+					delete(abstained, key)
+				case state.ShellContestedOrigin:
+					if _, exact := oursFileTool[key]; !exact {
+						abstained[key] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	// This turn's shell evidence: ledger rows and shell-step reports whose path
+	// has no file_tool row anywhere. RecordFileChanges normalizes an empty
+	// Origin to "file_tool", so a stored origin is "file_tool", "shell" or
+	// shell_contested. A fresh shell row clears an older abstention: the path
+	// is judged again by this turn's concurrency.
+	var ledgerRows []state.FileChangeRow
 	if rows, err := changes.FileChangesForRunTree(ctx, sid, runID); err != nil {
 		slog.WarnContext(ctx, "turn deliverable ledger not read", "session", sid, "run_id", runID, "err", err)
 	} else {
-		for _, row := range rows {
-			if row.Deleted {
-				continue
-			}
-			addPath(row.Path)
+		ledgerRows = rows
+	}
+	turnShell := make(map[string]string)
+	for _, row := range ledgerRows {
+		if row.Deleted || row.Origin != "shell" {
+			continue
+		}
+		key := canonicalDeliverablePath(row.Path)
+		if _, exact := oursFileTool[key]; !exact {
+			turnShell[key] = row.Path
+			delete(abstained, key)
 		}
 	}
 	runIDs, err := changes.RunTreeIDs(ctx, sid, runID)
 	if err != nil {
 		slog.WarnContext(ctx, "turn deliverable run tree not read", "session", sid, "run_id", runID, "err", err)
 	}
+	var shellSteps []string
 	for _, id := range runIDs {
-		for _, path := range shellChangedPaths(ctx, events, id, since) {
-			addPath(path)
+		shellSteps = append(shellSteps, shellChangedPaths(ctx, events, id, since)...)
+	}
+	shellOnlySteps := make([]string, 0, len(shellSteps))
+	for _, path := range shellSteps {
+		if _, exact := oursFileTool[canonicalDeliverablePath(path)]; !exact {
+			shellOnlySteps = append(shellOnlySteps, path)
 		}
+	}
+	// Shell-only evidence comes from whole-tree snapshot pairs that cannot tell
+	// our command's writes from a concurrent session's. While another session's
+	// run overlaps this turn in the same project root the top-up abstains from
+	// it — on every turn outcome, since the ledger rows outlive the turn — and
+	// marks the shell rows, so the sweep a later done turn makes never claims
+	// them either. A path our own file tool writes later is exact again.
+	if (len(turnShell) > 0 || len(shellOnlySteps) > 0) &&
+		s.hasConcurrentProjectRun(ctx, sid, root, since.Unix(), time.Now().Unix()) {
+		marker, _ := s.sessionStore.(deliverableContestedMarker)
+		for key, spelling := range turnShell {
+			// Abstain in memory first: a row this turn cannot mark is still
+			// not delivered by this turn; only the mark outlives it.
+			abstained[key] = struct{}{}
+			if marker == nil {
+				continue
+			}
+			if err := marker.MarkShellContested(ctx, sid, spelling); err != nil {
+				slog.WarnContext(ctx, "turn deliverable contested row not marked", "session", sid, "path", spelling, "err", err)
+			}
+		}
+		for _, path := range shellOnlySteps {
+			abstained[canonicalDeliverablePath(path)] = struct{}{}
+		}
+	}
+	for _, row := range ledgerRows {
+		if row.Deleted {
+			continue
+		}
+		if _, skip := abstained[canonicalDeliverablePath(row.Path)]; skip {
+			continue
+		}
+		addPath(row.Path)
+	}
+	for _, path := range shellSteps {
+		if _, skip := abstained[canonicalDeliverablePath(path)]; skip {
+			continue
+		}
+		addPath(path)
 	}
 
 	// Sorted, so the cap below keeps the same paths on every run of it: a map
@@ -436,7 +626,13 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 		} else {
 			sort.Strings(earlier)
 			for _, path := range earlier {
-				if _, inTurn := paths[canonicalDeliverablePath(path)]; inTurn {
+				key := canonicalDeliverablePath(path)
+				if _, inTurn := paths[key]; inTurn {
+					continue
+				}
+				if _, skip := abstained[key]; skip {
+					// A shell claim the top-up abstained from stays abstained,
+					// whatever the concurrency looks like now.
 					continue
 				}
 				if !settle(path, nil) {
