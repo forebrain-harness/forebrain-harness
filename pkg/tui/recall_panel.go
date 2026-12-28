@@ -40,6 +40,13 @@ const recallRowScopeWidth = 8
 // detail draws: the excerpt is a reminder of the entry, not the entry itself.
 const recallMaxExcerptLines = 10
 
+// recallSplitMinContentWidth is the smallest content width (terminal width
+// minus viewportRightPadding) that lays Cited and Source out side by side:
+// half a 60-cell body is 29 cells, enough for a `12:21  main  line 1286`
+// citation row and a line-numbered source line. Narrower panels stack Source
+// above Cited rather than squeezing both into unreadable columns.
+const recallSplitMinContentWidth = 60
+
 // memoryRecallPanelState is the overlay's view state: the collector's answer,
 // the list's row order and the entry open on the detail (-1 on the list).
 type memoryRecallPanelState struct {
@@ -388,15 +395,23 @@ func memoryRecallListRow(entry memory.RecalledEntry, cited bool) string {
 	return row
 }
 
-// buildMemoryRecallDetail draws one recalled memory: what it is, and — when
-// the model cited it — the source lines it was cited for and every citation
-// record naming it. An uncited entry shows what the model was shown instead,
-// plus the one honest sentence about a memory nobody cited.
+// buildMemoryRecallDetail draws one recalled memory: what it is pinned above
+// a blank row, and — when the model cited it — every citation record naming it
+// on the left and the source lines it was cited for pinned on the right. Source
+// never scrolls off when Cited runs to a second screen; below
+// recallSplitMinContentWidth it stacks above Cited as one scrolling body. An
+// uncited entry shows what the model was shown instead, plus the one honest
+// sentence about a memory nobody cited.
 func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPanelState, width int) {
 	entry := st.entries[st.detail]
 	records := st.citations(st.detail)
-	b.text(panelIndent, entry.Path, nil)
-	b.prelaid(panelIndent, recallDetailMeta(st.recall, entry))
+	// Path and meta sit in the pinned head, preceded by its usual blank under
+	// the title; the layout's blank after the head is the air before Source.
+	b.head = append(b.head,
+		panelLine{},
+		panelLine{lead: panelIndent, text: entry.Path},
+		panelLine{lead: panelIndent, text: recallDetailMeta(st.recall, entry), prelaid: true},
+	)
 	if len(records) == 0 {
 		b.group(recallExcerptHeading(entry))
 		for i, line := range strings.Split(entry.Excerpt, "\n") {
@@ -411,7 +426,7 @@ func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPa
 		return
 	}
 	cursor := memoryRecallCursor(panel, len(records))
-	buildRecallSource(b, entry, records[cursor])
+	buildRecallSource(b, entry, records[cursor], width-viewportRightPadding >= recallSplitMinContentWidth)
 	heading := "Cited"
 	if len(records) > 1 {
 		heading = "Cited " + strconv.Itoa(len(records)) + "×"
@@ -486,11 +501,19 @@ func recallCitationRow(recall *memory.MemoryRecall, record memory.CitationRecord
 	return panelGlyphStyle.Render(text)
 }
 
-// buildRecallSource draws one citation's source lines: the snapshot lines
+// buildRecallSource draws one citation's source lines into the fixed right pane
+// (side) or into the shared body (narrow stacked fallback): the snapshot lines
 // around the cited range, numbered as the file numbers them, with the cited
-// lines themselves highlighted. A record the collector could not vouch for
-// says so plainly — no range, no highlight and no invented line.
-func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memory.CitationRecord) {
+// lines themselves highlighted and named as the side pane's focus. A record the
+// collector could not vouch for says so plainly — no range, no highlight and no
+// invented line.
+func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memory.CitationRecord, side bool) {
+	prelaid := b.prelaid
+	plain := b.text
+	if side {
+		prelaid = b.sidePrelaid
+		plain = b.sideText
+	}
 	head := panelAccentStyle.Render("Source")
 	label := ""
 	if record.Available && record.Window != nil {
@@ -501,9 +524,9 @@ func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memor
 	if label != "" {
 		head += panelGlyphStyle.Render("  " + label)
 	}
-	b.prelaid(panelIndent, head)
+	prelaid(panelIndent, head)
 	if !record.Available || record.Window == nil {
-		b.text(panelIndent, "Location not recorded. No highlight available.", &panelHintStyle)
+		plain(panelIndent, "Location not recorded. No highlight available.", &panelHintStyle)
 		return
 	}
 	lines := recallSourceLines(entry, record)
@@ -523,10 +546,19 @@ func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memor
 			text = " "
 		}
 		if line.Number >= record.Window.StartLine && line.Number <= record.Window.EndLine {
-			b.prelaid(panelIndent, panelTitleStyle.Render(number+"  "+text))
+			if side {
+				if b.side == nil {
+					b.side = &panelSide{}
+				}
+				if b.side.focusEnd == b.side.focusStart {
+					b.side.focusStart = len(b.side.lines)
+				}
+				b.side.focusEnd = len(b.side.lines) + 1
+			}
+			prelaid(panelIndent, panelTitleStyle.Render(number+"  "+text))
 			continue
 		}
-		b.prelaid(panelIndent, panelGlyphStyle.Render(number)+"  "+text)
+		prelaid(panelIndent, panelGlyphStyle.Render(number)+"  "+text)
 	}
 }
 

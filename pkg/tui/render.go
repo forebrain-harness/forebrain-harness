@@ -22,6 +22,7 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	homepkg "github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -8522,6 +8523,11 @@ type slashPanel struct {
 	// panel's Actions). It is rendered whole after the scroll note and before
 	// the hint, never windowed; panels without one lay out exactly as before.
 	tail []panelLine
+	// side, when non-nil, is a pane pinned to the right of the scrolling body:
+	// body (with its focus, hits and scroll window) is the left column and side
+	// never scrolls with it (memory recall's Source right of its Cited records).
+	// Nil lays the panel out exactly as before.
+	side *panelSide
 	// focusStart and focusEnd are the body lines [start, end) kept in view
 	// when the selection moves: the selected row, with the heading of the
 	// group it opens. Equal when the body has no selection.
@@ -8531,6 +8537,15 @@ type slashPanel struct {
 	// past len(body), the tail row) each is on, the columns it covers and
 	// what a click on it does (owner 2026-12-12).
 	hits []panelHit
+}
+
+// panelSide is the fixed right pane of a two-pane panel. lines[0] is its heading
+// row, kept on the pane's first row of the window whenever the window has more
+// than one row; focusStart and focusEnd name the logical lines of lines whose
+// cited content must stay inside the window when lines is taller than the room.
+type panelSide struct {
+	lines                []panelLine
+	focusStart, focusEnd int
 }
 
 // panelHit is a clickable region inside a panel: the body row it is on, the
@@ -8592,6 +8607,9 @@ func (p slashPanel) fieldBar(width, rows int) (first, last int) {
 // much of the body is out of view, and the hint. rows <= 0 lays the whole
 // body out, for a terminal the panel is not pinned in.
 func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
+	if p.side != nil {
+		return p.layoutSideBySide(width, rows, top, follow)
+	}
 	out := panelLayout{caretRow: -1}
 	for _, l := range p.head {
 		out.lines = append(out.lines, l.rows(width)...)
@@ -8701,6 +8719,167 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 	return out
 }
 
+// layoutSideBySide lays the scrolling body on the left and the fixed side pane
+// on the right (memory recall's Cited on the left, Source pinned on the right):
+// the head, a blank row, then room rows joining the two at fixed columns, the
+// body's scroll note, the tail and the hint. Left cells are padded to their
+// exact column so the right column never shifts sideways, and body hits cover
+// only the left column so a click on the pinned right pane never fires a row.
+func (p slashPanel) layoutSideBySide(width, rows, top int, follow bool) panelLayout {
+	width = maxInt(1, width)
+	out := panelLayout{caretRow: -1}
+	for _, l := range p.head {
+		for _, row := range l.rows(width) {
+			out.lines = append(out.lines, xansi.TruncateWc(row, width, ""))
+		}
+	}
+	out.lines = append(out.lines, "")
+	headLines := len(out.lines)
+
+	bodyWidth := maxInt(1, (width-panelColumnGap)/2)
+	sideOffset := bodyWidth + panelColumnGap
+	sideWidth := maxInt(1, width-sideOffset)
+
+	sideRowStart := make([]int, len(p.side.lines))
+	var sideBody []string
+	for i, l := range p.side.lines {
+		sideRowStart[i] = len(sideBody)
+		for _, row := range l.rowsStacks(sideWidth, false) {
+			sideBody = append(sideBody, xansi.TruncateWc(row, sideWidth, ""))
+		}
+	}
+
+	var body []string
+	focusStart, focusEnd := 0, 0
+	rowStart := make([]int, len(p.body))
+	for i, l := range p.body {
+		if i == p.focusStart {
+			focusStart = len(body)
+		}
+		rowStart[i] = len(body)
+		for _, row := range l.rowsStacks(bodyWidth, false) {
+			body = append(body, xansi.TruncateWc(row, bodyWidth, ""))
+		}
+		if i == p.focusEnd-1 {
+			focusEnd = len(body)
+		}
+	}
+
+	var tailLines []string
+	tailRowStart := make([]int, len(p.tail))
+	for i, l := range p.tail {
+		tailRowStart[i] = len(tailLines)
+		tailLines = append(tailLines, l.rows(width)...)
+	}
+	var hint []string
+	if p.hint != "" {
+		hint = panelLine{lead: panelIndent, text: p.hint, style: &panelHintStyle}.rows(width)
+	}
+
+	sideFocusStart, sideFocusEnd := 0, 0
+	if p.side.focusEnd > p.side.focusStart &&
+		p.side.focusStart >= 0 && p.side.focusEnd <= len(sideRowStart) {
+		sideFocusStart = sideRowStart[p.side.focusStart]
+		sideFocusEnd = len(sideBody)
+		if p.side.focusEnd < len(sideRowStart) {
+			sideFocusEnd = sideRowStart[p.side.focusEnd]
+		}
+	}
+
+	hits := make([]panelHit, len(p.hits))
+	copy(hits, p.hits)
+	for i := range hits {
+		if hits[i].line >= 0 && hits[i].line < len(rowStart) {
+			hits[i].col, hits[i].width = 0, bodyWidth
+		}
+	}
+
+	if rows <= 0 {
+		room := maxInt(len(sideBody), len(body))
+		leftWindow := make([]string, room)
+		copy(leftWindow, body)
+		rightWindow := panelSideWindow(sideBody, sideFocusStart, sideFocusEnd, room)
+		out.lines = append(out.lines, joinPanelColumns(leftWindow, rightWindow, bodyWidth)...)
+		out.lines = append(out.lines, "")
+		out.lines = append(out.lines, tailLines...)
+		out.lines = append(out.lines, hint...)
+		out.hits = panelHitsAt(hits, rowStart, headLines, 0, tailRowStart, headLines+room+1)
+		return out
+	}
+
+	room := maxInt(1, rows-headLines-1-len(hint)-len(tailLines))
+	out.maxTop = maxInt(0, len(body)-room)
+	if follow && p.focusEnd > p.focusStart {
+		if focusEnd > top+room {
+			top = focusEnd - room
+		}
+		if focusStart < top {
+			top = focusStart
+		}
+	}
+	out.top = clampInt(top, 0, out.maxTop)
+	shown := body[out.top:min(out.top+room, len(body))]
+	leftWindow := make([]string, room)
+	copy(leftWindow, shown)
+	rightWindow := panelSideWindow(sideBody, sideFocusStart, sideFocusEnd, room)
+	out.lines = append(out.lines, joinPanelColumns(leftWindow, rightWindow, bodyWidth)...)
+	out.hits = panelHitsAt(hits, rowStart, headLines, out.top, tailRowStart, headLines+room+1)
+	out.lines = append(out.lines, panelScrollNote(out.top, len(body)-out.top-len(shown)))
+	out.lines = append(out.lines, tailLines...)
+	out.lines = append(out.lines, hint...)
+	return out
+}
+
+// panelSideWindow picks the room side-pane rows for one window: lines[0] (the
+// Source heading) stays on the pane's first row, and the rest of the window is
+// centred on the cited rows [focusStart, focusEnd) so they stay on screen when
+// the side pane itself is taller than the room. Blank rows fill any unused
+// tail of the window.
+func panelSideWindow(left []string, focusStart, focusEnd, room int) []string {
+	out := make([]string, maxInt(0, room))
+	if len(left) == 0 || room <= 0 {
+		return out
+	}
+	if room <= 1 || len(left) <= room {
+		for i := 0; i < room && i < len(left); i++ {
+			out[i] = left[i]
+		}
+		return out
+	}
+	out[0] = left[0]
+	rest := left[1:]
+	restRoom := room - 1
+	rfs := clampInt(focusStart-1, 0, len(rest))
+	rfe := clampInt(focusEnd-1, rfs, len(rest))
+	restTop := 0
+	if rfe-rfs >= restRoom {
+		restTop = rfs
+	} else {
+		restTop = rfs - (restRoom-(rfe-rfs))/2
+	}
+	restTop = clampInt(restTop, 0, maxInt(0, len(rest)-restRoom))
+	for i := 0; i < restRoom && restTop+i < len(rest); i++ {
+		out[1+i] = rest[restTop+i]
+	}
+	return out
+}
+
+// joinPanelColumns puts each row of two windows on one line: the left cell cut
+// and padded to leftWidth, panelColumnGap cells of air, then the right cell.
+func joinPanelColumns(leftWindow, rightWindow []string, leftWidth int) []string {
+	out := make([]string, len(leftWindow))
+	gap := strings.Repeat(" ", panelColumnGap)
+	for i, l := range leftWindow {
+		pad := maxInt(0, leftWidth-displayLineWidth(l))
+		r := ""
+		if i < len(rightWindow) {
+			r = rightWindow[i]
+		}
+		out[i] = l + strings.Repeat(" ", pad) + gap + r
+	}
+	return out
+}
+
 // panelHitsAt places the panel's hits in the laid-out panel's own lines: the
 // body row a hit is on becomes the line that row starts at, and a hit the
 // scroll took out of view is dropped. A hit past the last body row is on the
@@ -8773,8 +8952,9 @@ func panelSpinnerGlyph() string {
 
 // buildUIPanel renders the /status or /mcp panel's content. It is a pure
 // function of the panel, so tests can lay it out at any width. width is the
-// terminal width the panel is built for; only the peers panel needs it, because
-// its rows are cut once here rather than folded at layout time.
+// terminal width the panel is built for; the peers panel cuts its rows once
+// here rather than at layout time, and the recall detail uses it to choose
+// between side-by-side and stacked Source.
 func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 	b := newPanelBuilder()
 	if panel == nil {
@@ -8893,6 +9073,7 @@ func peerListPanelRows(peers []tool.WorkTreePeer, expanded map[string]bool) []pe
 type panelBuilder struct {
 	head []panelLine
 	body []panelLine
+	side *panelSide
 	// tail accumulates the panel's fixed region under the scrolling body
 	// (slashPanel.tail); it is never windowed, so it carries no focus.
 	tail                 []panelLine
@@ -8914,7 +9095,7 @@ type panelBuilder struct {
 func newPanelBuilder() *panelBuilder { return &panelBuilder{heading: -1} }
 
 func (b *panelBuilder) panel() slashPanel {
-	return slashPanel{head: b.head, body: b.body, tail: b.tail, focusStart: b.focusStart, focusEnd: b.focusEnd, hint: b.hintText, hits: b.hits}
+	return slashPanel{head: b.head, body: b.body, side: b.side, tail: b.tail, focusStart: b.focusStart, focusEnd: b.focusEnd, hint: b.hintText, hits: b.hits}
 }
 
 // hit marks a clickable region on the body row just added: the columns
@@ -8970,6 +9151,24 @@ func (b *panelBuilder) text(prefix, text string, style *lipgloss.Style) {
 // spaces (panelLine.prelaid).
 func (b *panelBuilder) prelaid(prefix, text string) {
 	b.body = append(b.body, panelLine{lead: prefix, text: text, prelaid: true})
+}
+
+// sidePrelaid adds a prelaid row to the panel's fixed right pane, opening it on
+// first use (panelSide).
+func (b *panelBuilder) sidePrelaid(prefix, text string) {
+	if b.side == nil {
+		b.side = &panelSide{}
+	}
+	b.side.lines = append(b.side.lines, panelLine{lead: prefix, text: text, prelaid: true})
+}
+
+// sideText adds wrapped styled text to the panel's fixed right pane, opening it
+// on first use (panelSide).
+func (b *panelBuilder) sideText(prefix, text string, style *lipgloss.Style) {
+	if b.side == nil {
+		b.side = &panelSide{}
+	}
+	b.side.lines = append(b.side.lines, panelLine{lead: prefix, text: text, style: style})
 }
 
 func (b *panelBuilder) blank() { b.body = append(b.body, panelLine{}) }

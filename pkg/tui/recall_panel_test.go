@@ -8,6 +8,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/mattn/go-runewidth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -471,14 +473,16 @@ func TestMemoryRecallPanelPathsWrapWholeWithoutEllipsis(t *testing.T) {
 }
 
 // TestMemoryRecallPanelDetailHighlightsCitedRange pins the cited detail: the
-// path, the entry's own meta, the source window as the file numbers it, the
-// cited lines highlighted and nothing else, the citation records, and the
-// hint for an entry with more than one citation.
+// path, the entry's own meta, one blank row after meta, then Cited on the left
+// and Source on the right — the citation records beside the source window as
+// the file numbers it with the cited lines highlighted and nothing else, and
+// the hint for an entry with more than one citation.
 func TestMemoryRecallPanelDetailHighlightsCitedRange(t *testing.T) {
 	// The highlight is a colour: the panel's styles only emit one when the
 	// terminal profile can show it.
 	useANSI256ColorProfile(t)
-	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), 0), 100)
+	const width = 180
+	layout := recallPanelLayout(t, recallPanelFor(recallTestFixture(), 0), width)
 	lines := recallPlainLines(layout)
 
 	require.Equal(t, "  memory_summary.md", lines[2])
@@ -487,26 +491,35 @@ func TestMemoryRecallPanelDetailHighlightsCitedRange(t *testing.T) {
 	require.Contains(t, meta, "brought in")
 	require.Contains(t, meta, "742 tokens")
 	require.Contains(t, meta, "main")
+	require.Equal(t, "", lines[4], "one blank row between the meta row and Cited/Source")
 
-	source := lineWith(lines, "Source")
-	require.Contains(t, source, "line 2")
+	bodyWidth := (width - panelColumnGap) / 2
+	sideOffset := bodyWidth + panelColumnGap
+	sourceRow := lines[5]
+	require.Contains(t, sourceRow, "Source")
+	require.Contains(t, sourceRow, "line 2")
+	require.Contains(t, sourceRow, "Cited 2×")
+	require.Equal(t, len(panelIndent), displayLineWidth(strings.SplitN(sourceRow, "Cited 2×", 2)[0]), "Cited heading sits at the left panel margin")
+	require.Equal(t, sideOffset+len(panelIndent), displayLineWidth(strings.SplitN(sourceRow, "Source", 2)[0]), "Source heading sits at the right column's indent, on Cited's row")
+
 	// The cited line is drawn in the accent treatment; the lines around it are
-	// not, and each carries its absolute file number.
+	// not, and each carries its absolute file number. Source on the right
+	// shares its rows with the left-hand citation rows.
 	var cited, plain string
 	for i, line := range layout.lines {
 		switch {
 		case strings.Contains(line, "Every inbound webhook handler"):
-			cited = line
+			cited = layout.lines[i]
+			plainRow := stripANSI(line)
+			require.Contains(t, plainRow, "“Used the tenant-scoped dedupe rule.”", "the citation note and the right-hand source line share a row")
+			require.Less(t, strings.Index(plainRow, "Used the tenant-scoped dedupe rule."), strings.Index(plainRow, "Every inbound webhook handler"), "note is left of the source line")
 		case strings.Contains(line, "Retry policy: 3 attempts"):
 			plain = line
 		}
-		_ = i
 	}
 	require.Contains(t, cited, panelTitleStyle.Render("2  - Every inbound webhook handler checks the tenant-scoped dedupe table."))
 	require.NotContains(t, plain, panelTitleStyle.Render("3"))
 	require.Contains(t, plain, panelGlyphStyle.Render("3")+"  - Retry policy: 3 attempts with exponential backoff.")
-	require.Contains(t, lineWith(lines, "Cited 2×"), "Cited 2×")
-	require.Contains(t, lineWith(lines, "Used the tenant-scoped dedupe rule."), "“Used the tenant-scoped dedupe rule.”")
 	require.Contains(t, lineWith(lines, "Kept the retry policy as written."), "“Kept the retry policy as written.”")
 	require.Equal(t, "  ←/→ citation esc to go back", lines[len(lines)-1])
 }
@@ -747,4 +760,173 @@ func TestMemoryRecallChatSessionReadsTheCollector(t *testing.T) {
 	repaintPeerPanelScreen(renderer)
 	require.Contains(t, stripANSI(renderer.composerFooterText(140)), "memories 1/2")
 	require.GreaterOrEqual(t, renderer.vpMemoriesSpan.row, 0)
+}
+
+// recallManyCitationsFixture is one cited entry with count citations spaced
+// far enough apart that their ±2 source contexts never overlap.
+func recallManyCitationsFixture(count int) *memory.MemoryRecall {
+	snapshot := make([]memory.RecallSnapshotLine, 0, 200)
+	for n := 1; n <= 200; n++ {
+		snapshot = append(snapshot, memory.RecallSnapshotLine{Number: n, Text: fmt.Sprintf("content-%d", n)})
+	}
+	recall := &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{{
+			ID: "r1", Scope: memory.RecallScopeProject, Path: "MEMORY.md",
+			Kind: memory.RecallKindFile, Source: memory.RecallSourceRead, Tokens: 410,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T12:01:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+			Snapshot:  &memory.RecallSnapshot{StartLine: 1, Lines: snapshot},
+		}},
+		Counts:   memory.RecallCounts{Recalled: 1, Cited: 1, CitedPercent: 100},
+		Sessions: []memory.SessionRef{{ID: "s-main", Role: memory.RecallRoleMain}},
+	}
+	for i := 0; i < count; i++ {
+		n := 10 + i*5
+		recall.Cited = append(recall.Cited, memory.CitationRecord{
+			RecalledID: "r1", Path: "MEMORY.md", LineStart: n, LineEnd: n,
+			Note: fmt.Sprintf("citation note %d", i), At: "2026-12-27T12:21:00Z",
+			SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+			Window: &memory.CitationWindow{StartLine: n, EndLine: n, Lines: []memory.RecallSnapshotLine{
+				{Number: n, Text: fmt.Sprintf("content-%d", n)},
+			}},
+		})
+	}
+	recall.Counts.Cited = count
+	return recall
+}
+
+// recallColumnCells reads display columns [from, to) off a joined row with its
+// styling removed (columns sit on whole-cell boundaries).
+func recallColumnCells(row string, from, to int) string {
+	var out strings.Builder
+	width := 0
+	for _, r := range stripANSI(row) {
+		w := runewidth.RuneWidth(r)
+		if width >= to {
+			break
+		}
+		if width >= from && width+w <= to {
+			out.WriteRune(r)
+		}
+		width += w
+	}
+	return out.String()
+}
+
+// TestMemoryRecallPanelSourceStaysPinnedWhenCitedScrolls pins the reason for
+// the two-column detail: however far the left Cited column scrolls, Source on
+// the right stays on the same rows with its highlight; moving the cursor
+// scrolls Cited to it and swaps Source to that citation's window; body hits
+// cover only the left Cited column.
+func TestMemoryRecallPanelSourceStaysPinnedWhenCitedScrolls(t *testing.T) {
+	const width, rows = 120, 16
+	bodyWidth := (width - panelColumnGap) / 2
+	sideOffset := bodyWidth + panelColumnGap
+	sideWidth := width - sideOffset
+	// Head is title, blank, path, meta and the blank after meta; the panel ends
+	// with its scroll-note row and its hint.
+	const headLines = 5
+	room := rows - headLines - 2
+
+	panel := recallPanelFor(recallManyCitationsFixture(30), 0)
+	p := buildUIPanel(panel, "", width)
+	require.NotNil(t, p.side)
+
+	unscrolled := p.layout(width, rows, 0, false)
+	require.Positive(t, unscrolled.maxTop, "30 citations must overflow the left Cited pane")
+	require.Len(t, unscrolled.lines, rows)
+	scrolled := p.layout(width, rows, unscrolled.maxTop, false)
+	require.Equal(t, unscrolled.maxTop, scrolled.top)
+	require.Len(t, scrolled.lines, rows)
+
+	rightSourceJoined := ""
+	for i := 0; i < room; i++ {
+		beforeCell := recallColumnCells(unscrolled.lines[headLines+i], sideOffset, sideOffset+sideWidth)
+		afterCell := recallColumnCells(scrolled.lines[headLines+i], sideOffset, sideOffset+sideWidth)
+		require.Equal(t, beforeCell, afterCell, "right Source row %d must not move when left Cited scrolls to its last page", i)
+		rightSourceJoined += afterCell + "\n"
+	}
+	require.Contains(t, recallColumnCells(scrolled.lines[headLines], sideOffset, sideOffset+sideWidth), "Source")
+	require.Contains(t, rightSourceJoined, "10  content-10", "selected citation's Source stays visible on the right")
+
+	leftCitedJoined := ""
+	for i := 0; i < room; i++ {
+		leftCitedJoined += recallColumnCells(scrolled.lines[headLines+i], 0, bodyWidth) + "\n"
+	}
+	require.Contains(t, leftCitedJoined, "line 155", "the last citation is on screen in the left Cited column after scrolling")
+	unscrolledLeft := ""
+	for i := 0; i < room; i++ {
+		unscrolledLeft += recallColumnCells(unscrolled.lines[headLines+i], 0, bodyWidth) + "\n"
+	}
+	require.NotContains(t, unscrolledLeft, "line 155", "the last citation starts off screen on the left")
+
+	// Every visible body hit belongs to the left Cited column and to a row
+	// actually on screen; the right Source pane has no hit to steal clicks.
+	require.NotEmpty(t, scrolled.hits)
+	for _, hit := range scrolled.hits {
+		require.True(t, strings.HasPrefix(hit.action, memoryRecallCitationAction), "unexpected hit %q", hit.action)
+		require.Equal(t, 0, hit.col, "hit must start at the left column, never over right Source")
+		require.Equal(t, bodyWidth, hit.width)
+		require.GreaterOrEqual(t, hit.line, headLines)
+		require.Less(t, hit.line, headLines+room)
+	}
+
+	// Moving the cursor to a later citation scrolls Cited on the left to follow
+	// it and swaps the pinned Source on the right to that citation's window.
+	panel.cursor = 27
+	p = buildUIPanel(panel, "", width)
+	followed := p.layout(width, rows, unscrolled.top, true)
+	require.Greater(t, followed.top, 0, "focus follow scrolls the left Cited pane down to citation 27")
+	leftFollowed := ""
+	rightFollowed := ""
+	for i := 0; i < room; i++ {
+		leftFollowed += recallColumnCells(followed.lines[headLines+i], 0, bodyWidth) + "\n"
+		rightFollowed += recallColumnCells(followed.lines[headLines+i], sideOffset, sideOffset+sideWidth) + "\n"
+	}
+	require.Contains(t, leftFollowed, "line 145", "citation 27's row is kept in view on the left")
+	require.Contains(t, rightFollowed, "145  content-145", "right Source now highlights citation 27's line while left Cited is scrolled down")
+}
+
+// TestMemoryRecallPanelNarrowWidthStacksWithBlankBeforeSource pins the narrow
+// fallback: below recallSplitMinContentWidth the panel keeps the single
+// scrolling body (Source above Cited) and still puts a blank row after meta.
+func TestMemoryRecallPanelNarrowWidthStacksWithBlankBeforeSource(t *testing.T) {
+	const width = recallSplitMinContentWidth + viewportRightPadding - 1
+	p := buildUIPanel(recallPanelFor(recallTestFixture(), 0), "", width)
+	require.Nil(t, p.side, "a narrow panel must not build a side pane")
+
+	lines := recallPlainLines(p.layout(width, 0, 0, false))
+	require.Equal(t, "  memory_summary.md", lines[2])
+	require.Contains(t, lines[3], "742 tokens")
+	require.Equal(t, "", lines[4], "narrow layout also leaves one blank row after meta")
+	require.Contains(t, lines[5], "Source")
+	require.NotContains(t, lines[5], "Cited", "narrow Source and Cited stay stacked on separate rows")
+	citedLine := lineWith(lines, "Cited 2×")
+	require.NotEmpty(t, citedLine)
+}
+
+// TestMemoryRecallPanelWideCitedRangeKeepsHighlightVisible pins the tall
+// Source case: when one citation spans more source lines than the window has
+// rows, the Source heading stays on row 0 and the window slides to keep the
+// cited lines themselves on screen instead of cutting them off the bottom.
+func TestMemoryRecallPanelWideCitedRangeKeepsHighlightVisible(t *testing.T) {
+	recall := recallManyCitationsFixture(1)
+	recall.Cited[0].LineStart, recall.Cited[0].LineEnd = 20, 32
+	recall.Cited[0].Window.StartLine, recall.Cited[0].Window.EndLine = 20, 32
+
+	const width, rows = 120, 12
+	bodyWidth := (width - panelColumnGap) / 2
+	sideOffset := bodyWidth + panelColumnGap
+	sideWidth := width - sideOffset
+	p := buildUIPanel(recallPanelFor(recall, 0), "", width)
+	layout := p.layout(width, rows, 0, false)
+	require.Len(t, layout.lines, rows)
+
+	const headLines = 5
+	room := rows - headLines - 2
+	require.Contains(t, recallColumnCells(layout.lines[headLines], sideOffset, sideOffset+sideWidth), "Source", "Source heading stays on row 0")
+	rightJoined := ""
+	for i := 0; i < room; i++ {
+		rightJoined += recallColumnCells(layout.lines[headLines+i], sideOffset, sideOffset+sideWidth) + "\n"
+	}
+	require.Contains(t, rightJoined, "20  content-20", "start of the cited range is never cut off below the window")
 }
