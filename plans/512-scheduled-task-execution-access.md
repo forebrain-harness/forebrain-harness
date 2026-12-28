@@ -1,5 +1,11 @@
 # Plan 512: Every scheduled task its own execution access — on by default, it runs with full access and asks nothing; off, it asks before it leaves the project
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审，本技能范围）**：本计划加 `fb_cron_jobs.unattended` 列（schema 迁移）＋`OpenFire` 写会话 preset＋web 开关，是引擎＋schema＋web 改动。owner 本轮硬性要求「完全基于技能、禁止新增内置工具」且不允许引擎/schema 改动；纯技能做不到按任务预设 fire 会话的出生 preset（fire 会话在触发时才创建）。**owner「每个任务一个执行授权开关，新建默认开=full_access/YOLO，关=workspace_write，老行不回填，文案学 WorkBuddy」的裁决仍然有效**，记为 deferred 产品特性（需引擎改动），不由本技能交付。另：本计划的 v38→v39 迁移编号已废——`stateSchemaVersion` 在 plan 521E 重置为 facts-only 基线 0，现为 3（`pkg/state/schema_migrations.go:34`），若将来实施须按新编号重写迁移。不实施。
+
 > **Executor instructions**: Follow this plan step by step. Every edit to an
 > existing file is given as one **Find** block (text that occurs exactly once)
 > and one **Replace with** block — Go, SQL, TypeScript and Vue alike. Run every

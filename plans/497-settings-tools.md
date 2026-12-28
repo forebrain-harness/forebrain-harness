@@ -1,5 +1,11 @@
 # Plan 497: Let the agent read and change Forebrain Harness's own settings — the settings core moves to the engine, behind two tools
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划新增 `forebrain_settings` / `forebrain_settings_write` 两个内置工具并把设置核心下沉引擎，违反 owner 本轮硬性要求「必须完全基于 forebrain-guide 技能实现，禁止额外新增任何内置工具」。其用户能力（读/改设置页那 59 个设置项）由重写后的 [495](495-forebrain-guide-skill.md) 承接：网关在线走现有 `GET/PATCH /api/settings`，离线走 `scripts/fbconfig.py` 直接读改写 `fb_config` section（备份＋恢复）。本计划核实的存储事实（配置在 `fb_config`、唯一写入口 `PATCH /api/settings`、`UpdateRootSection` 事务）仍然成立并被 495 复用。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

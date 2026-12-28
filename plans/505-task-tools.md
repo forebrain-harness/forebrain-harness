@@ -1,5 +1,11 @@
 # Plan 505: Scheduled tasks through the conversation — the tools, and the folder registered when it is not a project yet
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划新增 task_add/update/remove/run 内置工具，违反「禁止额外新增任何内置工具」。定时任务能力由重写后的 [495](495-forebrain-guide-skill.md) 承接：走现有 `/api/v1/projects/:id/cron/jobs`（含 run/preview）＋项目登记 `/api/v1/projects/`，**需网关在线**（调度器仅网关宿主）；离线给手动路径（web 任务页）。owner「定时任务三端都能用」的裁决属产品愿景，记为 deferred（见 510），非本技能范围。本计划核实的 `CronService` CRUD 与「目录非项目时自动登记」语义仍成立并被 495 复用。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

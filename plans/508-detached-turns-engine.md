@@ -1,5 +1,11 @@
 # Plan 508: A detached turn and a scheduled fire's conversation move into the engine — the ground every surface's standing work will run on
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划把 detached turn 与 fire 对话下沉引擎，是为三端宿主调度器（510）铺路的引擎重构。owner 硬性要求「完全基于技能、禁止新增内置工具」且不允许引擎改动；配置用例不需要它——网关已有私有 `startDetachedTurn` 跑 fire（`pkg/gateway/run_control.go:1556`），调度器仅网关宿主即可满足「替用户配置」。重写后的 [495](495-forebrain-guide-skill.md) 不依赖本计划。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

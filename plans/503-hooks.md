@@ -1,5 +1,11 @@
 # Plan 503: Hooks, through the conversation
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划经 `forebrain_manage_write`（hook_add/hook_remove）新增钩子操作，依赖内置工具，违反「禁止额外新增任何内置工具」。钩子能力由重写后的 [495](495-forebrain-guide-skill.md) 承接：网关在线走现有 `GET/PUT /api/hooks`，离线走 `fbconfig.py set-section --section hooks`（仅 command 钩子，写前把命令原样给用户看）。本计划核实的写路径（`env.UpdateRootSection(ctx,"hooks",…)`、`ValidateHookCommand`、事件＋匹配器＋命令指认一条钩子）仍成立并被 495 复用。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

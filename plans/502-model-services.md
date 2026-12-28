@@ -1,5 +1,11 @@
 # Plan 502: Model services and their API keys, through the conversation
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划经 `forebrain_manage`（kind models）新增模型服务操作，依赖内置工具，违反「禁止额外新增任何内置工具」。模型服务能力由重写后的 [495](495-forebrain-guide-skill.md) 承接：网关在线走现有 `/api/llm-models`（含 test/default），离线给手动路径（`/connect`、web 模型页）——行的身份规范化与 key 校验是引擎逻辑，不做手插。本计划核实的 `UpsertLLMModel`/`LLMModelHeld`/`fb_llm_models` 身份唯一性事实仍成立并被 495 复用。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

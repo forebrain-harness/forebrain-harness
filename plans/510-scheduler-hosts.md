@@ -1,5 +1,11 @@
 # Plan 510: The terminal and the editor window host the scheduler — scheduled tasks run while the process is open, and a gate waits for the person
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审，本技能范围）**：本计划让终端/VS Code 宿主调度器并加 `/tasks`，是引擎＋表面改动。owner 本轮硬性要求「完全基于 forebrain-guide 技能、禁止新增内置工具」，纯技能方案不改引擎；今天调度器仅网关宿主（`pkg/process/cron_service.go:56-57`），配置用例由重写后的 [495](495-forebrain-guide-skill.md) 经网关 API 满足。**owner「终端会话和 VS Code 都要跑定时任务，进程在线就继续跑」的裁决仍然有效**，但那是独立的产品特性（需引擎改动），记为 deferred 产品工作，不由本技能交付；关卡挂起等人、`/tasks` 入口等裁决保留待该产品设计时复用。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

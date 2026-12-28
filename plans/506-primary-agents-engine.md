@@ -1,5 +1,11 @@
 # Plan 506: Primary-agent create, edit and delete move into the engine — the web routes call it, the tools will too
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划把主代理 CRUD 从网关下沉 `pkg/process/primary_agents.go`，是为内置工具铺路的引擎重构。owner 硬性要求「完全基于技能、禁止新增内置工具」，且不允许引擎改动；网关现有的 `/api/agents/primary` CRUD 已够用，重写后的 [495](495-forebrain-guide-skill.md) 直接经 API（或离线 `fb_config` agents section）操作主代理定义，无需下沉。本计划核实的现状（CRUD 在 `agents_api.go`、写入走 `UpdateRootSection`、切换已有 `process.SwitchAgent`）仍成立。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

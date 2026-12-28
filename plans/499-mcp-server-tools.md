@@ -1,5 +1,11 @@
 # Plan 499: Let the agent set up MCP servers — the write path moves to the engine, behind two tools
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划新增 `forebrain_manage` / `forebrain_manage_write` 内置工具，违反「禁止额外新增任何内置工具」。MCP 配置能力由重写后的 [495](495-forebrain-guide-skill.md) 承接：网关在线走现有 `/api/v1/mcp/servers`（含 test/consent），离线走 `fbconfig.py set-section --section agents`（共享列表）或项目文件 `<project>/.forebrain/mcp_servers.yaml`。本计划核实的写入口规则（只收 `stdio`/`streamable_http`、SSE 走文件、三层合并、项目 consent）仍成立并被 495 的 from-a-document/configuration 复用。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

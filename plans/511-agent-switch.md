@@ -1,5 +1,11 @@
 # Plan 511: Switching the active primary agent through the conversation — the turn asks, the surface switches before the next turn
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划新增 `agent_switch` 内置工具并在三端轮次边界接线，违反「禁止额外新增任何内置工具」且属引擎改动。切换主代理今天已有：终端 `/agent`（`process.SwitchAgent`/`ApplyAgent`）与网关 `POST /api/agents/primary/switch`。重写后的 [495](495-forebrain-guide-skill.md) 经这两条现有路径切换，并警告这是安装级、影响所有会话；外部写 `state/primary-agent.json` 不会重绑运行时，禁止当作切换。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs

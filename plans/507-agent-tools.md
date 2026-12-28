@@ -1,5 +1,11 @@
 # Plan 507: Primary agents through the conversation — list, add, change and remove, all through the engine's own writes
 
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
+> **REJECTED（2026-12-27，owner 硬性要求评审）**：本计划新增主代理 list/add/update/remove 内置工具，违反「禁止额外新增任何内置工具」。主代理增删改由重写后的 [495](495-forebrain-guide-skill.md) 承接：网关在线走现有 `/api/agents/primary` CRUD，离线走 `fbconfig.py set-section --section agents` 编辑 `definitions`（目录创建走 API；离线说明）。切换见 511 的裁决（已有 `/agent` 与 switch API）。不实施。
+
 > **Executor instructions**: Follow this plan step by step. The complete final text
 > of every file you create is inlined below — install it **exactly as written**.
 > Every edit to an existing file is given as one **Find** block (text that occurs
