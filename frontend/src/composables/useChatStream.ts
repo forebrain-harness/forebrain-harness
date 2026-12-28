@@ -3461,6 +3461,9 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     : serverPendingInput.value))
   const runtimeStatus = ref<RuntimeStatus>({ kind: 'idle', elapsedMs: 0 })
   const contextSignals = ref<ContextRuntimeSignals>({ compactVersion: 0, budgetVersion: 0 })
+  // The current session's output rate in tok/s as the engine rounded it.
+  // null until a session_rate_updated event arrives; reset on session reset.
+  const sessionOutputRate = ref<number | null>(null)
   // Kept for the whole session, not per turn: a finished subagent stays
   // readable after the turn that dispatched it ends, which is the only way to
   // go back and read what it concluded.
@@ -4473,6 +4476,12 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
       rememberObservedEvent(evt)
       return
     }
+    if (String(evt.type) === 'session_rate_updated') {
+      // Session-level reading, not a run row: handle it before eventProjection
+      // invents an empty assistant host message for the run.
+      handleRunEvent(evt, '', [], { fullAnswer: '' } as RunProjectionState)
+      return
+    }
     if (!historical && fragmentSuppressedBySend(evt)) return
     if (!historical && (historyLoadingSession || isStreaming.value)) {
       bufferedSessionEvents.push(evt)
@@ -4742,6 +4751,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     streamAbortController = null
     activeRunId = null
     contextSignals.value = emptyContextRuntimeSignals()
+    sessionOutputRate.value = null
 
     if (!sid) {
       mode.value = 'agent'
@@ -5915,6 +5925,13 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
 	  sessionEventCursor = Number(evt.sequence)
 	}
     const payload = evt.payload ?? {}
+    if (evt.type === 'session_rate_updated') {
+      // The engine's rounded output rate for the session run tree. A payload
+      // without a positive finite number is ignored: the last reading stands.
+      const rate = Number(payload.outputTokensPerSecond)
+      if (Number.isFinite(rate) && rate > 0) sessionOutputRate.value = rate
+      return
+    }
     // A run's output lands in its latest answer: the one opened after the
     // newest steer the run handed its model (see input_delivered), or the
     // answer the run started with.
@@ -7283,6 +7300,10 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
                 }
                 return
               }
+              if (String(runEvent.type) === 'session_rate_updated') {
+                handleRunEvent(runEvent, '', [], { fullAnswer: '' } as RunProjectionState, true)
+                return
+              }
               // Primary canonical events mirror the legacy operations on this
               // same request socket. Project only child events here; retaining
               // the canonical id/cursor prevents the observer from replaying
@@ -7865,6 +7886,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     answerPeerHeld,
     lspRecommendation,
     contextSignals,
+    sessionOutputRate,
     pendingActionsVersion,
     send,
     switchMode,

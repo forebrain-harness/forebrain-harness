@@ -46,6 +46,7 @@ export type ForebrainRunEventType =
   | 'context_compacted'
   | 'context_compact_failed'
   | 'token_budget_updated'
+  | 'session_rate_updated'
   | 'plan_updated'
   | 'pending_input_updated'
   | 'queued_input_released'

@@ -9148,3 +9148,87 @@ describe('conversation turn boundaries (plan 563)', () => {
     }
   })
 })
+
+describe('session output rate (session_rate_updated)', () => {
+  function rateFrame(id: string, sequence: number, payload: Record<string, unknown>) {
+    return {
+      op: 'run_event',
+      data: {
+        id, sequence, schema_version: 1, type: 'session_rate_updated',
+        run_id: 'run-rate', session_id: 's1', created_at: '2026-12-28T08:00:00Z', payload,
+      },
+    }
+  }
+
+  function stubApis(events: unknown[]) {
+    const originalWebSocket = globalThis.WebSocket
+    FakeChatWebSocket.instances = []
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([]),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+        sessionId: 's1', nextCursor: events.length, highWater: events.length, hasMore: false, schemaVersion: 1, events,
+      } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+    ]
+    return () => {
+      for (const spy of spies) spy.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  }
+
+  it('tracks live WS frames through the real parser, ignores non-positive rates, and resets on session change', async () => {
+    const restore = stubApis([])
+    const stream = useChatStream()
+    try {
+      expect(stream.sessionOutputRate.value).toBeNull()
+      stream.sessionId.value = 's1'
+      await stream.loadMessages('s1')
+      const observer = FakeChatWebSocket.instances[0]!
+      observer.open()
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 0 } })
+
+      const rowsBeforeRate = stream.messages.value.length
+      observer.message(rateFrame('evt-rate-1', 1, { output_tokens_per_second: 18.4 }))
+      expect(stream.sessionOutputRate.value).toBe(18.4)
+      expect(stream.messages.value).toHaveLength(rowsBeforeRate)
+      expect(stream.subagents.value).toHaveLength(0)
+
+      observer.message(rateFrame('evt-rate-2', 2, { output_tokens_per_second: 0 }))
+      expect(stream.sessionOutputRate.value).toBe(18.4)
+      observer.message(rateFrame('evt-rate-3', 3, { output_tokens_per_second: -2 }))
+      expect(stream.sessionOutputRate.value).toBe(18.4)
+
+      stream.switchToSession('other-session')
+      expect(stream.sessionOutputRate.value).toBeNull()
+
+      stream.sessionId.value = 's1'
+      observer.message(rateFrame('evt-rate-4', 4, { output_tokens_per_second: 21.2 }))
+      expect(stream.sessionOutputRate.value).toBe(21.2)
+      stream.resetForNewChat()
+      expect(stream.sessionOutputRate.value).toBeNull()
+    } finally {
+      stream.dispose()
+      restore()
+    }
+  })
+
+  it('restores the last rate from sessionEvents replay (camelCase payload)', async () => {
+    const restore = stubApis([
+      { id: 'evt-old-rate', sequence: 1, schemaVersion: 1, sessionId: 's1', runId: 'run-rate', type: 'session_rate_updated', createdAt: '2026-12-28T07:00:00Z', payload: { outputTokensPerSecond: 11.1 } },
+      { id: 'evt-new-rate', sequence: 2, schemaVersion: 1, sessionId: 's1', runId: 'run-rate', type: 'session_rate_updated', createdAt: '2026-12-28T07:00:01Z', payload: { outputTokensPerSecond: 18.4 } },
+    ])
+    const stream = useChatStream()
+    try {
+      stream.sessionId.value = 's1'
+      await stream.loadMessages('s1')
+      expect(stream.sessionOutputRate.value).toBe(18.4)
+      expect(stream.messages.value).toHaveLength(0)
+      expect(stream.subagents.value).toHaveLength(0)
+    } finally {
+      stream.dispose()
+      restore()
+    }
+  })
+})

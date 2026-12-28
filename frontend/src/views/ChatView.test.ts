@@ -48,6 +48,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
     runtimeStatus: unknown
     isStreaming: unknown
     contextSignals: unknown
+    sessionOutputRate: unknown
     heldPeers: unknown
     answerPeerHeld: unknown
     cancel: unknown
@@ -68,6 +69,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
   f.switchMode = vi.fn(async () => {})
   f.isStreaming = ref(false)
   f.contextSignals = ref({ compactVersion: 0, budgetVersion: 0, activeRunId: undefined })
+  f.sessionOutputRate = ref<number | null>(null)
   f.heldPeers = ref([])
   f.answerPeerHeld = vi.fn(async () => true)
   f.cancel = vi.fn()
@@ -114,6 +116,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
       dismissSuggestion: vi.fn(),
       lspRecommendation: ref(null),
       contextSignals: f.contextSignals,
+      sessionOutputRate: f.sessionOutputRate,
       pendingActionsVersion: ref(0),
       pendingInputPreview: ref({ pendingSteers: [], rejectedSteers: [], queuedMessages: [] }),
       subagentPendingInput: f.subagentPendingInput,
@@ -228,6 +231,35 @@ async function mountView(extraStubs: Record<string, unknown> = {}, router = make
     },
   })
 }
+
+describe('ChatView session output rate readout', () => {
+  afterEach(() => {
+    ;(fake as { sessionOutputRate: { value: number | null } }).sessionOutputRate.value = null
+    ;(fake as { messages: { value: unknown[] } }).messages.value = []
+    vi.restoreAllMocks()
+  })
+
+  it('draws the rate before the context ring without a tooltip, and nothing when null', async () => {
+    ;(fake as { sessionOutputRate: { value: number | null } }).sessionOutputRate.value = 18.4
+    ;(fake as { messages: { value: ChatMessage[] } }).messages.value = [
+      { id: 'a-rate', role: 'assistant', content: 'answer', tokenBudget: { percentLeft: 60 } },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+
+    const rate = wrapper.get('[data-testid="session-rate"]')
+    expect(rate.text()).toBe('18.4 tok/s')
+    expect(rate.attributes()).not.toHaveProperty('title')
+    expect(rate.attributes()).not.toHaveProperty('aria-label')
+    const ring = wrapper.get('[data-testid="context-ring"]')
+    expect(rate.element.compareDocumentPosition(ring.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    ;(fake as { sessionOutputRate: { value: number | null } }).sessionOutputRate.value = null
+    await nextTick()
+    expect(wrapper.find('[data-testid="session-rate"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
 
 // The /btw panel (plan 542): above the composer, never in the thread, drawn
 // from the conversation's own side-question store.

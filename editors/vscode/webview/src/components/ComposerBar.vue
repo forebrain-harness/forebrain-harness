@@ -100,6 +100,7 @@
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <SessionRateReadout :rate="sessionOutputRate" />
               <ContextRing v-if="contextUsedPercent != null" :percent="contextUsedPercent ?? 0" @open="emit('open-context')" />
               <ModelChip
                 :session-id="sessionId ?? ''"
@@ -175,6 +176,7 @@ import PeerTreeChip from '@/components/chat/PeerTreeChip.vue'
 import type { PeerHeldRow } from '@/lib/api'
 import type { AutoContinueState } from '@/lib/autoContinue'
 import ContextRing from '@/components/chat/ContextRing.vue'
+import SessionRateReadout from '@/components/chat/SessionRateReadout.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
 import MemoryRecallChip from '@/components/chat/MemoryRecallChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
@@ -207,6 +209,7 @@ const props = withDefaults(defineProps<{
   availableBots: BotOption[]
   botsFetchDone: boolean
   contextUsedPercent: number | null
+  sessionOutputRate?: number | null
   composerNotice: { title: string; detail: string; detailCode?: string } | null
   freshChat: boolean
   /** Enter sends or inserts a newline; undefined keeps the shared default. */
@@ -238,6 +241,7 @@ const props = withDefaults(defineProps<{
   todoUnread: 0,
   todosOpen: false,
   compact: false,
+  sessionOutputRate: null,
 })
 
 const emit = defineEmits<{

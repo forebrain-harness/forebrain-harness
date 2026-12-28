@@ -196,6 +196,7 @@
       :available-bots="availableBots"
       :bots-fetch-done="botsFetchDone"
       :context-used-percent="contextUsedPercent"
+      :session-output-rate="sessionOutputRate"
       :composer-notice="composerNotice"
       :fresh-chat="isFreshChat"
       :enter-behavior="composerEnterBehavior"
@@ -496,7 +497,7 @@ const {
   subagents, subagentCallTasks, subagentNow, subagentPendingInput,
   sendToSubagent, recallSubagentInput, pauseSubagent, interruptSubagentToSend,
   loadSubagentBudget, heldPeers, answerPeerHeld, peerDirectory,
-  sessionArtifacts,
+  sessionArtifacts, sessionOutputRate,
 } = stream
 
 // This panel draws the footer's ⇄ count, so its same-tree roster is read live

@@ -405,6 +405,7 @@
                     />
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
+                    <SessionRateReadout :rate="sessionOutputRate" />
                     <ContextRing
                       v-if="contextUsedPercent != null"
                       :percent="contextUsedPercent"
@@ -695,6 +696,7 @@ import ModelChip from '@/components/chat/ModelChip.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
 import MemoryRecallChip from '@/components/chat/MemoryRecallChip.vue'
 import ContextRing from '@/components/chat/ContextRing.vue'
+import SessionRateReadout from '@/components/chat/SessionRateReadout.vue'
 import {
   Conversation,
   ConversationContent,
@@ -1520,6 +1522,7 @@ const {
   lspRecommendation,
   pendingActionsVersion,
   contextSignals,
+  sessionOutputRate,
   pendingInputPreview,
   subagentPendingInput,
   subagentReturnedDraft,

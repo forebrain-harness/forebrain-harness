@@ -140,6 +140,22 @@ describe('forebrain gateway runtime', () => {
     })
   })
 
+  it('parses session_rate_updated and camelCases output_tokens_per_second', () => {
+    const evt = parseForebrainRunEventMessage({
+      op: 'run_event',
+      data: {
+        id: 'evt-rate',
+        run_id: 'r1',
+        session_id: 's1',
+        type: 'session_rate_updated',
+        payload: { output_tokens_per_second: 18.4 },
+        created_at: '2026-04-30T00:00:03Z',
+      },
+    })
+    expect(evt?.type).toBe('session_rate_updated')
+    expect(evt?.payload?.outputTokensPerSecond).toBe(18.4)
+  })
+
   it('parses compact checkpoint metadata', () => {
     const evt = parseForebrainRunEventMessage({
       op: 'run_event',

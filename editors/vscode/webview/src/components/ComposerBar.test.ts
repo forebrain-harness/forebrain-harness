@@ -34,6 +34,7 @@ const baseProps = () => ({
   availableBots: [],
   botsFetchDone: true,
   contextUsedPercent: null as number | null,
+  sessionOutputRate: null as number | null,
   composerNotice: null as { title: string; detail: string; detailCode?: string } | null,
   freshChat: true,
   projects: [project],
@@ -72,6 +73,24 @@ describe('the webview composer', () => {
     // cluster is the "+" alone.
     expect(wrapper.find('[data-testid="composer-plus"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="mode-chip"]').exists()).toBe(false)
+  })
+
+  it('draws the session output rate before the context ring without a tooltip, and nothing when unset', async () => {
+    const wrapper = bar({ sessionOutputRate: 18.4, contextUsedPercent: 40 })
+    await nextTick()
+    const rate = wrapper.get('[data-testid="session-rate"]')
+    expect(rate.text()).toBe('18.4 tok/s')
+    expect(rate.attributes('title')).toBeUndefined()
+    expect(rate.attributes('aria-label')).toBeUndefined()
+    const ring = wrapper.get('[data-testid="context-ring"]')
+    expect(rate.element.compareDocumentPosition(ring.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await rate.trigger('mouseenter')
+    await nextTick()
+    expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+    wrapper.unmount()
+
+    expect(bar().find('[data-testid="session-rate"]').exists()).toBe(false)
+    expect(bar({ sessionOutputRate: undefined }).find('[data-testid="session-rate"]').exists()).toBe(false)
   })
 
   it('keeps only the two approval presets, no read-only sandbox tier', async () => {
