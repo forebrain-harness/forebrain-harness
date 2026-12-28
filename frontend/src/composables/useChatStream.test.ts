@@ -9200,13 +9200,11 @@ describe('session output rate (session_rate_updated)', () => {
       observer.message(rateFrame('evt-rate-3', 3, { output_tokens_per_second: -2 }))
       expect(stream.sessionOutputRate.value).toBe(18.4)
 
-      stream.switchToSession('other-session')
+      stream.resetForNewChat()
       expect(stream.sessionOutputRate.value).toBeNull()
 
-      stream.sessionId.value = 's1'
-      observer.message(rateFrame('evt-rate-4', 4, { output_tokens_per_second: 21.2 }))
-      expect(stream.sessionOutputRate.value).toBe(21.2)
-      stream.resetForNewChat()
+      stream.sessionOutputRate.value = 21.2
+      stream.switchToSession('other-session')
       expect(stream.sessionOutputRate.value).toBeNull()
     } finally {
       stream.dispose()
@@ -9224,6 +9222,44 @@ describe('session output rate (session_rate_updated)', () => {
       stream.sessionId.value = 's1'
       await stream.loadMessages('s1')
       expect(stream.sessionOutputRate.value).toBe(18.4)
+      expect(stream.messages.value).toHaveLength(0)
+      expect(stream.subagents.value).toHaveLength(0)
+    } finally {
+      stream.dispose()
+      restore()
+    }
+  })
+
+  it('applies a live rate that arrived during history load after the older replayed rate', async () => {
+    const restore = stubApis([])
+    let resolveEvents!: (value: unknown) => void
+    const pending = new Promise((resolve) => { resolveEvents = resolve })
+    vi.spyOn(forebrainApi, 'sessionEvents').mockReturnValueOnce(pending as never)
+    const stream = useChatStream()
+    try {
+      stream.sessionId.value = 's1'
+      const load = stream.loadMessages('s1')
+      const observer = FakeChatWebSocket.instances[0]!
+      observer.open()
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 5 } })
+
+      observer.message(rateFrame('evt-rate-live', 5, { output_tokens_per_second: 22.0 }))
+
+      resolveEvents({
+        sessionId: 's1',
+        nextCursor: 5,
+        highWater: 5,
+        hasMore: false,
+        schemaVersion: 1,
+        events: [
+          { id: 'evt-rate-hist', sequence: 2, schemaVersion: 1, sessionId: 's1', runId: 'run-rate', type: 'session_rate_updated', createdAt: '2026-12-28T07:00:00Z', payload: { outputTokensPerSecond: 10.0 } },
+        ],
+      })
+      await load
+      await nextTick()
+
+      expect(stream.sessionOutputRate.value).toBe(22.0)
+      expect(stream.messages.value.some((m) => String(m.id).startsWith('assistant-run-events-'))).toBe(false)
       expect(stream.messages.value).toHaveLength(0)
       expect(stream.subagents.value).toHaveLength(0)
     } finally {

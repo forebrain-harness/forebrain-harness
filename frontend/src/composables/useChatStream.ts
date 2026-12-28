@@ -3942,6 +3942,16 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
 
   function eventProjection(evt: ForebrainRunEvent) {
 	const payload = evt.payload ?? {}
+	// A session-level rate reading projects no timeline row of its own: give it
+	// a scratch projection (never cached by runId) so handleRunEvent applies it
+	// after the normal buffering/dedup flow without drawing an empty host.
+	if (evt.type === 'session_rate_updated') {
+	  return {
+	    assistantMessageId: '',
+	    planBlocks: [] as PlanBlock[],
+	    state: { fullAnswer: '' } as RunProjectionState,
+	  }
+	}
 	const childOnly = evt.type !== 'subagent_spawned' && evt.type !== 'subagent_ended' && isSubagentHistoryEvent(evt)
 	if (childOnly) {
 	  // Child transcript events return from handleRunEvent before touching a
@@ -4474,12 +4484,6 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     // A goal's lines come with the history rows, where they were drawn live.
     if (historical && FOREBRAIN_GOAL_EVENT_TYPES.has(String(evt.type))) {
       rememberObservedEvent(evt)
-      return
-    }
-    if (String(evt.type) === 'session_rate_updated') {
-      // Session-level reading, not a run row: handle it before eventProjection
-      // invents an empty assistant host message for the run.
-      handleRunEvent(evt, '', [], { fullAnswer: '' } as RunProjectionState)
       return
     }
     if (!historical && fragmentSuppressedBySend(evt)) return
@@ -7298,10 +7302,6 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
                     lspRecommendation.value = parseLspRecommendation(runEvent.payload)
                   }
                 }
-                return
-              }
-              if (String(runEvent.type) === 'session_rate_updated') {
-                handleRunEvent(runEvent, '', [], { fullAnswer: '' } as RunProjectionState, true)
                 return
               }
               // Primary canonical events mirror the legacy operations on this
