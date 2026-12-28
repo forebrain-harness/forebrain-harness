@@ -268,3 +268,45 @@ func TestExecuteSkillsList(t *testing.T) {
 		t.Fatalf("message text was rewritten: %q", lead.ContinueInput)
 	}
 }
+
+// /forebrain-guide is the slash command the forebrain-guide system skill
+// derives from its own name, the same way /skill-generator does: a built-in
+// skill, not a builtin command, so disabling the skill takes the command with
+// it, and a user skill of the same name outranks it instead of colliding.
+func TestRefreshSkillsDerivesTheForebrainGuideCommand(t *testing.T) {
+	home := t.TempDir()
+	if err := skill.Install(home); err != nil {
+		t.Fatalf("install system skills: %v", err)
+	}
+	t.Cleanup(ResetDynamic)
+	if err := RefreshSkills(home, filepath.Join(home, "workspace"), safety.ProjectContext{}); err != nil {
+		t.Fatalf("RefreshSkills: %v", err)
+	}
+	if IsBuiltinName("forebrain-guide") {
+		t.Fatal("forebrain-guide must not be in the builtin command table")
+	}
+	cmd, ok := Find("forebrain-guide")
+	if !ok {
+		var names []string
+		for _, c := range Visible(SurfaceTUI) {
+			names = append(names, c.Name)
+		}
+		t.Fatalf("/forebrain-guide missing from the command list: %v", names)
+	}
+	// Find returns the Command itself; it is not wrapped.
+	if cmd.Name != "forebrain-guide" {
+		t.Fatalf("command name=%q", cmd.Name)
+	}
+	res := Execute(Context{Surface: SurfaceTUI, Home: home}, "/forebrain-guide why is my skill not listed")
+	if !res.Handled || !res.ShouldContinueRun {
+		t.Fatalf("the guide command did not hand off to a run: %+v", res)
+	}
+	if res.SkillName != "forebrain-guide" {
+		t.Fatalf("skill name=%q", res.SkillName)
+	}
+	// The handler submits the trusted selection only; the path must point at a
+	// file that is really there, because the runner loads it.
+	if _, err := os.Stat(res.SkillPath); err != nil {
+		t.Fatalf("SkillPath %q does not exist: %v", res.SkillPath, err)
+	}
+}
