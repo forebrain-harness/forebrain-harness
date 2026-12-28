@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import type { CitationRecord, MemoryRecall, RecalledEntry } from '@/lib/api'
+import { excerptOf } from '@/lib/memoryRecall'
 import { setLocale, tIn, type I18nKey } from '@/locales'
 import MemoryRecallPopover from './MemoryRecallPopover.vue'
 
@@ -207,6 +208,33 @@ describe('MemoryRecallPopover', () => {
     )
     expect(wrapper.find('[data-testid="memory-recall-source"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="memory-recall-meta"]').text()).toContain('subagent (verification)')
+  })
+
+  it('quotes every line of a multi-line Result passage and caps snapshot fallback at ten lines', async () => {
+    const passage = [
+      '## 规则（owner 2026-11-20 拍板）',
+      '模型返回的规则正文第一行',
+      '',
+      'owner 原话：保留兜底续聊',
+    ].join('\n')
+    const data = recall([])
+    data.recalled[1] = { ...data.recalled[1]!, source: 'search', excerpt: passage }
+    const wrapper = panel(data)
+    await wrapper.findAll('[data-testid="memory-recall-entry"]')[1]!.trigger('click')
+    const block = wrapper.get('[data-testid="memory-recall-excerpt"]')
+    expect(block.text()).toContain('Result')
+    expect(block.text()).toContain('模型返回的规则正文第一行')
+    expect(block.text()).toContain('owner 原话：保留兜底续聊')
+
+    const fallback = excerptOf({
+      ...data.recalled[1]!,
+      excerpt: '',
+      snapshot: {
+        startLine: 1,
+        lines: Array.from({ length: 15 }, (_, i) => ({ number: i + 1, text: `line ${i + 1}` })),
+      },
+    })
+    expect(fallback).toBe(Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n'))
   })
 
   it('goes back from an entry to the list, and carries no management action of its own', async () => {

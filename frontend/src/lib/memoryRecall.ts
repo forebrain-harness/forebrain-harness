@@ -12,6 +12,9 @@ import type { CitationRecord, MemoryRecall, RecalledEntry, RecallSnapshotLine } 
 /** How many context lines a cited window draws above and below its range. */
 const SOURCE_CONTEXT_LINES = 2
 
+/** How many lines an uncited entry's excerpt draws (pkg/memory RecallExcerptMaxLines). */
+const EXCERPT_MAX_LINES = 10
+
 /** One drawn source line: the snapshot's line, and whether the citation hits it. */
 export interface RecallSourceLine extends RecallSnapshotLine {
   hit: boolean
@@ -66,7 +69,13 @@ export function citationSource(entry: RecalledEntry, citation: CitationRecord): 
 export function excerptOf(entry: RecalledEntry): string {
   const excerpt = String(entry.excerpt ?? '').trim()
   if (excerpt) return excerpt
-  return (entry.snapshot?.lines ?? []).map((line) => line.text).join('\n').trim()
+  return (entry.snapshot?.lines ?? [])
+    .map((line) => line.text)
+    .join('\n')
+    .trim()
+    .split('\n')
+    .slice(0, EXCERPT_MAX_LINES)
+    .join('\n')
 }
 
 /** A recorded instant (RFC3339 on the wire) as the local hour and minute a

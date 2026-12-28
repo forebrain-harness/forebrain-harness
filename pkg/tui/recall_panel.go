@@ -38,7 +38,8 @@ const recallRowScopeWidth = 8
 
 // recallMaxExcerptLines is how many lines of an uncited entry's excerpt the
 // detail draws: the excerpt is a reminder of the entry, not the entry itself.
-const recallMaxExcerptLines = 10
+// It is the collector's own excerpt cap, so TUI and Web draw the same lines.
+const recallMaxExcerptLines = memory.RecallExcerptMaxLines
 
 // recallSplitMinContentWidth is the smallest content width (terminal width
 // minus viewportRightPadding) that lays Cited and Source out side by side:
@@ -428,11 +429,13 @@ func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPa
 	)
 	if len(records) == 0 {
 		b.group(recallExcerptHeading(entry))
-		for i, line := range strings.Split(entry.Excerpt, "\n") {
-			if i >= recallMaxExcerptLines {
-				break
+		if entry.Excerpt != "" {
+			for i, line := range strings.Split(entry.Excerpt, "\n") {
+				if i >= recallMaxExcerptLines {
+					break
+				}
+				b.text(panelIndent, line, &panelGlyphStyle)
 			}
-			b.text(panelIndent, line, &panelGlyphStyle)
 		}
 		b.blank()
 		b.text(panelIndent, "Not cited. It may be unused — or simply not reported.", &panelHintStyle)

@@ -1095,3 +1095,124 @@ func TestMemoryRecallCountsPercentRounding(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryRecallUncitedExcerptShowsShownPassage reproduces the 2026-12-28
+// failure: a memories_search window starting on a blank line put only its
+// first non-blank line ("## 规则…") into Excerpt, so an uncited entry's Result
+// block drew one line instead of the passage the model actually saw.
+func TestMemoryRecallUncitedExcerptShowsShownPassage(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	const rel = "extensions/ad_hoc/notes/2026-11-20T03-46-22-generated-files-malformed-fix-by-model-correction.md"
+	content := "\n## 规则（owner 2026-11-20 拍板）\n" +
+		"模型返回的 `<generated_files>` 块被写坏（某条丢了 `<file path=\"...\"/>` 开标签/路径前缀）时，owner 要的兜底是：\n" +
+		"1. 系统提示词里给出**多文件**的 `<generated_files>` 示例（原来只有一行 file 标签）；\n" +
+		"2. 在 responses 通道判定 `malformed=true` 就**自动再发起一轮续聊**，提醒模型并要求它重报有效格式的块。\n\n" +
+		"owner 原话：「我把上面的改动都已经回滚，按下面的新方案实施」。被回滚的是我先前那版「用块内已知目录 + 残片末级文件名重建绝对路径」的纯文本兜底。"
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_search", `{"queries":["generated_files"]}`, "c1"))
+	result, err := json.Marshal(map[string]any{
+		"queries": []string{"generated_files"},
+		"matches": []map[string]any{{
+			"path": rel, "match_line_number": 5, "content_start_line_number": 2, "content": content,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(result)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want 1", len(recall.Recalled))
+	}
+	entry := recall.Recalled[0]
+	for _, want := range []string{
+		"## 规则（owner 2026-11-20 拍板）",
+		"模型返回的 `<generated_files>` 块被写坏",
+		"1. 系统提示词里给出**多文件**的",
+		"2. 在 responses 通道判定 `malformed=true`",
+		"owner 原话：「我把上面的改动都已经回滚，按下面的新方案实施」",
+	} {
+		if !strings.Contains(entry.Excerpt, want) {
+			t.Fatalf("excerpt missing %q; excerpt = %q", want, entry.Excerpt)
+		}
+	}
+	// Lines outside the search window never entered context: never drawn.
+	for _, absent := range []string{"# generated_files 写坏", "## 为什么", "## 适用范围"} {
+		if strings.Contains(entry.Excerpt, absent) {
+			t.Fatalf("excerpt drew unseen line %q: %q", absent, entry.Excerpt)
+		}
+	}
+
+	// A later full read unions into Snapshot; Excerpt follows the merged snapshot.
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"`+rel+`","line_offset":1}`, "c2"))
+	readJSON, err := json.Marshal(ReadResponse{
+		Path: rel, StartLineNumber: 1,
+		Content: "# generated_files 写坏：宁可续聊让模型重报，也别在解析层猜路径\n\n" + strings.TrimPrefix(content, "\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", string(readJSON)))
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry = recall.Recalled[0]
+	if !strings.HasPrefix(entry.Excerpt, "# generated_files 写坏") || !strings.Contains(entry.Excerpt, "模型返回的 `<generated_files>`") {
+		t.Fatalf("merged excerpt should follow merged snapshot from line 1: %q", entry.Excerpt)
+	}
+}
+
+func TestMemoryRecallExcerptOfBounds(t *testing.T) {
+	if got := excerptOf([]string{"", "  ", ""}); got != "" {
+		t.Fatalf("all-blank excerpt = %q, want empty", got)
+	}
+	var lines []string
+	for i := 1; i <= 15; i++ {
+		lines = append(lines, strconv.Itoa(i))
+	}
+	got := excerptOf(lines)
+	wantLines := make([]string, 10)
+	for i := range wantLines {
+		wantLines[i] = strconv.Itoa(i + 1)
+	}
+	if got != strings.Join(wantLines, "\n") {
+		t.Fatalf("excerpt lines = %q, want first 10 lines %q", got, strings.Join(wantLines, "\n"))
+	}
+	long := strings.Repeat("汉", 240+20)
+	got = excerptOf([]string{"", long, "", "kept interior blank below"})
+	parts := strings.Split(got, "\n")
+	if len(parts) != 3 || parts[1] != "" {
+		t.Fatalf("interior blank line must survive, got %q", got)
+	}
+	if r := []rune(parts[0]); len(r) != 240+1 || r[len(r)-1] != '…' {
+		t.Fatalf("excerpt line not capped at 240 runes: len=%d", len(r))
+	}
+}
+
+func TestMemoryRecallManifestExcerptComesFromSnapshot(t *testing.T) {
+	ctx, store, collector, _ := newRecallFixture(t)
+	lines := []RecallSnapshotLine{
+		{Number: 4, Text: ""},
+		{Number: 5, Text: "visible rule one"},
+		{Number: 6, Text: "visible rule two"},
+	}
+	freezeManifest(t, store, "s-main", "v1", "instruction", &InstructionManifest{
+		Entries: []ManifestEntry{{
+			Scope: RecallScopeProject, Path: "memory_summary.md", Kind: RecallKindSummary, Source: RecallSourceInjected,
+			// Legacy single-line manifest excerpt must not win over its snapshot.
+			Excerpt:  "visible rule one",
+			Snapshot: &RecallSnapshot{StartLine: 4, Lines: lines},
+		}},
+	})
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Recalled[0].Excerpt != "visible rule one\nvisible rule two" {
+		t.Fatalf("manifest entry excerpt should come from snapshot lines: %+v", recall.Recalled)
+	}
+}

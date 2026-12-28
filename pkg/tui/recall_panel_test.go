@@ -553,7 +553,27 @@ func TestMemoryRecallPanelUncitedEntryShowsSnapshotAndHonestLine(t *testing.T) {
 	looked := recallPlainLines(recallPanelLayout(t, recallPanelFor(recallTestFixture(), 3), 100))
 	require.Contains(t, lineWith(looked, "Result"), "Result")
 	require.Contains(t, lineWith(looked, "Outcome: partial"), "Outcome: partial")
+	require.Contains(t, lineWith(looked, "Retry matrix covered 408 and 429."), "- Retry matrix covered 408 and 429.")
 	require.Contains(t, lineWith(looked, "Not cited."), "Not cited. It may be unused — or simply not reported.")
+}
+
+// TestMemoryRecallPanelUncitedExcerptCapsAtTenLines pins the excerpt window:
+// every line up to recallMaxExcerptLines draws, lines past it do not.
+func TestMemoryRecallPanelUncitedExcerptCapsAtTenLines(t *testing.T) {
+	fixture := recallTestFixture()
+	var b strings.Builder
+	for i := 1; i <= 12; i++ {
+		if i > 1 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(fmt.Sprintf("excerpt line %d", i))
+	}
+	fixture.Recalled[3].Excerpt = b.String()
+	looked := recallPlainLines(recallPanelLayout(t, recallPanelFor(fixture, 3), 100))
+	require.Contains(t, lineWith(looked, "Result"), "Result")
+	require.Contains(t, lineWith(looked, "excerpt line 1"), "excerpt line 1")
+	require.Contains(t, lineWith(looked, "excerpt line 10"), "excerpt line 10")
+	require.NotContains(t, strings.Join(looked, "\n"), "excerpt line 11")
 }
 
 // TestMemoryRecallPanelKeyboardAndClickRouting pins the interactions: arrows

@@ -161,7 +161,10 @@ const (
 	// RecallMaxLineRunes caps one snapshot line; the tail is replaced by an
 	// ellipsis so a stored line is never a megabyte-scale string.
 	RecallMaxLineRunes = 2000
-	// RecallExcerptMaxRunes caps an entry's excerpt line.
+	// RecallExcerptMaxLines caps how many lines an entry's excerpt holds — the
+	// window every recall surface draws for an uncited entry.
+	RecallExcerptMaxLines = 10
+	// RecallExcerptMaxRunes caps one excerpt line.
 	RecallExcerptMaxRunes = 240
 	// RecallMaxSessions caps the session-tree BFS: a tree wider than this is
 	// truncated, not unbounded.
@@ -396,17 +399,36 @@ func clipLine(text string) string {
 	return string(runes[:RecallMaxLineRunes]) + "…"
 }
 
-// excerptOf is an entry's one-line excerpt: its first non-empty snapshot line,
-// clipped.
+// excerptOf is an entry's display excerpt: a passage of up to
+// RecallExcerptMaxLines lines from the visible content. Leading and trailing
+// blank lines are dropped, interior blank lines keep the passage's paragraph
+// breaks, and each line is capped at RecallExcerptMaxRunes. All-blank content
+// yields "".
 func excerptOf(lines []string) string {
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		return clipLine(trimmed)
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
 	}
-	return ""
+	end := len(lines)
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	if end-start > RecallExcerptMaxLines {
+		end = start + RecallExcerptMaxLines
+	}
+	excerptLines := make([]string, 0, end-start)
+	for _, line := range lines[start:end] {
+		line = strings.TrimSuffix(line, "\r")
+		runes := []rune(line)
+		if len(runes) > RecallExcerptMaxRunes {
+			line = string(runes[:RecallExcerptMaxRunes]) + "…"
+		}
+		excerptLines = append(excerptLines, line)
+	}
+	return strings.Join(excerptLines, "\n")
 }
 
 // rfc3339 formats stored unix seconds the gateway's convention: RFC3339 UTC.
@@ -623,6 +645,13 @@ func sortedRecalled(merged map[string]*recalledSeed) []RecalledEntry {
 	entries := make([]RecalledEntry, 0, len(seeds))
 	for i, seed := range seeds {
 		seed.entry.ID = "r" + strconv.Itoa(i+1)
+		// The excerpt quotes what the merged snapshot holds, so duplicate reads
+		// or search windows can never leave it describing one window while the
+		// snapshot holds another. Entries without a snapshot (shell grep hits)
+		// keep their own shown hit text.
+		if seed.entry.Snapshot != nil && len(seed.entry.Snapshot.Lines) > 0 {
+			seed.entry.Excerpt = excerptOf(snapshotLinesOf(seed.entry.Snapshot.Lines))
+		}
 		entries = append(entries, seed.entry)
 	}
 	return entries
@@ -684,9 +713,10 @@ func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode
 			if scope == "" || path == "" {
 				continue
 			}
-			lines := make([]string, 0, len(entry.Snapshot.Lines))
-			for _, line := range entry.Snapshot.Lines {
-				lines = append(lines, line.Text)
+			snapshot := boundedSnapshot(entry.Snapshot)
+			excerpt := entry.Excerpt
+			if snapshot != nil && len(snapshot.Lines) > 0 {
+				excerpt = excerptOf(snapshotLinesOf(snapshot.Lines))
 			}
 			records = append(records, recalledSeed{
 				entry: RecalledEntry{
@@ -700,8 +730,8 @@ func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode
 						Agent:     agentOfRole(node.role),
 					},
 					Tokens:   entry.Tokens,
-					Excerpt:  entry.Excerpt,
-					Snapshot: boundedSnapshot(entry.Snapshot),
+					Excerpt:  excerpt,
+					Snapshot: snapshot,
 				},
 				at: row.UpdatedAt,
 			})
