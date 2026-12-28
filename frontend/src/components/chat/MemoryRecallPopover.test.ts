@@ -315,6 +315,72 @@ describe('MemoryRecallPopover', () => {
     expect(nmRule).toMatch(/overflow-wrap:\s*anywhere/)
   })
 
+  it('puts cited entries first inside each group, identically on web and vscode', async () => {
+    const mk = (id: string, path: string, source: RecalledEntry['source']): RecalledEntry => ({
+      id,
+      scope: 'project',
+      path,
+      kind: 'note',
+      source,
+      firstSeen: { at: '2026-12-28T12:00:00Z', sessionId: 's1', agent: 'main' },
+      tokens: 10,
+      excerpt: `excerpt ${id}`,
+    })
+    // Collector order puts uncited rows ahead of cited ones inside each group,
+    // with paths ordered so alphabetical sorting cannot pass for stability.
+    const data: MemoryRecall = {
+      recalled: [
+        mk('u-b2', 'b-uncited-two.md', 'injected'),
+        mk('c-b2', 'z-cited-two.md', 'injected'),
+        mk('u-b1', 'a-uncited-one.md', 'injected'),
+        mk('c-b1', 'm-cited-one.md', 'injected'),
+        mk('u-l1', 'q-uncited-looked.md', 'read'),
+        mk('c-l1', 'y-cited-looked.md', 'search'),
+        mk('c-l2', 'b-cited-looked.md', 'read'),
+      ],
+      cited: ['c-b2', 'c-b1', 'c-l1', 'c-l2'].map((id) => ({
+        recalledId: id,
+        path: `${id}.md`,
+        lineStart: 1,
+        lineEnd: 1,
+        note: `used ${id}`,
+        at: '2026-12-28T12:01:00Z',
+        sessionId: 's1',
+        agent: 'main',
+        available: false,
+      })),
+      counts: { recalled: 7, cited: 4, citedPercent: 57 },
+      sessions: [{ id: 's1', role: 'main' }],
+    }
+    const originalOrder = data.recalled.map((e) => e.id)
+    const wantIds = ['c-b2', 'c-b1', 'u-b2', 'u-b1', 'c-l1', 'c-l2', 'u-l1']
+    const wantKinds = [
+      'memory-recall-group-injected',
+      'memory-recall-entry', 'memory-recall-entry', 'memory-recall-entry', 'memory-recall-entry',
+      'memory-recall-group-looked-up',
+      'memory-recall-entry', 'memory-recall-entry', 'memory-recall-entry',
+    ]
+
+    for (const surface of ['web', 'vscode'] as const) {
+      const wrapper = panel(data, { surface })
+      const blocks = wrapper.findAll('.memrec-group, .memrec-ent')
+      expect(blocks.map((el) => el.attributes('data-testid'))).toEqual(wantKinds)
+
+      const rows = wrapper.findAll('[data-testid="memory-recall-entry"]')
+      expect(rows.map((r) => r.attributes('data-entry-id'))).toEqual(wantIds)
+
+      // Opening a row by click still opens the entry that row draws.
+      await rows[0]!.trigger('click')
+      expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('z-cited-two.md')
+      await wrapper.get('[data-testid="memory-recall-back"]').trigger('click')
+      await wrapper.findAll('[data-testid="memory-recall-entry"]')[2]!.trigger('click')
+      expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('b-uncited-two.md')
+      wrapper.unmount()
+    }
+    // The caller's array order is never mutated in place.
+    expect(data.recalled.map((e) => e.id)).toEqual(originalOrder)
+  })
+
   it('is anchored above the chip: a relative wrapper and a 4px gap in the component styles', () => {
     const popover = read('./MemoryRecallPopover.vue')
     expect(popover).toMatch(/\.memrec\s*\{[^}]*position:\s*absolute/)

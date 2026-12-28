@@ -57,20 +57,34 @@ type memoryRecallPanelState struct {
 
 // newMemoryRecallPanelState orders the collector's entries the way the overlay
 // lists them: what was brought in automatically first, what the model looked up
-// after, each group in the collector's own order.
+// after; within each group the cited entries come first and the uncited ones
+// after, each half keeping the collector's own relative order. Keeping entries
+// in this exact drawn order keeps the list row index equal to the entries index
+// the cursor and click actions open.
 func newMemoryRecallPanelState(recall *memory.MemoryRecall) *memoryRecallPanelState {
 	state := &memoryRecallPanelState{recall: recall, detail: -1}
 	if recall == nil {
 		return state
 	}
+	cited := make(map[string]bool, len(recall.Cited))
+	for _, record := range recall.Cited {
+		cited[record.RecalledID] = true
+	}
+	var brought, looked []memory.RecalledEntry
 	for _, entry := range recall.Recalled {
 		if recallEntryBroughtIn(entry) {
-			state.entries = append(state.entries, entry)
+			brought = append(brought, entry)
+		} else {
+			looked = append(looked, entry)
 		}
 	}
-	for _, entry := range recall.Recalled {
-		if !recallEntryBroughtIn(entry) {
-			state.entries = append(state.entries, entry)
+	for _, group := range [][]memory.RecalledEntry{brought, looked} {
+		for _, wantCited := range []bool{true, false} {
+			for _, entry := range group {
+				if cited[entry.ID] == wantCited {
+					state.entries = append(state.entries, entry)
+				}
+			}
 		}
 	}
 	return state

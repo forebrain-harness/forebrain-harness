@@ -443,4 +443,53 @@ describe('the webview composer memory recall chip (plan 586)', () => {
     expect(wrapper.emitted('manage-memory')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('orders cited entries before uncited ones inside each recall group', async () => {
+    setLocale('en')
+    const entry = (id: string, path: string, source: MemoryRecall['recalled'][number]['source']): MemoryRecall['recalled'][number] => ({
+      id,
+      scope: 'project',
+      path,
+      kind: 'note',
+      source,
+      firstSeen: { at: '2026-12-28T12:00:00Z', sessionId: 's-sort', agent: 'main' },
+      tokens: 10,
+      excerpt: `excerpt ${id}`,
+    })
+    const cite = (id: string): MemoryRecall['cited'][number] => ({
+      recalledId: id,
+      path: `${id}.md`,
+      lineStart: 1,
+      lineEnd: 1,
+      note: `used ${id}`,
+      at: '2026-12-28T12:01:00Z',
+      sessionId: 's-sort',
+      agent: 'main',
+      available: false,
+    })
+    const data: MemoryRecall = {
+      recalled: [
+        entry('i-u', 'injected-uncited.md', 'injected'),
+        entry('i-c', 'injected-cited.md', 'injected'),
+        entry('l-u', 'looked-uncited.md', 'read'),
+        entry('l-c', 'looked-cited.md', 'search'),
+      ],
+      cited: [cite('i-c'), cite('l-c')],
+      counts: { recalled: 4, cited: 2, citedPercent: 50 },
+      sessions: [{ id: 's-sort', role: 'main' }],
+    }
+    vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue(data)
+    const wrapper = bar({ sessionId: 's-sort' })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(true))
+
+    await wrapper.get('[data-testid="memory-recall-chip"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="memory-recall-popover"]').exists()).toBe(true))
+
+    const ids = wrapper.findAll('[data-testid="memory-recall-entry"]').map((row) => row.attributes('data-entry-id'))
+    expect(ids).toEqual(['i-c', 'i-u', 'l-c', 'l-u'])
+
+    await wrapper.findAll('[data-testid="memory-recall-entry"]')[0]!.trigger('click')
+    expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('injected-cited.md')
+    wrapper.unmount()
+  })
 })

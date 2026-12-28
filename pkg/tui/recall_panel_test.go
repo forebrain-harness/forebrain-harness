@@ -930,3 +930,103 @@ func TestMemoryRecallPanelWideCitedRangeKeepsHighlightVisible(t *testing.T) {
 	}
 	require.Contains(t, rightJoined, "20  content-20", "start of the cited range is never cut off below the window")
 }
+
+// TestMemoryRecallPanelListSortsCitedFirstWithinEachGroup pins the list order:
+// Brought in automatically stays before Looked up by the model, and inside
+// each group cited entries come first with uncited ones after — each half in
+// stable collector order — while every clickable row still opens the entry it
+// draws.
+func TestMemoryRecallPanelListSortsCitedFirstWithinEachGroup(t *testing.T) {
+	mkEntry := func(id, path, source string) memory.RecalledEntry {
+		return memory.RecalledEntry{
+			ID: id, Scope: memory.RecallScopeProject, Path: path, Source: source,
+			Tokens: 10, Excerpt: "excerpt of " + id,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-28T12:00:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+		}
+	}
+	// Collector order deliberately puts uncited before cited inside each group,
+	// and puts later-sorted paths first among peers so alphabetical sorting or
+	// reversing the input cannot pass for a stable cited-first ordering.
+	recall := &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{
+			mkEntry("u-b2", "b-uncited-two.md", memory.RecallSourceInjected),
+			mkEntry("c-b2", "z-cited-two.md", memory.RecallSourceInjected),
+			mkEntry("u-b1", "a-uncited-one.md", memory.RecallSourceInjected),
+			mkEntry("c-b1", "m-cited-one.md", memory.RecallSourceInjected),
+			mkEntry("u-l1", "q-uncited-looked.md", memory.RecallSourceSearch),
+			mkEntry("c-l1", "y-cited-looked.md", memory.RecallSourceRead),
+			mkEntry("c-l2", "b-cited-looked.md", memory.RecallSourceSearch),
+		},
+	}
+	for _, id := range []string{"c-b2", "c-b1", "c-l1", "c-l2"} {
+		recall.Cited = append(recall.Cited, memory.CitationRecord{
+			RecalledID: id, Path: "unused", LineStart: 1, LineEnd: 1, Note: "used " + id,
+		})
+	}
+
+	st := newMemoryRecallPanelState(recall)
+	var gotIDs, wantIDs, wantPaths []string
+	for _, e := range st.entries {
+		gotIDs = append(gotIDs, e.ID)
+	}
+	wantIDs = []string{"c-b2", "c-b1", "u-b2", "u-b1", "c-l1", "c-l2", "u-l1"}
+	for _, id := range wantIDs {
+		for _, e := range recall.Recalled {
+			if e.ID == id {
+				wantPaths = append(wantPaths, e.Path)
+			}
+		}
+	}
+	require.Equal(t, wantIDs, gotIDs, "cited first inside each group, stable collector order inside each half")
+
+	panel := recallPanelFor(recall, -1)
+	layout := recallPanelLayout(t, panel, 120)
+	lines := recallPlainLines(layout)
+
+	broughtHead := -1
+	lookedHead := -1
+	for i, l := range lines {
+		if strings.Contains(l, "Brought in automatically") {
+			broughtHead = i
+		}
+		if strings.Contains(l, "Looked up by the model") {
+			lookedHead = i
+		}
+	}
+	require.GreaterOrEqual(t, broughtHead, 0)
+	require.Greater(t, lookedHead, broughtHead)
+
+	prevLine := -1
+	for i, path := range wantPaths {
+		idx := -1
+		for j, l := range lines {
+			if strings.Contains(l, path) {
+				idx = j
+				break
+			}
+		}
+		require.Greater(t, idx, prevLine, "list row order must follow cited-first group order at %s", path)
+		prevLine = idx
+		if i < 4 {
+			require.True(t, idx > broughtHead && idx < lookedHead, "brought entry %s must sit inside Brought group", path)
+		} else {
+			require.Greater(t, idx, lookedHead, "looked-up entry %s must sit inside Looked up group", path)
+		}
+
+		// The clickable region drawn on that row opens that same entry.
+		wantAction := memoryRecallClickAction(memoryRecallEntryAction, i)
+		var rowHits []panelHit
+		for _, h := range layout.hits {
+			if h.action == wantAction {
+				rowHits = append(rowHits, h)
+			}
+		}
+		require.NotEmpty(t, rowHits, "row %d (%s) has a click region", i, path)
+		require.Contains(t, lines[rowHits[0].line], path, "hit for row %d must sit on the row drawing %s", i, path)
+		panel.memoryRecall.detail = -1
+		applyMemoryRecallClick(panel, wantAction)
+		require.Equal(t, i, panel.memoryRecall.detail)
+		detailLines := recallPlainLines(recallPanelLayout(t, panel, 120))
+		require.Contains(t, detailLines[2], path, "opening row %d shows that entry's detail", i)
+	}
+}

@@ -220,17 +220,27 @@ const { t } = useI18n()
 
 const counts = computed(() => props.recall.counts)
 
-/** The two groups, each with the heading that already says how its entries arrived. */
+/**
+ * The two groups, each with the heading that already says how its entries
+ * arrived. Inside each group the cited entries come first and the uncited
+ * ones after, each half keeping the collector's order (Array.sort is stable);
+ * filter gives a fresh array per group so props.recall is never mutated. This
+ * matches the TUI recall list's order on both surfaces that mount this panel.
+ */
 const groups = computed<Array<{ key: string; label: I18nKey; entries: RecalledEntry[] }>>(() => [
   {
     key: 'injected',
     label: 'chat.memoryRecallGroupInjected',
-    entries: props.recall.recalled.filter((entry) => entry.source === 'injected'),
+    entries: props.recall.recalled
+      .filter((entry) => entry.source === 'injected')
+      .sort((a, b) => Number(isCited(props.recall, b)) - Number(isCited(props.recall, a))),
   },
   {
     key: 'looked-up',
     label: 'chat.memoryRecallGroupLookedUp',
-    entries: props.recall.recalled.filter((entry) => entry.source !== 'injected'),
+    entries: props.recall.recalled
+      .filter((entry) => entry.source !== 'injected')
+      .sort((a, b) => Number(isCited(props.recall, b)) - Number(isCited(props.recall, a))),
   },
 ])
 
