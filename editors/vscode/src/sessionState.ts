@@ -68,6 +68,8 @@ export interface SessionState {
   readonly lastDelivery: { readonly runId: string; readonly files: readonly DeliveredFile[] } | null;
   readonly lastRunEnd: RunEnd | null;
   readonly contextBudget: ContextBudget | null;
+  /** The session run tree's output rate in tok/s as the engine rounded it; null until one arrives. */
+  readonly sessionOutputRate: number | null;
 }
 
 export const EMPTY_SESSION_STATE: SessionState = {
@@ -79,6 +81,7 @@ export const EMPTY_SESSION_STATE: SessionState = {
   lastDelivery: null,
   lastRunEnd: null,
   contextBudget: null,
+  sessionOutputRate: null,
 };
 
 type Json = Record<string, unknown>;
@@ -163,6 +166,14 @@ function reduceRunEvent(state: SessionState, data: Json): SessionState {
           autoCompactThreshold: num(payload.auto_compact_threshold),
         },
       };
+    }
+    case 'session_rate_updated': {
+      // The engine's rounded rate for the session run tree (raw snake_case
+      // payload on the host socket). A payload without a positive finite
+      // number leaves the last reading in place.
+      const rate = num(asObject(data.payload).output_tokens_per_second);
+      if (!(rate > 0)) return state;
+      return { ...state, sessionOutputRate: rate };
     }
     case 'approval_requested':
       // The observer's main path: the same fields a requires_action carries,
@@ -309,4 +320,14 @@ export function contextBudgetMarker(state: SessionState): string {
   const view = contextBudgetView(state);
   if (!view || view.used < CONTEXT_WARN_PERCENT) return '';
   return `$(pie-chart) ${view.used}%`;
+}
+
+/**
+ * The status bar's marker for the session's output rate: the engine-rounded
+ * reading once one has arrived. Empty when there is no reading.
+ */
+export function sessionOutputRateMarker(state: SessionState): string {
+  const rate = state.sessionOutputRate;
+  if (rate == null || !(rate > 0)) return '';
+  return `$(pulse) ${rate.toFixed(1)} tok/s`;
 }

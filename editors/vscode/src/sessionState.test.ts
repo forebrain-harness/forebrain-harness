@@ -7,6 +7,7 @@ import {
   contextBudgetView,
   reconcilePending,
   reduceSessionMessage,
+  sessionOutputRateMarker,
   shouldNotifyRunEnd,
   type SessionState,
 } from './sessionState';
@@ -308,6 +309,27 @@ test('the used percent follows the ring, and the marker appears at its warning l
   const over = fold(event('token_budget_updated', { payload: { percent_left: -5 } }));
   assert.equal(contextBudgetView(over)?.used, 100, 'a negative reading clamps like the ring');
   assert.equal(contextBudgetMarker(over), '$(pie-chart) 100%');
+});
+
+test('a session rate lands, non-positive payloads are ignored, and the marker formats one decimal', () => {
+  assert.equal(sessionOutputRateMarker(EMPTY_SESSION_STATE), '');
+
+  const rated = fold(event('session_rate_updated', {
+    payload: { output_tokens_per_second: 18.4, completion_tokens: 92, llm_ms: 5000 },
+  }));
+  assert.equal(rated.sessionOutputRate, 18.4);
+  assert.equal(sessionOutputRateMarker(rated), '$(pulse) 18.4 tok/s');
+
+  for (const bad of [0, -3, 'nope', undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const unchanged = reduceSessionMessage(rated, event('session_rate_updated', {
+      payload: { output_tokens_per_second: bad },
+    }));
+    assert.equal(unchanged, rated, 'a non-positive or malformed rate leaves the last reading');
+  }
+  assert.doesNotThrow(() => reduceSessionMessage(rated, event('session_rate_updated')));
+
+  // A full session reset returns to the empty state, so the rate clears.
+  assert.equal(EMPTY_SESSION_STATE.sessionOutputRate, null);
 });
 
 test('only a bad run end that is new is announced, and never twice', () => {

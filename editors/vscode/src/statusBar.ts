@@ -5,7 +5,7 @@
 // The link state comes first because it is the one that makes the rest stale:
 // once the app server is gone the running-turn counts describe nothing.
 import * as vscode from 'vscode';
-import { checklistProgress, contextBudgetMarker, contextBudgetView, type SessionState } from './sessionState';
+import { checklistProgress, contextBudgetMarker, contextBudgetView, sessionOutputRateMarker, type SessionState } from './sessionState';
 
 export class StatusBar {
   private readonly item = vscode.window.createStatusBarItem('forebrain', vscode.StatusBarAlignment.Left, 100);
@@ -24,6 +24,8 @@ export class StatusBar {
     const progress = checklistProgress(state);
     if (progress) text += ` $(check-all) ${progress.done}/${progress.total}`;
     if (state.pending.length > 0) text += ` $(bell) ${state.pending.length}`;
+    const rateMarker = sessionOutputRateMarker(state);
+    if (rateMarker) text += ` ${rateMarker}`;
     const marker = contextBudgetMarker(state);
     if (marker) text += ` ${marker}`;
     this.item.text = text;
