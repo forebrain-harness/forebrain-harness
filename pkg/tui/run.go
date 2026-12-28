@@ -150,7 +150,7 @@ func Run(ctx context.Context, opts Options) error {
 		ModelRowID:      opts.Session.CurrentModelRowID(),
 	})
 	renderer.SetComposerTokenStats("", measuredComposerTokenStats(opts.Session, initialSessionID))
-	renderer.SetSessionOutputRate(measuredSessionOutputRate(opts.Session, initialSessionID))
+	renderer.SetSessionOutputRate("", measuredSessionOutputRate(opts.Session, initialSessionID))
 	// A resumed conversation's footer shows the memory recall counts of the
 	// session it opened, read before the first paint (plan 585).
 	refreshMemoryRecallFooter(renderer, opts.Session, initialSessionID)
@@ -534,7 +534,7 @@ func Run(ctx context.Context, opts Options) error {
 			}
 		}
 		if ev.SessionOutputRate != nil {
-			renderer.SetSessionOutputRate(*ev.SessionOutputRate)
+			renderer.SetSessionOutputRate(ev.SessionOutputRateAgent, *ev.SessionOutputRate)
 		}
 		if steerMsg, ok := m.(InputQueueChangedMsg); ok {
 			if sid := strings.TrimSpace(steerMsg.SessionID); sid == "" || sid == state.sessionID {
@@ -2431,7 +2431,7 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 		// unconditional for the same reason: on a failed read the footer shows
 		// nothing rather than the outgoing conversation's number.
 		renderer.SetComposerTokenStats("", measuredComposerTokenStats(state.session, state.sessionID))
-		renderer.SetSessionOutputRate(measuredSessionOutputRate(state.session, state.sessionID))
+		renderer.SetSessionOutputRate("", measuredSessionOutputRate(state.session, state.sessionID))
 		// A session switch invalidates every line that was on screen: the MCP
 		// startup, a migration and the previous session's working line all
 		// belonged to the session that just went away.

@@ -138,11 +138,18 @@ const (
 	// RunEventPeerMessageSettled closes one held peer message with what became
 	// of it: released, denied, or expired without an answer.
 	RunEventPeerMessageSettled = "peer_message_settled"
-	// RunEventSessionRate reports the session run tree's current output rate
-	// (completion tokens per second of model-call time, one decimal). Durable by
-	// design: a reload, replay or reattach restores the last readout from the
-	// event log.
+	// RunEventSessionRate reports the main agent's (the conversation's own)
+	// current output rate: completion tokens per second of model-call time,
+	// one decimal, over the session's top-level runs — the subagent runs
+	// they dispatched are not part of it. Durable by design: a reload, replay
+	// or reattach restores the last readout from the event log.
 	RunEventSessionRate = "session_rate_updated"
+	// RunEventSubagentRate reports one subagent's own current output rate
+	// (completion tokens per second of model-call time, one decimal, over
+	// that subagent's run tree). Its payload carries the subagent's roster
+	// key so the subagent view's footer follows the agent it shows; the main
+	// view never reads it. Durable by design, like RunEventSessionRate.
+	RunEventSubagentRate = "subagent_rate_updated"
 )
 
 // IsPushOnlyStreamEvent reports a fragment of a run as it happens — answer and

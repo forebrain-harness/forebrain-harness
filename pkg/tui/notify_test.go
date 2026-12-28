@@ -60,6 +60,40 @@ func TestSessionOutputRatePublishRunEvent(t *testing.T) {
 	}
 }
 
+func TestSubagentOutputRatePublishRunEvent(t *testing.T) {
+	s := &ChatSession{cards: testStepCards}
+	defer s.Close()
+	got := make(chan any, 4)
+	s.PrependUINotify(func(msg any) { got <- msg })
+
+	err := s.publishRunEvent(context.Background(), event.NewRunEvent("evt-sub-rate-1", "run-child", "session-1", event.RunEventSubagentRate, event.SubagentRatePayload{
+		AgentID: "subagent-x", CompletionTokens: 100, LLMMs: 5435, OutputTokensPerSecond: 18.4,
+	}, time.Now()))
+	require.NoError(t, err)
+
+	select {
+	case raw := <-got:
+		m, ok := raw.(SubagentRateUpdatedMsg)
+		require.True(t, ok, "message = %#v", raw)
+		require.Equal(t, "subagent-x", m.AgentID)
+		require.Equal(t, "run-child", m.RunID)
+		require.Equal(t, 18.4, m.Rate)
+	case <-time.After(2 * time.Second):
+		t.Fatal("subagent rate message was not delivered")
+	}
+
+	// A reading without an agent cannot be routed to any subagent view.
+	err = s.publishRunEvent(context.Background(), event.NewRunEvent("evt-sub-rate-2", "run-child", "session-1", event.RunEventSubagentRate, event.SubagentRatePayload{
+		CompletionTokens: 100, LLMMs: 5435, OutputTokensPerSecond: 18.4,
+	}, time.Now()))
+	require.NoError(t, err)
+	select {
+	case msg := <-got:
+		t.Fatalf("unexpected message for agentless subagent rate: %#v", msg)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 // mcpFailureRecord is one server's failed startup as the registry reports it.
 func mcpFailureRecord(name, text string) mcp.ServerRecord {
 	return mcp.ServerRecord{

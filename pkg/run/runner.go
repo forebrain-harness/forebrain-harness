@@ -185,12 +185,14 @@ type Deps struct {
 	appCfg       atomic.Pointer[appcfg.Root]
 	SessionStore *state.SessionStore
 	RunRT        *state.RunStore
-	// sessionRateMu guards lastSessionRate: session id -> the last rounded
-	// output rate published for it, so an unchanged rate is not re-broadcast.
-	// Kept on embedded Deps so Runner's direct field count does not grow
-	// (TestRunnerOnlyShrinks); accessed through the Runner's promoted fields.
-	sessionRateMu   sync.Mutex
-	lastSessionRate map[string]float64
+	// sessionRateMu guards lastPublishedRate: publication scope (the
+	// conversation's session, or a session and subagent roster key) -> the
+	// last rounded output rate published for it, so an unchanged rate is not
+	// re-broadcast. Kept on embedded Deps so Runner's direct field count does
+	// not grow (TestRunnerOnlyShrinks); accessed through the Runner's
+	// promoted fields.
+	sessionRateMu     sync.Mutex
+	lastPublishedRate map[string]float64
 }
 
 // Config returns the live configuration root — a coherent snapshot: the

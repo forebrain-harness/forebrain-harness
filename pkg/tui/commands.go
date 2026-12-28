@@ -181,7 +181,7 @@ func (c *commandController) replaySession(sessionID string, note func(messages i
 	} else if stats := c.session.SurfaceComposerTokenStats(sid, state.TokenCountFromLastAPIResponse(activeTurns)); stats.Active {
 		c.renderer.SetComposerTokenStats("", stats)
 	}
-	c.renderer.SetSessionOutputRate(measuredSessionOutputRate(c.session, sid))
+	c.renderer.SetSessionOutputRate("", measuredSessionOutputRate(c.session, sid))
 	if note != nil {
 		if frame := note(len(turns)); frame != nil {
 			c.renderer.RenderFrame(*frame)
@@ -711,6 +711,12 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 					if frame.Kind != FrameThinking || frame.Final {
 						renderer.RenderFrame(frame)
 					}
+				}
+				// The rate readouts ride the reducer result the way the live
+				// loop applies them: a replayed session restores each view's
+				// last reading without a store query.
+				if result.SessionOutputRate != nil {
+					renderer.SetSessionOutputRate(result.SessionOutputRateAgent, *result.SessionOutputRate)
 				}
 				// A subagent's ending settles the cards it left in flight in its
 				// own view, the way the live loop does when the same message
@@ -1539,6 +1545,18 @@ func renderReplayFrames(renderer *Renderer, reducer *Reducer, msg Message, toolN
 
 func replaySubagentRunEventMessage(evt event.RunEvent, cards tool.StepCardViews) (any, bool) {
 	switch evt.Type {
+	case event.RunEventSessionRate:
+		var p event.SessionRatePayload
+		if json.Unmarshal(evt.Payload, &p) != nil || p.OutputTokensPerSecond <= 0 {
+			return nil, false
+		}
+		return SessionRateUpdatedMsg{RunID: evt.RunID, Rate: p.OutputTokensPerSecond}, true
+	case event.RunEventSubagentRate:
+		var p event.SubagentRatePayload
+		if json.Unmarshal(evt.Payload, &p) != nil || p.OutputTokensPerSecond <= 0 || strings.TrimSpace(p.AgentID) == "" {
+			return nil, false
+		}
+		return SubagentRateUpdatedMsg{AgentID: strings.TrimSpace(p.AgentID), RunID: evt.RunID, Rate: p.OutputTokensPerSecond}, true
 	case event.RunEventSubagentSpawned:
 		var p event.SubagentSpawnedPayload
 		if json.Unmarshal(evt.Payload, &p) != nil || strings.TrimSpace(p.AgentID) == "" {

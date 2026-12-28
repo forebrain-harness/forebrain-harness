@@ -339,12 +339,13 @@ type Renderer struct {
 	// subagent's (each subagent's view answers "how much context is left for
 	// this subagent", decision D4 point 4).
 	composerTokens ComposerTokenStatsByView
-	// sessionOutputRate is the current conversation's output rate in tok/s as
-	// the engine rounded it. Zero when there is no reading; the footer then
-	// shows no rate at all.
-	sessionOutputRate float64
-	fullBodyMode      bool
-	cwd               string
+	// sessionOutputRates is each view's output rate in tok/s as the engine
+	// rounded it, keyed the same way as composerTokens: "" is the main
+	// agent's own rate, a roster key is that subagent's own rate. A view with
+	// no reading shows no rate at all, and never borrows another view's.
+	sessionOutputRates SessionOutputRatesByView
+	fullBodyMode       bool
+	cwd                string
 	// spinnerPhase is the animation frame for in-flight tools' Braille spinner
 	// and for the indeterminate compact progress bar. It is derived from the
 	// time since spinnerEpoch rather than counted per paint, so the animation
@@ -785,6 +786,20 @@ func (m ComposerTokenStatsByView) get(view string) ComposerTokenStats {
 
 func (m ComposerTokenStatsByView) set(view string, stats ComposerTokenStats) {
 	m[strings.TrimSpace(view)] = stats
+}
+
+// SessionOutputRatesByView is the footer's output-rate readout kept per view,
+// keyed by the view it belongs to ("" for the main agent's own conversation, a
+// roster key for a subagent's). Each view renders the rate of the agent it
+// shows.
+type SessionOutputRatesByView map[string]float64
+
+func (m SessionOutputRatesByView) get(view string) float64 {
+	return m[strings.TrimSpace(view)]
+}
+
+func (m SessionOutputRatesByView) set(view string, rate float64) {
+	m[strings.TrimSpace(view)] = rate
 }
 
 func NewRenderer(out io.Writer, err io.Writer) *Renderer {
@@ -4720,25 +4735,29 @@ func (r *Renderer) ComposerTokenStats(view string) ComposerTokenStats {
 	return r.composerTokens.get(view)
 }
 
-// SetSessionOutputRate updates the conversation footer's output-rate readout.
-// Zero or negative clears it: the footer then shows nothing for the rate.
-func (r *Renderer) SetSessionOutputRate(rate float64) {
+// SetSessionOutputRate updates one view's output-rate readout: "" for the main
+// agent's conversation, a roster key for a subagent's. Zero or negative clears
+// it: the footer then shows nothing for the rate.
+func (r *Renderer) SetSessionOutputRate(view string, rate float64) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	r.sessionOutputRate = rate
+	if r.sessionOutputRates == nil {
+		r.sessionOutputRates = SessionOutputRatesByView{}
+	}
+	r.sessionOutputRates.set(view, rate)
 	r.mu.Unlock()
 }
 
-// SessionOutputRate returns the conversation footer's current output-rate reading.
-func (r *Renderer) SessionOutputRate() float64 {
+// SessionOutputRate returns one view's current output-rate reading.
+func (r *Renderer) SessionOutputRate(view string) float64 {
 	if r == nil {
 		return 0
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.sessionOutputRate
+	return r.sessionOutputRates.get(view)
 }
 
 // RefreshComposerTokenUsage updates only the in/out figures of one view's

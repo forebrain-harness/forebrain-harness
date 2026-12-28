@@ -5930,7 +5930,8 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
 	}
     const payload = evt.payload ?? {}
     if (evt.type === 'session_rate_updated') {
-      // The engine's rounded output rate for the session run tree. A payload
+      // The engine's rounded output rate for the main agent (the session's own
+      // runs, leaving out the subagent runs it dispatched). A payload
       // without a positive finite number is ignored: the last reading stands.
       const rate = Number(payload.outputTokensPerSecond)
       if (Number.isFinite(rate) && rate > 0) sessionOutputRate.value = rate

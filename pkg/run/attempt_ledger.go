@@ -28,8 +28,9 @@ type llmAttemptLedger struct {
 	nextCall atomic.Int64
 	// onRecord runs after a row is written; set once in Runner.Load. It is
 	// called synchronously on the request goroutine and must be cheap or
-	// spawn/guard its own work.
-	onRecord func(runID string)
+	// spawn/guard its own work. ctx is the request's own, so the agent the
+	// attempt belongs to rides with the run id.
+	onRecord func(ctx context.Context, runID string)
 }
 
 // newLLMAttemptLedger returns nil when there is no store to write to, which
@@ -213,6 +214,6 @@ func (l *llmAttemptLedger) record(ctx context.Context, rec state.LLMAttempt) {
 		return
 	}
 	if l.onRecord != nil {
-		l.onRecord(rec.RunID)
+		l.onRecord(ctx, rec.RunID)
 	}
 }

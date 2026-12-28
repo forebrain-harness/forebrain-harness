@@ -2113,9 +2113,10 @@ func (s *ChatSession) SurfaceComposerTokenStats(sessionID string, usage int) Com
 	return composerTokenStatsFromBudget(msg)
 }
 
-// SurfaceSessionOutputRate reads the conversation's current output rate from
-// the engine's projection — the same reading the live session_rate_updated
-// event carries. ok is false when the session has no measured rate.
+// SurfaceSessionOutputRate reads the conversation's (main agent's) current
+// output rate from the engine's projection — the same reading the live
+// session_rate_updated event carries. ok is false when the session has no
+// measured rate.
 func (s *ChatSession) SurfaceSessionOutputRate(sessionID string) (float64, bool) {
 	if s == nil {
 		return 0, false
@@ -2124,7 +2125,7 @@ func (s *ChatSession) SurfaceSessionOutputRate(sessionID string) (float64, bool)
 	if svc == nil {
 		return 0, false
 	}
-	rate, ok := svc.SessionRate(context.Background(), sessionID)
+	rate, ok := svc.MainAgentRate(context.Background(), sessionID)
 	if !ok {
 		return 0, false
 	}

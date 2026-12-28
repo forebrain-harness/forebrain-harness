@@ -68,7 +68,7 @@ export interface SessionState {
   readonly lastDelivery: { readonly runId: string; readonly files: readonly DeliveredFile[] } | null;
   readonly lastRunEnd: RunEnd | null;
   readonly contextBudget: ContextBudget | null;
-  /** The session run tree's output rate in tok/s as the engine rounded it; null until one arrives. */
+  /** The main agent's own output rate in tok/s as the engine rounded it; null until one arrives. */
   readonly sessionOutputRate: number | null;
 }
 
@@ -168,7 +168,8 @@ function reduceRunEvent(state: SessionState, data: Json): SessionState {
       };
     }
     case 'session_rate_updated': {
-      // The engine's rounded rate for the session run tree (raw snake_case
+      // The engine's rounded rate for the main agent's own runs (the
+      // conversation's, leaving out the subagent runs it dispatched; raw snake_case
       // payload on the host socket). A payload without a positive finite
       // number leaves the last reading in place.
       const rate = num(asObject(data.payload).output_tokens_per_second);

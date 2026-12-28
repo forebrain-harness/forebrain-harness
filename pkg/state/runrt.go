@@ -360,6 +360,124 @@ FROM fb_llm_attempts a
 WHERE a.run_id IN (SELECT id FROM run_tree)
 GROUP BY a.run_id`,
 	}
+	// mainAgentRunUsageRowsSQL and mainAgentAttemptUsageRowsSQL read the runs
+	// the conversation itself owns — its top-level runs — so the main agent's
+	// output rate leaves out every subagent run those turns dispatched. Same
+	// per-run rows and merge as the session tree; only the root set differs.
+	mainAgentRunUsageRowsSQL = dbx.SQL{
+		SQLite: `
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM fb_runs r
+WHERE r.session_id=? AND r.parent_run_id IS NULL`,
+		MySQL: `
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM fb_runs r
+WHERE r.session_id=? AND r.parent_run_id IS NULL`,
+		Postgres: `
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM fb_runs r
+WHERE r.session_id=$1 AND r.parent_run_id IS NULL`,
+	}
+	mainAgentAttemptUsageRowsSQL = dbx.SQL{
+		SQLite: `
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM fb_runs WHERE session_id=? AND parent_run_id IS NULL)
+GROUP BY a.run_id`,
+		MySQL: `
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM fb_runs WHERE session_id=? AND parent_run_id IS NULL)
+GROUP BY a.run_id`,
+		Postgres: `
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM fb_runs WHERE session_id=$1 AND parent_run_id IS NULL)
+GROUP BY a.run_id`,
+	}
+	// runTreeRunUsageRowsSQL and runTreeAttemptUsageRowsSQL read one run's own
+	// tree — the run itself and every descendant carrying its id in
+	// parent_run_id — so a subagent's output rate covers exactly the runs that
+	// subagent made.
+	runTreeRunUsageRowsSQL = dbx.SQL{
+		SQLite: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE id=?
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM run_tree t
+JOIN fb_runs r ON r.id = t.id`,
+		MySQL: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE id=?
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM run_tree t
+JOIN fb_runs r ON r.id = t.id`,
+		Postgres: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE id=$1
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT r.id, r.usage_prompt_tokens, r.usage_completion_tokens,
+       r.usage_cache_read_tokens, r.usage_cache_creation_tokens,
+       r.usage_llm_calls, r.usage_llm_ms
+FROM run_tree t
+JOIN fb_runs r ON r.id = t.id`,
+	}
+	runTreeAttemptUsageRowsSQL = dbx.SQL{
+		SQLite: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE id=?
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM run_tree)
+GROUP BY a.run_id`,
+		MySQL: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE id=?
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM run_tree)
+GROUP BY a.run_id`,
+		Postgres: `
+WITH RECURSIVE run_tree(id) AS (
+  SELECT id FROM fb_runs WHERE id=$1
+  UNION
+  SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
+)
+SELECT a.run_id, COUNT(*), SUM(a.input_tokens), SUM(a.output_tokens),
+       SUM(a.cache_read_tokens), SUM(a.cache_creation_tokens), SUM(a.elapsed_ms)
+FROM fb_llm_attempts a
+WHERE a.run_id IN (SELECT id FROM run_tree)
+GROUP BY a.run_id`,
+	}
 	lastRunUsageSQL = dbx.SQL{
 		SQLite: `
 SELECT usage_prompt_tokens, usage_completion_tokens,
@@ -1025,13 +1143,21 @@ func (s *RunStore) SessionUsageForSession(ctx context.Context, sessionID string)
 // every figure the ledger reported. Both SessionUsageForSession and
 // SessionOutputRate read this one merge so their sources never diverge.
 func (s *RunStore) sessionUsageByRun(ctx context.Context, sid string) ([]SessionUsage, error) {
+	return s.usageByRun(ctx, sessionAttemptUsageRowsSQL, sessionRunUsageRowsSQL, sid)
+}
+
+// usageByRun merges the attempt-ledger sums into one usage row per run of the
+// root set its two queries select (a session's run tree, the session's own
+// top-level runs, or one run's tree). The attempt columns a request did not
+// report stay at the run row's stored value, so the two sources never mix.
+func (s *RunStore) usageByRun(ctx context.Context, attemptSQL, runRowsSQL dbx.SQL, arg string) ([]SessionUsage, error) {
 	type attemptSum struct {
 		count                                     int64
 		prompt, completion, cacheRead, cacheWrite sql.NullInt64
 		llmMs                                     sql.NullInt64
 	}
 	byRun := map[string]attemptSum{}
-	arows, err := s.DB.QueryContext(ctx, sessionAttemptUsageRowsSQL.For(dbx.DialectOf(s.DB)), sid)
+	arows, err := s.DB.QueryContext(ctx, attemptSQL.For(dbx.DialectOf(s.DB)), arg)
 	if err != nil {
 		return nil, err
 	}
@@ -1051,7 +1177,7 @@ func (s *RunStore) sessionUsageByRun(ctx context.Context, sid string) ([]Session
 	}
 	arows.Close()
 
-	rrows, err := s.DB.QueryContext(ctx, sessionRunUsageRowsSQL.For(dbx.DialectOf(s.DB)), sid)
+	rrows, err := s.DB.QueryContext(ctx, runRowsSQL.For(dbx.DialectOf(s.DB)), arg)
 	if err != nil {
 		return nil, err
 	}

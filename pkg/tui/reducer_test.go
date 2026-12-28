@@ -42,7 +42,7 @@ func newSessionRateFooterRenderer(t *testing.T) *Renderer {
 func TestSessionOutputRateComposerFooter(t *testing.T) {
 	t.Run("shown before budget with two spaces", func(t *testing.T) {
 		r := newSessionRateFooterRenderer(t)
-		r.SetSessionOutputRate(18.4)
+		r.SetSessionOutputRate("", 18.4)
 		footer := stripANSI(r.composerFooterText(140))
 		require.Contains(t, footer, "18.4 tok/s  94%/1M")
 		require.NotContains(t, footer, "·")
@@ -53,8 +53,8 @@ func TestSessionOutputRateComposerFooter(t *testing.T) {
 		r := newSessionRateFooterRenderer(t)
 		baseline := stripANSI(r.composerFooterText(140))
 		for _, v := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1)} {
-			r.SetSessionOutputRate(18.4)
-			r.SetSessionOutputRate(v)
+			r.SetSessionOutputRate("", 18.4)
+			r.SetSessionOutputRate("", v)
 			require.Equal(t, baseline, stripANSI(r.composerFooterText(140)), "rate %v", v)
 		}
 	})
@@ -62,29 +62,50 @@ func TestSessionOutputRateComposerFooter(t *testing.T) {
 	t.Run("rate alone when budget is inactive", func(t *testing.T) {
 		r := NewRenderer(nil, nil)
 		r.SetComposerFooter(ComposerFooter{Model: "deepseek/deepseek-v4-flash", ReasoningEffort: "medium"})
-		r.SetSessionOutputRate(18.4)
+		r.SetSessionOutputRate("", 18.4)
 		footer := stripANSI(r.composerFooterText(140))
 		require.Contains(t, footer, "deepseek/deepseek-v4-flash medium")
 		require.Contains(t, footer, "18.4 tok/s")
 		require.NotContains(t, footer, "tok/s  ")
 	})
 
-	t.Run("subagent view omits rate", func(t *testing.T) {
+	t.Run("subagent view shows its own rate before its own budget", func(t *testing.T) {
 		const agentID = "subagent-bbfae04b-820d-421c-bf30-e67c406c0dda"
 		r := newSessionRateFooterRenderer(t)
-		r.SetSessionOutputRate(18.4)
+		r.SetSessionOutputRate("", 18.4)
+		r.SetSessionOutputRate(agentID, 42.0)
 		r.NoteSubagentSpawned(agentID, "explore", ComposerFooter{Model: "openai/gpt-4.1-mini", ReasoningEffort: "low"})
+		r.SetComposerTokenStats(agentID, ComposerTokenStats{Active: true, PercentLeft: 87, ContextWindow: 1000000})
 		r.setActiveViewLocked(agentID)
 		footer := stripANSI(r.composerFooterText(140))
-		require.NotContains(t, footer, "tok/s")
-		// Leaving the subagent view brings the conversation's reading back.
+		require.Contains(t, footer, "42.0 tok/s  87%/1M")
+		require.NotContains(t, footer, "18.4 tok/s")
+		require.Contains(t, footer, "viewing explore")
+		// Narrow width still yields the rate before squeezing existing content.
+		r.SetSessionOutputRate(agentID, 0)
+		narrowBaseline := stripANSI(r.composerFooterText(40))
+		r.SetSessionOutputRate(agentID, 42.0)
+		require.Equal(t, narrowBaseline, stripANSI(r.composerFooterText(40)))
+		// Leaving the subagent view brings the main agent's own budget back.
 		r.setActiveViewLocked("")
 		require.Contains(t, stripANSI(r.composerFooterText(140)), "18.4 tok/s  94%/1M")
 	})
 
+	t.Run("subagent view without its own rate shows none", func(t *testing.T) {
+		const agentID = "subagent-bbfae04b-820d-421c-bf30-e67c406c0dda"
+		r := newSessionRateFooterRenderer(t)
+		r.SetSessionOutputRate("", 18.4)
+		r.NoteSubagentSpawned(agentID, "explore", ComposerFooter{Model: "openai/gpt-4.1-mini", ReasoningEffort: "low"})
+		r.SetComposerTokenStats(agentID, ComposerTokenStats{Active: true, PercentLeft: 87, ContextWindow: 1000000})
+		r.setActiveViewLocked(agentID)
+		footer := stripANSI(r.composerFooterText(140))
+		require.NotContains(t, footer, "tok/s")
+		require.Contains(t, footer, "87%/1M")
+	})
+
 	t.Run("ctrl+c exit hint omits rate", func(t *testing.T) {
 		r := newSessionRateFooterRenderer(t)
-		r.SetSessionOutputRate(18.4)
+		r.SetSessionOutputRate("", 18.4)
 		r.ctrlCExitHint = true
 		footer := stripANSI(r.composerFooterText(140))
 		require.NotContains(t, footer, "tok/s")
@@ -94,7 +115,7 @@ func TestSessionOutputRateComposerFooter(t *testing.T) {
 		for _, width := range []int{50, 45, 40, 30} {
 			r := newSessionRateFooterRenderer(t)
 			baseline := stripANSI(r.composerFooterText(width))
-			r.SetSessionOutputRate(18.4)
+			r.SetSessionOutputRate("", 18.4)
 			withRate := stripANSI(r.composerFooterText(width))
 			require.Equal(t, baseline, withRate, "width %d", width)
 			require.NotContains(t, withRate, "tok/s", "width %d", width)
@@ -103,7 +124,7 @@ func TestSessionOutputRateComposerFooter(t *testing.T) {
 
 	t.Run("notification clip omits rate", func(t *testing.T) {
 		r := newSessionRateFooterRenderer(t)
-		r.SetSessionOutputRate(18.4)
+		r.SetSessionOutputRate("", 18.4)
 		r.clipNotification = "copied to clipboard"
 		footer := stripANSI(r.composerFooterText(140))
 		require.Contains(t, footer, "copied to clipboard")
@@ -119,8 +140,8 @@ func TestSessionOutputRateComposerFooter(t *testing.T) {
 
 	t.Run("nil renderer accessors are safe", func(t *testing.T) {
 		var nilR *Renderer
-		nilR.SetSessionOutputRate(18.4)
-		require.Zero(t, nilR.SessionOutputRate())
+		nilR.SetSessionOutputRate("", 18.4)
+		require.Zero(t, nilR.SessionOutputRate(""))
 	})
 }
 
@@ -128,11 +149,20 @@ func TestSessionOutputRateReducer(t *testing.T) {
 	res := (&Reducer{}).Reduce(SessionRateUpdatedMsg{RunID: "r1", Rate: 18.4})
 	require.NotNil(t, res.SessionOutputRate)
 	require.Equal(t, 18.4, *res.SessionOutputRate)
+	require.Empty(t, res.SessionOutputRateAgent)
 
 	for _, rate := range []float64{0, -1, math.NaN(), math.Inf(-1)} {
 		res := (&Reducer{}).Reduce(SessionRateUpdatedMsg{RunID: "r1", Rate: rate})
 		require.Nil(t, res.SessionOutputRate, "rate %v", rate)
 	}
+
+	sub := (&Reducer{}).Reduce(SubagentRateUpdatedMsg{AgentID: "subagent-x", RunID: "r1", Rate: 42})
+	require.NotNil(t, sub.SessionOutputRate)
+	require.Equal(t, 42.0, *sub.SessionOutputRate)
+	require.Equal(t, "subagent-x", sub.SessionOutputRateAgent)
+	// A subagent reading without its agent cannot be routed anywhere.
+	require.Nil(t, (&Reducer{}).Reduce(SubagentRateUpdatedMsg{RunID: "r1", Rate: 42}).SessionOutputRate)
+	require.Nil(t, (&Reducer{}).Reduce(SubagentRateUpdatedMsg{AgentID: "subagent-x", Rate: 0}).SessionOutputRate)
 }
 
 // Every LLM request is streamed, and the answer must appear as it arrives

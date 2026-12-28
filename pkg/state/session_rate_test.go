@@ -22,7 +22,7 @@ func insertSessionRateAttempt(t *testing.T, runs *RunStore, runID string, output
 	}
 }
 
-func TestSessionRateProjectionAndTotals(t *testing.T) {
+func TestMainAgentAndSubagentRatesProjection(t *testing.T) {
 	ctx := context.Background()
 	db, err := OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
@@ -40,7 +40,16 @@ func TestSessionRateProjectionAndTotals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	childRun, err := rt.CreateSubagentRun(ctx, mainRun.ID, "s-worker", "child turn")
+	// The production shape: a dispatched subagent's run carries the
+	// conversation's session id and its parent's run id, so the main agent's
+	// rate must leave it out by parent link rather than by session id.
+	childRun, err := rt.CreateSubagentRun(ctx, mainRun.ID, "s-rate", "child turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A continued subagent's run is recorded under its worker session and
+	// hangs off the subagent's own run: it belongs to the subagent's tree.
+	continuedRun, err := rt.CreateSubagentRun(ctx, childRun.ID, "s-worker", "continued")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,19 +58,29 @@ func TestSessionRateProjectionAndTotals(t *testing.T) {
 	}
 	insertSessionRateAttempt(t, rt, mainRun.ID, 200, 3_000)
 	insertSessionRateAttempt(t, rt, childRun.ID, 100, 1_500)
+	insertSessionRateAttempt(t, rt, continuedRun.ID, 50, 500)
 
-	got, ok := rt.SessionRate(ctx, "s-rate")
-	want := (SessionRate{CompletionTokens: 300, LLMMs: 4_500, OutputTokensPerSecond: 66.7})
+	got, ok := rt.MainAgentRate(ctx, "s-rate")
+	want := SessionRate{CompletionTokens: 200, LLMMs: 3_000, OutputTokensPerSecond: 66.7}
 	if !ok || got != want {
-		t.Fatalf("SessionRate = %+v, %v; want %+v, true", got, ok, want)
+		t.Fatalf("MainAgentRate = %+v, %v; want %+v, true", got, ok, want)
 	}
-	tokens, ms, err := rt.SessionOutputRate(ctx, "s-rate")
-	if err != nil || tokens != 300 || ms != 4_500 {
-		t.Fatalf("SessionOutputRate = %d, %d, %v; want 300, 4500, nil", tokens, ms, err)
+	got, ok = rt.SubagentRate(ctx, childRun.ID)
+	want = SessionRate{CompletionTokens: 150, LLMMs: 2_000, OutputTokensPerSecond: 75}
+	if !ok || got != want {
+		t.Fatalf("SubagentRate(child) = %+v, %v; want %+v, true", got, ok, want)
+	}
+	got, ok = rt.SubagentRate(ctx, continuedRun.ID)
+	want = SessionRate{CompletionTokens: 150, LLMMs: 2_000, OutputTokensPerSecond: 75}
+	if !ok || got != want {
+		t.Fatalf("SubagentRate(continued) = %+v, %v; want the whole subagent tree %+v, true", got, ok, want)
+	}
+	if got, ok := rt.SubagentRate(ctx, mainRun.ID); ok {
+		t.Fatalf("SubagentRate(main run) = %+v, true; want no reading for a top-level run", got)
 	}
 }
 
-func TestSessionRateNoReadingCases(t *testing.T) {
+func TestMainAgentAndSubagentRatesNoReadingCases(t *testing.T) {
 	ctx := context.Background()
 	db, err := OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
@@ -82,22 +101,34 @@ func TestSessionRateNoReadingCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	untimedChild, err := rt.CreateSubagentRun(ctx, zeroRun.ID, "s-zero", "untimed child")
+	if err != nil {
+		t.Fatal(err)
+	}
 	insertSessionRateAttempt(t, rt, zeroRun.ID, 100, 0)
 	insertSessionRateAttempt(t, rt, tinyRun.ID, 1, 100_000)
 
 	for _, sid := range []string{"", "   ", "no-such-session", "s-empty", "s-zero", "s-tiny"} {
-		if got, ok := rt.SessionRate(ctx, sid); ok {
-			t.Fatalf("SessionRate(%q) = %+v, true; want no reading", sid, got)
+		if got, ok := rt.MainAgentRate(ctx, sid); ok {
+			t.Fatalf("MainAgentRate(%q) = %+v, true; want no reading", sid, got)
 		}
 	}
-	if tokens, ms, err := rt.SessionOutputRate(ctx, "s-tiny"); err != nil || tokens != 1 || ms != 100_000 {
-		t.Fatalf("SessionOutputRate(s-tiny) = %d, %d, %v; want 1, 100000, nil", tokens, ms, err)
+	for _, rid := range []string{"", "   ", "no-such-run", zeroRun.ID, untimedChild.ID, tinyRun.ID} {
+		if got, ok := rt.SubagentRate(ctx, rid); ok {
+			t.Fatalf("SubagentRate(%q) = %+v, true; want no reading", rid, got)
+		}
 	}
 	var nilStore *RunStore
-	if _, ok := nilStore.SessionRate(ctx, "s-empty"); ok {
-		t.Fatal("nil RunStore SessionRate returned ok=true")
+	if _, ok := nilStore.MainAgentRate(ctx, "s-empty"); ok {
+		t.Fatal("nil RunStore MainAgentRate returned ok=true")
 	}
-	if _, ok := (&RunStore{}).SessionRate(ctx, "s-empty"); ok {
-		t.Fatal("nil DB RunStore SessionRate returned ok=true")
+	if _, ok := nilStore.SubagentRate(ctx, zeroRun.ID); ok {
+		t.Fatal("nil RunStore SubagentRate returned ok=true")
+	}
+	if _, ok := (&RunStore{}).MainAgentRate(ctx, "s-empty"); ok {
+		t.Fatal("nil DB RunStore MainAgentRate returned ok=true")
+	}
+	if _, ok := (&RunStore{}).SubagentRate(ctx, zeroRun.ID); ok {
+		t.Fatal("nil DB RunStore SubagentRate returned ok=true")
 	}
 }

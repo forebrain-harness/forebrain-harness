@@ -57,19 +57,52 @@ func TestSessionOutputRateReplaySeeding(t *testing.T) {
 	cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
 
 	// Session A re-seeds a stale reading from the projection.
-	renderer.SetSessionOutputRate(77.7)
+	renderer.SetSessionOutputRate("", 77.7)
 	cmds.replaySession("s-rate-a", nil)
-	require.Equal(t, 18.4, renderer.SessionOutputRate())
+	require.Equal(t, 18.4, renderer.SessionOutputRate(""))
 
 	// A session with no measured reading clears the stale one.
-	renderer.SetSessionOutputRate(77.7)
+	renderer.SetSessionOutputRate("", 77.7)
 	cmds.replaySession("s-rate-b", nil)
-	require.Zero(t, renderer.SessionOutputRate())
+	require.Zero(t, renderer.SessionOutputRate(""))
 
 	// Switching back to A restores its reading even if composer stats are absent.
-	renderer.SetSessionOutputRate(0)
+	renderer.SetSessionOutputRate("", 0)
 	cmds.replaySession("s-rate-a", nil)
-	require.Equal(t, 18.4, renderer.SessionOutputRate())
+	require.Equal(t, 18.4, renderer.SessionOutputRate(""))
+}
+
+func TestSubagentOutputRateReplaySeeding(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+	sessions := state.NewSessionStore(db, "main")
+	runs := &state.RunStore{DB: db}
+	session := sessionEnv{Home: home, SQL: db, SessStore: sessions, RunSvc: runs}.session()
+
+	require.NoError(t, sessions.Ensure(ctx, "s-rate-sub", "s-rate-sub"))
+	childRun, err := runs.CreateRun(ctx, "s-rate-sub", "turn")
+	require.NoError(t, err)
+	payload, err := json.Marshal(event.SubagentRatePayload{
+		AgentID: "subagent-x", CompletionTokens: 100, LLMMs: 2000, OutputTokensPerSecond: 50,
+	})
+	require.NoError(t, err)
+	_, err = runs.AppendSessionEvent(ctx, state.SessionEvent{
+		ID: "evt-sub-rate-1", RunID: childRun.ID, SessionID: "s-rate-sub",
+		Type: event.RunEventSubagentRate, Payload: payload, CreatedAt: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	var outBuf bytes.Buffer
+	renderer := NewRenderer(&outBuf, &outBuf)
+	renderer.viewportMode = true
+	cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
+
+	cmds.replaySession("s-rate-sub", nil)
+	require.Equal(t, 50.0, renderer.SessionOutputRate("subagent-x"))
+	require.Zero(t, renderer.SessionOutputRate(""))
 }
 
 type stubSelector struct {

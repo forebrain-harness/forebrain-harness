@@ -247,9 +247,13 @@ type EventResult struct {
 	// conversation's own, a roster key for a subagent's). The caller routes
 	// the stats to that view's footer.
 	ComposerTokenStatsAgent string
-	// SessionOutputRate is the current session's output rate in tok/s from a
-	// session_rate_updated message; nil when the message carried none.
+	// SessionOutputRate is the output rate in tok/s the message carried from
+	// the engine; nil when the message carried none.
 	SessionOutputRate *float64
+	// SessionOutputRateAgent names the view the rate belongs to ("" for the
+	// main agent's own conversation, a roster key for a subagent's), the way
+	// ComposerTokenStatsAgent routes a budget to its view.
+	SessionOutputRateAgent string
 }
 
 // composerTokenStatsFromBudget is the footer's reading of a budget: how much
@@ -1982,6 +1986,13 @@ func (r *Reducer) Reduce(msg any) EventResult {
 		}
 		rate := m.Rate
 		return EventResult{SessionOutputRate: &rate}
+	case SubagentRateUpdatedMsg:
+		agentID := strings.TrimSpace(m.AgentID)
+		if !(m.Rate > 0) || agentID == "" {
+			return EventResult{}
+		}
+		rate := m.Rate
+		return EventResult{SessionOutputRate: &rate, SessionOutputRateAgent: agentID}
 	case PlanUpdatedMsg:
 		// A subagent's plan is its own: it belongs in that subagent's view, its
 		// progress belongs on that view's working line, and the composer's
@@ -4712,8 +4723,7 @@ func (r *Renderer) composerFooterLine(termWidth int) (text string, tokens footer
 	if footerMaxWidth > 0 {
 		if clip := r.clipNotificationText(); clip != "" {
 			right = clip
-		} else if rate := formatSessionOutputRate(r.sessionOutputRate); rate != "" &&
-			strings.TrimSpace(r.activeView) == "" && !r.ctrlCExitHint {
+		} else if rate := formatSessionOutputRate(r.sessionOutputRates.get(r.activeView)); rate != "" && !r.ctrlCExitHint {
 			leftTrimmed := strings.TrimSpace(left)
 			combined := rate
 			if rightTrimmed := strings.TrimSpace(right); rightTrimmed != "" {

@@ -480,6 +480,14 @@ type SessionRateUpdatedMsg struct {
 	Rate  float64
 }
 
+// SubagentRateUpdatedMsg carries one subagent's own output-rate reading
+// (already rounded to one decimal) for that subagent's view footer.
+type SubagentRateUpdatedMsg struct {
+	AgentID string
+	RunID   string
+	Rate    float64
+}
+
 type PlanUpdatedMsg struct {
 	Payload event.PlanUpdatedPayload
 }
@@ -1153,6 +1161,11 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 		var p event.SessionRatePayload
 		if json.Unmarshal(evt.Payload, &p) == nil && p.OutputTokensPerSecond > 0 {
 			s.notifyUIForSession(evt.SessionID, SessionRateUpdatedMsg{RunID: evt.RunID, Rate: p.OutputTokensPerSecond})
+		}
+	case event.RunEventSubagentRate:
+		var p event.SubagentRatePayload
+		if json.Unmarshal(evt.Payload, &p) == nil && p.OutputTokensPerSecond > 0 && strings.TrimSpace(p.AgentID) != "" {
+			s.notifyUIForSession(evt.SessionID, SubagentRateUpdatedMsg{AgentID: strings.TrimSpace(p.AgentID), RunID: evt.RunID, Rate: p.OutputTokensPerSecond})
 		}
 	// Both approval branches below are replay-and-subagent only: their guard
 	// stays. A conversation approval never reaches them, because the live
