@@ -591,6 +591,11 @@ func mergeRecalled(merged map[string]*recalledSeed, record recalledSeed) {
 		existing.entry.Excerpt = record.entry.Excerpt
 		existing.at = record.at
 	}
+	// An arrival that carried no token estimate never zeroes one another
+	// arrival of the same file already made: a nonzero count wins over none.
+	if existing.entry.Tokens == 0 && record.entry.Tokens > 0 {
+		existing.entry.Tokens = record.entry.Tokens
+	}
 }
 
 // unionSnapshots merges two snapshots into one line-number-sorted snapshot
@@ -902,43 +907,101 @@ func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, 
 // only evidence); hit paths are filesystem paths and are resolved as such — a
 // hit that cannot be resolved from persisted data is skipped, never guessed.
 // Only the hits the result actually shows are recorded: the sampling caps mean
-// everything else never entered context.
+// everything else never entered context. The shell tool persists its result as
+// a JSON envelope (`stdout`/`stderr`/`exit_code`), so the hits come out of its
+// stdout; every shown hit of one file lands in that entry's snapshot under the
+// line number it was shown at, so a citation into any grepped line resolves.
 func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64, cwds map[string]*sessionDir) []recalledSeed {
 	var input struct {
 		Command string `json:"command"`
 	}
-	if err := json.Unmarshal([]byte(args), &input); err != nil || !looksLikeGrepCommand(input.Command) {
+	if err := json.Unmarshal([]byte(args), &input); err != nil || !LooksLikeGrepCommand(input.Command) {
 		return nil
 	}
-	hits := parseGrepHits(result)
+	output, ok := shellGrepOutput(result)
+	if !ok {
+		return nil
+	}
+	hits := parseGrepHits(output)
 	if len(hits) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool)
-	var records []recalledSeed
+	type shownFile struct {
+		scope  ScopeKind
+		path   string
+		byLine map[int]string
+	}
+	order := make([]string, 0, len(hits))
+	byFile := make(map[string]*shownFile, len(hits))
 	for _, hit := range hits {
 		scope, path, ok := c.resolveFileToolPath(ctx, node, projectKey, hit.file, cwds)
-		if !ok || seen[string(scope)+"|"+path] {
+		if !ok {
 			continue
 		}
-		seen[string(scope)+"|"+path] = true
+		name := string(scope) + "|" + path
+		file, seen := byFile[name]
+		if !seen {
+			file = &shownFile{scope: scope, path: path, byLine: map[int]string{}}
+			byFile[name] = file
+			order = append(order, name)
+		}
+		if _, dup := file.byLine[hit.line]; !dup {
+			file.byLine[hit.line] = hit.text
+		}
+	}
+	records := make([]recalledSeed, 0, len(order))
+	for _, name := range order {
+		file := byFile[name]
+		numbers := make([]int, 0, len(file.byLine))
+		for number := range file.byLine {
+			numbers = append(numbers, number)
+		}
+		sort.Ints(numbers)
+		if len(numbers) > RecallMaxSnapshotLines {
+			numbers = numbers[:RecallMaxSnapshotLines]
+		}
+		lines := make([]RecallSnapshotLine, 0, len(numbers))
+		for _, number := range numbers {
+			lines = append(lines, RecallSnapshotLine{Number: number, Text: clipLine(file.byLine[number])})
+		}
+		texts := snapshotLinesOf(lines)
 		records = append(records, recalledSeed{
 			entry: RecalledEntry{
-				Scope:  string(scope),
-				Path:   path,
-				Kind:   RecallKindForPath(path),
+				Scope:  string(file.scope),
+				Path:   file.path,
+				Kind:   RecallKindForPath(file.path),
 				Source: RecallSourceSearch,
 				FirstSeen: RecallFirstSeen{
 					At:        rfc3339(at),
 					SessionID: node.id,
 					Agent:     agent,
 				},
-				Excerpt: clipLine(hit.text),
+				Tokens:   approxTokens(len(strings.Join(texts, "\n"))),
+				Excerpt:  excerptOf(texts),
+				Snapshot: &RecallSnapshot{StartLine: lines[0].Number, Lines: lines},
 			},
 			at: at,
 		})
 	}
 	return records
+}
+
+// shellGrepOutput unwraps the shell tool's persisted JSON envelope and returns
+// the stdout the hits were shown in. A result that is not an envelope (a bare
+// text row, a fixture) is returned unchanged; a broken envelope yields false
+// rather than being scanned as if it were hits.
+func shellGrepOutput(result string) (string, bool) {
+	trimmed := strings.TrimSpace(result)
+	if !strings.HasPrefix(trimmed, "{") {
+		return result, true
+	}
+	var envelope struct {
+		Stdout string `json:"stdout"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
+		return "", false
+	}
+	return envelope.Stdout, true
 }
 
 // sessionDir memoizes one session's persisted working directory for one
@@ -991,22 +1054,88 @@ func (c *RecallCollector) resolveFileToolPath(ctx context.Context, node sessionN
 	return NormalizeMemoryPath(c.roots, projectKey, joined)
 }
 
-// looksLikeGrepCommand mirrors the semantic filter's own match: grep, egrep,
-// fgrep, ack, or ripgrep with a pattern. pkg/tool cannot be imported here (it
-// imports this package), so the small predicate is restated.
-func looksLikeGrepCommand(command string) bool {
-	fields := strings.Fields(strings.TrimSpace(command))
+// LooksLikeGrepCommand reports whether a shell command line is a grep whose
+// output is `file:line:text` hits: grep, egrep, fgrep, ack, or ripgrep with a
+// pattern. pkg/tool cannot be imported here (it imports this package), so the
+// predicate lives here and the semantic filter that shapes the persisted
+// output delegates to it — one predicate, no drift.
+func LooksLikeGrepCommand(command string) bool {
+	return grepLeadingUtilIs(command, "grep", "egrep", "fgrep", "ack") ||
+		(grepLeadingUtilIs(command, "rg") && grepHasPattern(command))
+}
+
+// grepHasPattern reports whether an rg invocation carries a search pattern
+// (as opposed to `rg --files`, which is a path lister).
+func grepHasPattern(cmd string) bool {
+	return strings.Contains(cmd, "--files-with-matches") ||
+		strings.Contains(cmd, "-l ") ||
+		(!strings.Contains(cmd, "--files") && grepLeadingUtilIs(cmd, "rg"))
+}
+
+// grepLeadingUtilIs reports whether the last pipeline segment's first word is
+// one of names, ignoring env-var assignments and common wrappers.
+func grepLeadingUtilIs(cmd string, names ...string) bool {
+	seg := grepLastPipelineSegment(cmd)
+	fields := strings.Fields(seg)
+	for len(fields) > 0 {
+		word := fields[0]
+		// Skip `VAR=value` prefixes and simple wrappers.
+		if strings.Contains(word, "=") && !strings.HasPrefix(word, "-") {
+			fields = fields[1:]
+			continue
+		}
+		if word == "sudo" || word == "command" || word == "time" {
+			fields = fields[1:]
+			continue
+		}
+		break
+	}
 	if len(fields) == 0 {
 		return false
 	}
-	switch fields[0] {
-	case "grep", "egrep", "fgrep", "ack":
-		return true
-	case "rg":
-		return len(fields) > 1
-	default:
-		return false
+	base := fields[0]
+	if i := strings.LastIndexByte(base, '/'); i >= 0 {
+		base = base[i+1:]
 	}
+	for _, n := range names {
+		if base == n {
+			return true
+		}
+	}
+	return false
+}
+
+// grepLastPipelineSegment returns the final stage of a pipeline, which is what
+// actually produced the text; a trailing pager still shows the upstream tool's
+// format, so the stage before it is returned.
+func grepLastPipelineSegment(cmd string) string {
+	cmd = strings.TrimSpace(cmd)
+	// Split on | but not ||.
+	parts := []string{}
+	start := 0
+	for i := 0; i < len(cmd); i++ {
+		if cmd[i] != '|' {
+			continue
+		}
+		if i+1 < len(cmd) && cmd[i+1] == '|' {
+			i++
+			continue
+		}
+		if i > 0 && cmd[i-1] == '|' {
+			continue
+		}
+		parts = append(parts, cmd[start:i])
+		start = i + 1
+	}
+	parts = append(parts, cmd[start:])
+	last := strings.TrimSpace(parts[len(parts)-1])
+	// A trailing pager/limiter still shows the upstream tool's format.
+	for _, passthrough := range []string{"head", "tail", "cat", "more", "less", "tee", "sort", "uniq"} {
+		if fields := strings.Fields(last); len(fields) > 0 && fields[0] == passthrough && len(parts) > 1 {
+			return strings.TrimSpace(parts[len(parts)-2])
+		}
+	}
+	return last
 }
 
 // grepHit is one shown `file:line:text` hit.
@@ -1045,6 +1174,7 @@ func parseGroupedGrepHits(result string) []grepHit {
 	var hits []grepHit
 	file := ""
 	for _, line := range strings.Split(result, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if strings.HasPrefix(line, "  ") {
 			if file == "" {
 				continue
@@ -1076,10 +1206,26 @@ func parseGroupedGrepHits(result string) []grepHit {
 	return hits
 }
 
-// parseGrepHitLine reads one `file:line:text` line.
+// parseGrepHitLine reads one `file:line:text` line. A path may carry spaces
+// and a Windows drive prefix whose colon belongs to the path; the shown text
+// may carry colons of its own, so the split is the first colon after the path
+// and never a re-split of the text.
 func parseGrepHitLine(line string) (grepHit, bool) {
+	line = strings.TrimSuffix(line, "\r")
 	file, rest, ok := strings.Cut(line, ":")
-	if !ok || file == "" || strings.Contains(file, " ") {
+	if !ok {
+		return grepHit{}, false
+	}
+	// A Windows drive prefix (`C:/...`, `C:\...`) keeps its colon inside the
+	// path: the path/line split is the next colon, not this one.
+	if len(file) == 1 && ((file[0] >= 'A' && file[0] <= 'Z') || (file[0] >= 'a' && file[0] <= 'z')) {
+		pathPart, tail, found := strings.Cut(rest, ":")
+		if !found {
+			return grepHit{}, false
+		}
+		file, rest = file+":"+pathPart, tail
+	}
+	if file == "" || strings.HasPrefix(file, "\"") {
 		return grepHit{}, false
 	}
 	numberText, text, ok := strings.Cut(rest, ":")

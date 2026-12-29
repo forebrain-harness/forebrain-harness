@@ -1462,3 +1462,368 @@ func TestMemoryRecallManifestExcerptComesFromSnapshot(t *testing.T) {
 		t.Fatalf("manifest entry excerpt should come from snapshot lines: %+v", recall.Recalled)
 	}
 }
+
+// TestMemoryRecallShellGrepEnvelopeShowsAllHitsAndCitationWindow drives the
+// shape the shell tool really persists: a JSON envelope whose stdout holds the
+// grep hits. Every shown hit of the file lands in the entry's snapshot under
+// the absolute line it was shown at, the entry carries a token estimate, and a
+// citation into a grepped line resolves to that line.
+func TestMemoryRecallShellGrepEnvelopeShowsAllHitsAndCitationWindow(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	args, err := json.Marshal(map[string]any{"command": "grep -rn rule " + root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string]any{
+		"stdout":    root + "/MEMORY.md:10:rule ten\n" + root + "/MEMORY.md:20:rule twenty\n",
+		"stderr":    "",
+		"exit_code": 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(envelope)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one grepped memory file: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Source != RecallSourceSearch || entry.Path != "MEMORY.md" || entry.Kind != RecallKindFile {
+		t.Fatalf("grepped entry wrong: %+v", entry)
+	}
+	if entry.Snapshot == nil || len(entry.Snapshot.Lines) != 2 || entry.Snapshot.StartLine != 10 {
+		t.Fatalf("snapshot must hold every shown hit: %+v", entry.Snapshot)
+	}
+	if entry.Snapshot.Lines[0].Number != 10 || entry.Snapshot.Lines[0].Text != "rule ten" ||
+		entry.Snapshot.Lines[1].Number != 20 || entry.Snapshot.Lines[1].Text != "rule twenty" {
+		t.Fatalf("shown hit line numbers must survive the snapshot: %+v", entry.Snapshot.Lines)
+	}
+	if entry.Tokens <= 0 {
+		t.Fatalf("a grepped entry must carry a token estimate: %+v", entry)
+	}
+
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "MEMORY.md", 10, 10, "grepped rule"))
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available || recall.Cited[0].Window == nil ||
+		len(recall.Cited[0].Window.Lines) != 1 || recall.Cited[0].Window.Lines[0].Text != "rule ten" {
+		t.Fatalf("citing a grepped hit must be available: %+v", recall.Cited)
+	}
+}
+
+// TestMemoryRecallShellGrepGroupedEnvelopeWithCRLF reads the grouped shape
+// FilterGrep writes inside the same envelope, with Windows line endings: the
+// per-file header names the file, each indented `line: text` hit keeps its own
+// number, and the `… more` tail is a count, not a hit.
+func TestMemoryRecallShellGrepGroupedEnvelopeWithCRLF(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	args, err := json.Marshal(map[string]any{"command": "grep -rn hit " + root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := "3 matches in 1 files\n" +
+		root + "/MEMORY.md (2)\n" +
+		"  7: hit one\r\n" +
+		"  9: hit two\r\n" +
+		"  … +1 more matches\r\n"
+	envelope, err := json.Marshal(map[string]any{"stdout": stdout, "stderr": "", "exit_code": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(envelope)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one grepped memory file: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	snapshot := recall.Recalled[0].Snapshot
+	if snapshot == nil || len(snapshot.Lines) != 2 {
+		t.Fatalf("grouped hits behind the envelope were lost: %+v", snapshot)
+	}
+	if snapshot.StartLine != 7 || snapshot.Lines[0].Number != 7 || snapshot.Lines[0].Text != "hit one" ||
+		snapshot.Lines[1].Number != 9 || snapshot.Lines[1].Text != "hit two" {
+		t.Fatalf("grouped hit line numbers must survive the snapshot: %+v", snapshot.Lines)
+	}
+}
+
+// TestMemoryRecallShellGrepPathWithSpacesAndWindowsDrive pins path parsing on
+// both platforms: a memory file whose name carries a space is still a hit, a
+// Windows drive prefix keeps its colon instead of being split at `C`, and a
+// colon inside the shown text never moves the split.
+func TestMemoryRecallShellGrepPathWithSpacesAndWindowsDrive(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	noteRel := AdHocNotesDir + "/my note.md"
+	noteAbs := filepath.Join(root, filepath.FromSlash(noteRel))
+	if err := os.MkdirAll(filepath.Dir(noteAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(noteAbs, []byte("note body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(map[string]any{"command": "grep -rn rule " + root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string]any{
+		"stdout":    root + "/" + noteRel + ":5:spaced rule here\n",
+		"stderr":    "",
+		"exit_code": 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(envelope)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the spaced note: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Path != noteRel || entry.Kind != RecallKindNote {
+		t.Fatalf("spaced-path entry wrong: %+v", entry)
+	}
+	if entry.Snapshot == nil || len(entry.Snapshot.Lines) != 1 ||
+		entry.Snapshot.Lines[0].Number != 5 || entry.Snapshot.Lines[0].Text != "spaced rule here" {
+		t.Fatalf("spaced-path hit snapshot wrong: %+v", entry.Snapshot)
+	}
+
+	cases := []struct {
+		line     string
+		wantFile string
+	}{
+		{"C:/memories/MEMORY.md:4:win rule", "C:/memories/MEMORY.md"},
+		{`C:\memories\MEMORY.md:4:win rule`, `C:\memories\MEMORY.md`},
+		{"/memories/MEMORY.md:12:log at 12:34:56", "/memories/MEMORY.md"},
+	}
+	for _, tc := range cases {
+		hit, ok := parseGrepHitLine(tc.line)
+		if !ok || hit.file != tc.wantFile {
+			t.Fatalf("parseGrepHitLine(%q) = (%+v, %v), want file %q", tc.line, hit, ok, tc.wantFile)
+		}
+	}
+	if hit, _ := parseGrepHitLine(cases[0].line); hit.line != 4 || hit.text != "win rule" {
+		t.Fatalf("drive-prefixed hit split wrong: %+v", hit)
+	}
+	if hit, _ := parseGrepHitLine(cases[2].line); hit.line != 12 || hit.text != "log at 12:34:56" {
+		t.Fatalf("a colon inside the shown text must not move the split: %+v", hit)
+	}
+}
+
+// TestMemoryRecallShellGrepCommandForms collects the shapes a real shell grep
+// is written in: an absolute binary path, an env-var prefix, a wrapper, a
+// pipeline whose last stage greps, and ripgrep with a pattern. `rg --files`
+// lists paths rather than hits and is not grep output. The stdout is a fixed
+// hit line so only the command line under test differs.
+func TestMemoryRecallShellGrepCommandForms(t *testing.T) {
+	cases := []struct {
+		name    string
+		command func(root string) string
+		want    int
+	}{
+		{"absolute binary path", func(root string) string { return "/usr/bin/grep -rn rule " + root }, 1},
+		{"env prefix", func(root string) string { return "FOO=1 grep -rn rule " + root }, 1},
+		{"sudo wrapper", func(root string) string { return "sudo grep -rn rule " + root }, 1},
+		{"pipeline tail", func(root string) string { return "cat " + root + "/MEMORY.md | grep -n rule" }, 1},
+		{"ripgrep with a pattern", func(root string) string { return "rg -n rule " + root }, 1},
+		{"ripgrep with -l", func(root string) string { return "rg -l rule " + root }, 1},
+		{"ripgrep listing files", func(root string) string { return "rg --files " + root }, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store, collector, projectKey := newRecallFixture(t)
+			root := recallScopeRoot(t, collector.roots, projectKey, false)
+			command := tc.command(root)
+			args, err := json.Marshal(map[string]any{"command": command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			envelope, err := json.Marshal(map[string]any{
+				"stdout":    root + "/MEMORY.md:3:matched rule\n",
+				"stderr":    "",
+				"exit_code": 0,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(args), "c1"))
+			appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(envelope)))
+			recall, err := collector.Collect(ctx, "s-main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recall.Recalled) != tc.want {
+				t.Fatalf("%q recalled = %d, want %d: %+v", command, len(recall.Recalled), tc.want, recall.Recalled)
+			}
+		})
+	}
+}
+
+// TestMemoryRecallShellGrepNonGrepCommandStaysOut pins that the command text
+// decides: a command whose output merely looks like grep hits is not grep
+// evidence, even when that output sits in a shell result envelope.
+func TestMemoryRecallShellGrepNonGrepCommandStaysOut(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	args, err := json.Marshal(map[string]any{"command": "cat " + root + "/MEMORY.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string]any{
+		"stdout":    root + "/MEMORY.md:4:fake hit\n",
+		"stderr":    "",
+		"exit_code": 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(envelope)))
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 0 {
+		t.Fatalf("a non-grep command must not recall: %+v", recall.Recalled)
+	}
+}
+
+// TestMemoryRecallMergeRecalledKeepsTokenEstimate pins the merge rule for the
+// token estimate: a later arrival that carried none never zeroes an estimate
+// another arrival of the same file already made.
+func TestMemoryRecallMergeRecalledKeepsTokenEstimate(t *testing.T) {
+	merged := map[string]*recalledSeed{}
+	mergeRecalled(merged, recalledSeed{
+		entry: RecalledEntry{Scope: RecallScopeProject, Path: "MEMORY.md", Tokens: 0, Excerpt: "rule ten"},
+		at:    100,
+	})
+	mergeRecalled(merged, recalledSeed{
+		entry: RecalledEntry{Scope: RecallScopeProject, Path: "MEMORY.md", Tokens: 9, Excerpt: "rule ten"},
+		at:    200,
+	})
+	seed, ok := merged[RecallScopeProject+"|MEMORY.md"]
+	if !ok || seed.entry.Tokens != 9 {
+		t.Fatalf("merged entry lost the token estimate: %+v", seed)
+	}
+	mergeRecalled(merged, recalledSeed{
+		entry: RecalledEntry{Scope: RecallScopeProject, Path: "MEMORY.md", Tokens: 0},
+		at:    300,
+	})
+	if seed.entry.Tokens != 9 {
+		t.Fatalf("a zero estimate must not overwrite a nonzero one: %+v", seed.entry)
+	}
+}
+
+// TestMemoryRecallShellGrepEnvelopeTokensAndReadMerge pins that a grepped
+// entry carries the token estimate its shown lines earn and that a later full
+// read of the same file keeps a nonzero estimate while both windows union into
+// the one snapshot.
+func TestMemoryRecallShellGrepEnvelopeTokensAndReadMerge(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	memoryPath := root + "/MEMORY.md"
+	args, err := json.Marshal(map[string]any{"command": "grep -rn rule " + root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string]any{
+		"stdout":    memoryPath + ":10:rule ten\n" + memoryPath + ":20:rule twenty\n",
+		"stderr":    "",
+		"exit_code": 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "shell", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(envelope)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Recalled[0].Tokens <= 0 {
+		t.Fatalf("a grepped entry must carry a token estimate: %+v", recall.Recalled)
+	}
+	grepTokens := recall.Recalled[0].Tokens
+
+	readArgs, err := json.Marshal(map[string]any{"file_path": memoryPath, "offset": 0, "limit": 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbered := make([]string, 0, 30)
+	for i := 1; i <= 30; i++ {
+		numbered = append(numbered, strconv.Itoa(i)+"|line "+strconv.Itoa(i))
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", string(readArgs), "c2"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", strings.Join(numbered, "\n")))
+
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one merged entry: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Tokens <= 0 {
+		t.Fatalf("merged entry lost its token estimate (grep was %d): %+v", grepTokens, entry)
+	}
+	byNumber := map[int]string{}
+	for _, line := range entry.Snapshot.Lines {
+		byNumber[line.Number] = line.Text
+	}
+	if byNumber[10] != "rule ten" || byNumber[20] != "rule twenty" || byNumber[1] != "line 1" {
+		t.Fatalf("snapshot must union the grepped hits and the read window: %+v", entry.Snapshot)
+	}
+}
+
+// TestMemoryRecallLooksLikeGrepCommand pins the shared predicate: the same
+// command forms pkg/tool's semantic filter matches, so the filter that shapes
+// the persisted output and the collector that reads it back cannot drift.
+func TestMemoryRecallLooksLikeGrepCommand(t *testing.T) {
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{"grep -rn rule .", true},
+		{"/usr/bin/grep -rn rule .", true},
+		{"FOO=1 grep -rn rule .", true},
+		{"sudo grep -rn rule .", true},
+		{"command grep -rn rule .", true},
+		{"time grep -rn rule .", true},
+		{"cat MEMORY.md | grep -n rule", true},
+		{"grep -rn rule . | head -20", true},
+		{"rg -n rule .", true},
+		{"rg -l rule .", true},
+		{"rg --files-with-matches rule .", true},
+		{"path/to/rg rule .", true},
+		{"rg --files .", false},
+		{"cat MEMORY.md", false},
+		{"echo 'MEMORY.md:1:rule'", false},
+		{"git diff | head -20", false},
+		{"/usr/bin/rg --files .", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := LooksLikeGrepCommand(tc.command); got != tc.want {
+			t.Fatalf("LooksLikeGrepCommand(%q) = %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}
