@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 )
 
 // SemanticFilter is a Go-native compressor for one command family.
@@ -133,8 +135,10 @@ func applyPathListing(output string) (string, bool) {
 }
 
 func matchGrepCommand(cmd string) bool {
-	return leadingUtilIs(cmd, "grep", "egrep", "fgrep", "ack") ||
-		(leadingUtilIs(cmd, "rg") && hasGrepPattern(cmd))
+	// One predicate for both halves: pkg/memory's collector asks this same
+	// function whether a persisted shell result is grep output, so the filter
+	// that shapes the output and the collector that reads it back cannot drift.
+	return memory.LooksLikeGrepCommand(cmd)
 }
 
 func matchLogCommand(cmd string) bool {
