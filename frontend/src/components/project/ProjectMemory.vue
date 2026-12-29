@@ -53,6 +53,7 @@
       </ListToolbar>
 
       <MemoryFilesPanel
+        :key="projectId"
         v-model:selected="selected"
         scope="project"
         :project-id="projectId"
@@ -135,7 +136,7 @@ async function fetchFiles(query: ListQuery) {
   return answer
 }
 
-const { rows, total, page, pageSize, q, sort, order, loading, error, reload } = useServerList<MemoryFileRecord>(fetchFiles, {
+const { rows, total, page, pageSize, q, sort, order, filters, loading, error, reload } = useServerList<MemoryFileRecord>(fetchFiles, {
   pageSize: 10,
   sort: 'updated',
   order: 'desc',
@@ -155,6 +156,24 @@ watch(
     if (ready) void reload()
   },
   { immediate: true },
+)
+
+// The project space reuses this tab when the route moves to another project:
+// the first project's filters ref would keep listing that project's files
+// under the new one's toolbar while every write below reads the live
+// projectId. Assigning the filters ref is what re-asks the list from page one
+// — the shared list's own filters watch calls firstPage and load once — and
+// the old project's selection and dialogs are dropped with it.
+watch(
+  () => props.projectId,
+  (nextPid) => {
+    selected.value = new Set()
+    notice.value = ''
+    pageError.value = ''
+    confirmReset.value = false
+    newNoteOpen.value = false
+    filters.value = { scope: 'project', projectId: nextPid }
+  },
 )
 
 async function deleteSelected() {

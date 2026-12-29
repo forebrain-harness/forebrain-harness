@@ -39,9 +39,9 @@ function file(overrides: Partial<MemoryFileRecord> = {}): MemoryFileRecord {
   return { path: 'notes/habit.md', sizeBytes: 24, createdAt: at, updatedAt: at + 3600, core: false, ...overrides }
 }
 
-async function mountTab(overrides: Partial<ProjectRecord> = {}): Promise<VueWrapper> {
+async function mountTab(overrides: Partial<ProjectRecord> = {}, projectId = 'p1'): Promise<VueWrapper> {
   const wrapper = mount(ProjectMemory, {
-    props: { project: project(overrides), projectId: 'p1' },
+    props: { project: project(overrides), projectId },
     global: { directives: { tip }, stubs: { teleport: InlineTeleport } },
   })
   mounted.push(wrapper)
@@ -135,5 +135,120 @@ describe('ProjectMemory', () => {
 
     expect(write).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
+  })
+
+  it('follows the route to another project instead of listing the first one under the new one', async () => {
+    const page = vi.mocked(forebrainApi.memoryFilesPage).mockImplementation(async (query: ListQuery) => {
+      const pid = String(query.projectId ?? '')
+      if (pid === 'prj_B') {
+        return { rows: [file({ path: 'notes/B-note.md', preview: 'B row' })], total: 1, page: query.page, pageSize: query.pageSize }
+      }
+      return { rows: [file({ path: 'notes/A-note.md', preview: 'A row' })], total: 25, page: query.page, pageSize: query.pageSize }
+    })
+
+    const wrapper = await mountTab({ id: 'prj_A', projectKey: 'proj-key-a' }, 'prj_A')
+    await wrapper.find('[data-memory-file="notes/A-note.md"] [role="checkbox"]').trigger('click')
+    await wrapper.find('[data-testid="pager-page-2"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="project-memories-reset-all"]').trigger('click')
+    await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+    expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(true)
+    expect(page).toHaveBeenCalledTimes(2)
+
+    // The route moves first; the shell's row for B lands after it. The tab
+    // instance is reused and both projects have a memory scope of their own.
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    await wrapper.setProps({ project: project({ id: 'prj_B', projectKey: 'proj-key-b' }) })
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-memory-file]').map((row) => row.attributes('data-memory-file'))).toEqual(['notes/B-note.md'])
+    expect(page).toHaveBeenCalledTimes(3)
+    expect(page.mock.calls[2][0]).toMatchObject({ scope: 'project', projectId: 'prj_B', page: 1 })
+    // The old project's selection and its open dialogs do not follow the route.
+    expect(wrapper.find('.forebrain-list-toolbar').text()).not.toContain('已选')
+    expect(wrapper.find('[data-testid="project-memories-delete-selected"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('.forebrain-confirm-message').exists()).toBe(false)
+  })
+
+  it('acts the bulk delete and the reset on the project the route moved to', async () => {
+    vi.mocked(forebrainApi.memoryFilesPage).mockImplementation(async (query: ListQuery) => {
+      const pid = String(query.projectId ?? '')
+      return {
+        rows: pid === 'prj_B' ? [file({ path: 'notes/B-note.md' })] : [file({ path: 'notes/A-note.md' })],
+        total: 1,
+        page: query.page,
+        pageSize: query.pageSize,
+      }
+    })
+    const del = vi.spyOn(forebrainApi, 'memoryFilesDelete').mockResolvedValue({
+      ok: true,
+      deleted: 1,
+      results: [{ path: 'notes/B-note.md', ok: true }],
+    })
+    const reset = vi.spyOn(forebrainApi, 'resetMemories').mockResolvedValue({ ok: true, scope: 'project' })
+
+    const wrapper = await mountTab({ id: 'prj_A', projectKey: 'proj-key-a' }, 'prj_A')
+    await wrapper.find('[data-memory-file="notes/A-note.md"] [role="checkbox"]').trigger('click')
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    await wrapper.setProps({ project: project({ id: 'prj_B', projectKey: 'proj-key-b' }) })
+    await flushPromises()
+
+    // Nothing is ticked on B yet: the tick left on A does not count here.
+    expect(wrapper.find('[data-testid="project-memories-delete-selected"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-memory-file="notes/B-note.md"] [role="checkbox"]').trigger('click')
+    await wrapper.find('[data-testid="project-memories-delete-selected"]').trigger('click')
+    await flushPromises()
+    expect(del).toHaveBeenCalledWith('project', ['notes/B-note.md'], 'prj_B')
+
+    await wrapper.find('[data-testid="project-memories-reset-all"]').trigger('click')
+    await wrapper.find('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(reset).toHaveBeenCalledWith({ scope: 'project', projectId: 'prj_B' })
+  })
+
+  it('asks the server once on mount and not again for a same-project prop refresh', async () => {
+    const page = vi.mocked(forebrainApi.memoryFilesPage)
+
+    const wrapper = await mountTab()
+    expect(page).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ projectId: 'p1' })
+    await flushPromises()
+    await wrapper.setProps({ project: project(), projectId: 'p1' })
+    await flushPromises()
+
+    expect(page).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the editor of the old project when the route moves to another project', async () => {
+    vi.mocked(forebrainApi.memoryFilesPage).mockImplementation(async (query: ListQuery) => {
+      const pid = String(query.projectId ?? '')
+      return {
+        rows: pid === 'prj_B' ? [file({ path: 'notes/B-note.md' })] : [file({ path: 'notes/A-note.md' })],
+        total: 1,
+        page: query.page,
+        pageSize: query.pageSize,
+      }
+    })
+    const read = vi.mocked(forebrainApi.memoryFileRead)
+
+    const wrapper = await mountTab({ id: 'prj_A', projectKey: 'proj-key-a' }, 'prj_A')
+    await wrapper.find('[data-testid="memories-edit-notes/A-note.md"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(true)
+    expect(read).toHaveBeenCalledWith('project', 'notes/A-note.md', 'prj_A')
+
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    await wrapper.setProps({ project: project({ id: 'prj_B', projectKey: 'proj-key-b' }) })
+    await flushPromises()
+
+    // The old project's editor goes away with the panel that belonged to it;
+    // left open it would delete or save the old path on the new project.
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="memories-editor-delete"]').exists()).toBe(false)
   })
 })
