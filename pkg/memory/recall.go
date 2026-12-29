@@ -485,9 +485,9 @@ func (c *RecallCollector) Collect(ctx context.Context, sessionID string) (*Memor
 	if err != nil {
 		return nil, err
 	}
-	if err := backfillMissingCitationParts(ctx, c.store, tree); err != nil {
-		return nil, err
-	}
+	// Best effort: the stored rows are repaired when the store allows it, and a
+	// store that refuses the write still owes the caller a read.
+	backfillMissingCitationParts(ctx, c.store, tree)
 
 	// One working-directory cache for the whole walk: every session resolves
 	// its relative file paths against its own persisted directory, and the
