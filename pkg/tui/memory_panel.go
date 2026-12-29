@@ -34,6 +34,14 @@ var memoryTabScopes = []string{memoryScopeProject, memoryScopeGlobal}
 // this many lines is opened in the editor to read the rest.
 const memoryDetailLineCap = 200
 
+// memoryEditorHeadLineCap is how many complete lines above the caret's own
+// line the editor pins in its head. A panel's head is not a scrolling window:
+// it is redrawn above the field on every keystroke, so a long file would push
+// the caret's line off the screen. The two lines nearest the caret are the
+// context a person reads while editing; the lines above them are named by one
+// omitted-lines row and come back into view as the caret moves up.
+const memoryEditorHeadLineCap = 2
+
 type memoryPanelScreen int
 
 const (
@@ -945,7 +953,12 @@ const memoryDetailHint = "↑/↓ to navigate enter to choose esc to go back"
 
 // editorPanel lays the multiline editor out the way every editor here does:
 // the lines above the caret pinned in the head, the caret's line the field,
-// the lines below riding the body.
+// the lines below riding the body. The head is a bounded window — only the
+// memoryEditorHeadLineCap lines nearest the caret stay pinned, under one row
+// naming the lines it left out — so the caret's own line stays on screen
+// whatever the file's length. The window is the head's alone: the body keeps
+// every line below the caret for the layout's own scroll window, and the text
+// the editor saves is never cut.
 func (m *memoryPanel) editorPanel() slashPanel {
 	b := newPanelBuilder()
 	if m.editingRel == "" {
@@ -961,7 +974,17 @@ func (m *memoryPanel) editorPanel() slashPanel {
 	m.panelMessages(b)
 	start := multilineLineStart(m.value, m.caret)
 	if start > 0 {
-		for _, line := range strings.Split(string(m.value[:start-1]), "\n") {
+		above := strings.Split(string(m.value[:start-1]), "\n")
+		if len(above) > memoryEditorHeadLineCap {
+			hidden := len(above) - memoryEditorHeadLineCap
+			b.head = append(b.head, panelLine{
+				lead:  panelIndent,
+				text:  fmt.Sprintf("… %d more line%s above", hidden, memoryPluralSuffix(hidden)),
+				style: &panelHintStyle,
+			})
+			above = above[hidden:]
+		}
+		for _, line := range above {
 			b.subtitle(line)
 		}
 	}

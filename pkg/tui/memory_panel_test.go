@@ -1102,3 +1102,278 @@ func TestMemoriesPanelNeedsInteractiveTerminalWhenNotViewport(t *testing.T) {
 	require.Equal(t, "# project", content.Content, "the refused panel never touched the library")
 	require.Empty(t, lib.resets)
 }
+
+// --- plan 623: the editor's head is a bounded window ------------------------
+
+// memoryEditorText is a file of lines, one "line NN of the memory file" per
+// line, numbered from 01: long enough that the editor's head has to choose
+// what it pins above the caret.
+func memoryEditorText(lines int) string {
+	parts := make([]string, lines)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("line %02d of the memory file", i+1)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// memoryEditorLineStart is the index the 1-based line's first rune sits at,
+// or the text's own end past the last line.
+func memoryEditorLineStart(value []rune, line int) int {
+	n := 1
+	for i, r := range value {
+		if r == '\n' {
+			n++
+			if n == line {
+				return i + 1
+			}
+		}
+	}
+	return len(value)
+}
+
+// memoryEditorFixture opens a 60-line file in the editor with the caret on
+// the first rune of line 50 and a live renderer behind the panel, so a test
+// can lay the editor out at any terminal size.
+func memoryEditorFixture(t *testing.T) *memoryPanel {
+	t.Helper()
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", memoryEditorText(60))
+	m := memoryPanelWithLibrary(t, lib)
+	m.openDetail(m.files[0][0])
+	m.fireDetailAction("Edit")
+	m.caret = memoryEditorLineStart(m.value, 50)
+	renderer := NewRenderer(&strings.Builder{}, &strings.Builder{})
+	renderer.viewportMode = true
+	renderer.overlayActive = true
+	m.sel = &rawSelector{renderer: renderer, mu: renderer.Mu(), composer: renderer}
+	return m
+}
+
+// TestMemoriesPanelEditorHeadKeepsTheLinesAboveTheCaret pins the editor's
+// head as a bounded window: the title, one row naming the lines it left out,
+// and the two lines nearest the caret — never the whole file above it.
+func TestMemoriesPanelEditorHeadKeepsTheLinesAboveTheCaret(t *testing.T) {
+	text := memoryEditorText(60)
+	m := memoryEditorFixture(t)
+
+	p := m.editorPanel()
+	require.Len(t, p.head, 4, "the head is the title, the omitted-lines row and the two lines above the caret")
+	require.Contains(t, stripANSI(p.head[0].text), "MEMORY.md", "the title leads the head")
+	require.Equal(t, "… 47 more lines above", p.head[1].text)
+	require.Same(t, &panelHintStyle, p.head[1].style, "the omitted-lines row reads as a hint, not as file content")
+	require.Equal(t, "line 48 of the memory file", p.head[2].text)
+	require.Equal(t, "line 49 of the memory file", p.head[3].text)
+
+	require.NotNil(t, p.field, "the caret's own line is the field")
+	require.Equal(t, "line 50 of the memory file", string(p.field.text))
+	require.Equal(t, 0, p.field.cursor, "the caret keeps its column inside the line it stands on")
+
+	require.Len(t, p.body, 10, "every line below the caret still rides the body")
+	require.Equal(t, "line 51 of the memory file", p.body[0].text)
+	require.Equal(t, "line 60 of the memory file", p.body[9].text)
+	require.Equal(t, text, string(m.value), "the head window never cuts the text the editor saves")
+}
+
+// TestMemoriesPanelEditorHeadBoundaryCases pins the head window at its edges:
+// an empty file, a single line, exactly the capped lines above the caret, one
+// line past the cap, and one line longer than a screen is wide.
+func TestMemoriesPanelEditorHeadBoundaryCases(t *testing.T) {
+	huge := strings.Repeat("x", 500)
+	cases := []struct {
+		name      string
+		value     string
+		caret     int
+		wantHead  []string
+		wantField string
+		wantBody  int
+	}{
+		{
+			name:      "empty file",
+			value:     "",
+			caret:     0,
+			wantHead:  nil,
+			wantField: "",
+			wantBody:  0,
+		},
+		{
+			name:      "single line",
+			value:     "only line",
+			caret:     len("only line"),
+			wantHead:  nil,
+			wantField: "only line",
+			wantBody:  0,
+		},
+		{
+			name:      "exactly the capped lines above",
+			value:     "one\ntwo\nthree",
+			caret:     len("one\ntwo\n"),
+			wantHead:  []string{"one", "two"},
+			wantField: "three",
+			wantBody:  0,
+		},
+		{
+			name:      "one line past the cap",
+			value:     "one\ntwo\nthree\nfour",
+			caret:     len("one\ntwo\nthree\n"),
+			wantHead:  []string{"… 1 more line above", "two", "three"},
+			wantField: "four",
+			wantBody:  0,
+		},
+		{
+			name:      "caret at the end of the last line",
+			value:     "one\ntwo\nthree",
+			caret:     len("one\ntwo\nthree"),
+			wantHead:  []string{"one", "two"},
+			wantField: "three",
+			wantBody:  0,
+		},
+		{
+			name:      "one line longer than the screen",
+			value:     huge,
+			caret:     len(huge),
+			wantHead:  nil,
+			wantField: huge,
+			wantBody:  0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &memoryPanel{lib: &fakeMemoryLibrary{}, editingRel: "MEMORY.md"}
+			m.screen = memoryScreenDetail
+			m.openEditor(tc.value)
+			m.caret = tc.caret
+
+			p := m.editorPanel()
+			require.Len(t, p.head, 1+len(tc.wantHead), "the head is the title plus the windowed lines above the caret")
+			for i, want := range tc.wantHead {
+				require.Equal(t, want, p.head[i+1].text)
+			}
+			require.NotNil(t, p.field)
+			require.Equal(t, tc.wantField, string(p.field.text))
+			require.Equal(t, tc.caret-multilineLineStart(m.value, tc.caret), p.field.cursor)
+			require.Len(t, p.body, tc.wantBody)
+			require.Equal(t, tc.value, string(m.value), "no case cuts the editor's text")
+		})
+	}
+}
+
+// TestMemoriesPanelEditorWindowFollowsTheCaret pins the window against the
+// caret's own keys: moving up pulls one line back out of the omitted count,
+// moving down folds it away again, Home and End leave the window alone, and a
+// newline typed before the caret line keeps the caret on its own line.
+func TestMemoriesPanelEditorWindowFollowsTheCaret(t *testing.T) {
+	m := memoryEditorFixture(t)
+
+	m.editorKey(parsedKey{kind: rawKeyUp})
+	p := m.editorPanel()
+	require.Len(t, p.head, 4)
+	require.Equal(t, "… 46 more lines above", p.head[1].text)
+	require.Equal(t, "line 47 of the memory file", p.head[2].text)
+	require.Equal(t, "line 48 of the memory file", p.head[3].text)
+	require.Equal(t, "line 49 of the memory file", string(p.field.text))
+	require.Equal(t, 0, p.field.cursor)
+	require.Len(t, p.body, 11)
+
+	m.editorKey(parsedKey{kind: rawKeyEnd})
+	p = m.editorPanel()
+	require.Equal(t, "line 49 of the memory file", string(p.field.text))
+	require.Equal(t, len("line 49 of the memory file"), p.field.cursor, "End moves the caret inside the line, not the window")
+	require.Equal(t, "… 46 more lines above", p.head[1].text)
+
+	m.editorKey(parsedKey{kind: rawKeyHome})
+	require.Equal(t, 0, m.editorPanel().field.cursor)
+
+	m.editorKey(parsedKey{kind: rawKeyDown})
+	p = m.editorPanel()
+	require.Equal(t, "line 50 of the memory file", string(p.field.text))
+	require.Equal(t, "… 47 more lines above", p.head[1].text)
+	require.Equal(t, "line 48 of the memory file", p.head[2].text)
+	require.Equal(t, "line 49 of the memory file", p.head[3].text)
+	require.Len(t, p.body, 10)
+
+	// A newline typed at the head of line 50 makes that blank line the line
+	// above the caret: the window shows it as context, and the caret stands at
+	// the head of the line it was on.
+	m.editorKey(parsedKey{kind: rawKeyEnter})
+	p = m.editorPanel()
+	require.Equal(t, "line 50 of the memory file", string(p.field.text))
+	require.Equal(t, 0, p.field.cursor)
+	require.Equal(t, "… 48 more lines above", p.head[1].text)
+	require.Equal(t, "line 49 of the memory file", p.head[2].text)
+	require.Equal(t, "", p.head[3].text, "the blank line just typed is the nearest line above the caret")
+	require.Equal(t, strings.Replace(memoryEditorText(60), "line 50 of the memory file", "\nline 50 of the memory file", 1), string(m.value))
+	require.Len(t, p.body, 10, "the lines below the caret are the lines it was followed by")
+}
+
+// TestMemoriesPanelEditorLayoutFitsTheTerminal pins the panel's laid-out
+// height against the room the terminal gives it: the bounded head leaves the
+// caret's row, the field bar, the body window's scroll note and the hint all
+// inside the panel, and the body's note counts the lines the window left out.
+func TestMemoriesPanelEditorLayoutFitsTheTerminal(t *testing.T) {
+	defer setForcedTermSize(0, 0)
+	for _, tc := range []struct {
+		width, height int
+		wantRows      int
+		wantLines     int
+		wantLastBody  string
+		wantNote      string
+	}{
+		{80, 24, 11, 12, "line 51 of the memory file", "↓ 9 more"},
+		{120, 40, 19, 19, "line 58 of the memory file", "↓ 2 more"},
+	} {
+		setForcedTermSize(tc.width, tc.height)
+		m := memoryEditorFixture(t)
+		require.Equal(t, tc.wantRows, m.sel.panelRows(), "the panel's room at %dx%d", tc.width, tc.height)
+
+		p := m.editorPanel()
+		layout := p.layout(m.sel.panelWidth(), tc.wantRows, 0, true)
+		require.Len(t, layout.lines, tc.wantLines, "the panel fits the room at %dx%d", tc.width, tc.height)
+		require.LessOrEqual(t, len(layout.lines), tc.wantRows+1)
+
+		require.Equal(t, 6, layout.caretRow, "the caret's row sits under the title and the three head rows")
+		require.Less(t, layout.caretRow, tc.wantRows, "the caret's row is inside the panel's room")
+
+		plain := make([]string, len(layout.lines))
+		for i, line := range layout.lines {
+			plain[i] = stripANSI(line)
+		}
+		require.Contains(t, plain[0], "MEMORY.md")
+		require.Contains(t, plain[1], "… 47 more lines above")
+		require.Equal(t, "  line 48 of the memory file", plain[2])
+		require.Equal(t, "  line 49 of the memory file", plain[3])
+		require.Contains(t, plain[layout.caretRow], "line 50 of the memory file")
+		require.Equal(t, "  "+tc.wantLastBody, plain[len(plain)-3])
+		require.Equal(t, "  "+tc.wantNote, plain[len(plain)-2])
+		require.Equal(t, "  "+memoryEditorHint, plain[len(plain)-1])
+	}
+}
+
+// TestMemoriesPanelEditorPaintKeepsTheCaretOnScreen pins the defect against a
+// real paint: a long file's editor used to lay its whole head out above the
+// field, so the frame ran far past the terminal's rows, the transcript lost
+// its room and the caret's line was never painted.
+func TestMemoriesPanelEditorPaintKeepsTheCaretOnScreen(t *testing.T) {
+	const width, height = 80, 24
+	r := newComposerRenderer(t, width, height)
+	m := memoryEditorFixture(t)
+	m.sel = &rawSelector{renderer: r, mu: r.Mu(), composer: r}
+
+	r.BeginComposerOverlay()
+	r.SetOverlayPanel(m.editorPanel(), false, true)
+	r.mu.Lock()
+	r.paintViewportLocked()
+	painted := append([]string(nil), r.vpPainted...)
+	bodyHeight := r.vpBodyHeight
+	caretRow, caretShown := r.cursorScreenRow, r.cursorShown
+	r.mu.Unlock()
+
+	require.GreaterOrEqual(t, bodyHeight, 1, "the transcript keeps its own rows under the editor")
+	require.LessOrEqual(t, len(painted), height, "the frame the editor paints fits the terminal")
+	require.True(t, caretShown, "the editor's caret is on screen")
+	require.Greater(t, caretRow, 0)
+	require.LessOrEqual(t, caretRow, height)
+	require.Contains(t, stripANSI(painted[caretRow-1]), "line 50 of the memory file",
+		"the caret stands on the row its own line is painted on")
+	require.Contains(t, stripANSI(painted[len(painted)-1]), memoryEditorHint, "the hint is on the screen's last row")
+	r.EndOverlay()
+}
