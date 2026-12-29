@@ -73,7 +73,7 @@ describe('MemoriesView', () => {
     expect(wrapper.findAll('[data-memory-file]')).toHaveLength(2)
     expect(wrapper.find('[data-testid="table-pager"]').text()).toContain('共 23 条')
     expect(wrapper.find('p.forebrain-list-note').text()).toBe(
-      '本主代理的通用记忆文件（不属于任何项目），可以查看、编辑、删除过时或错误的记忆。核心文件（MEMORY.md、memory_summary.md）可以编辑、清空内容，但不能删除；每次保存或删除都会在记忆目录里留下一个版本。记忆功能的开关在“设置 → 记忆”，项目记忆在各项目空间。',
+      '本主代理的通用记忆文件（不属于任何项目），可以查看、编辑、删除过时或错误的记忆。核心文件（MEMORY.md、memory_summary.md）可以编辑、清空内容，但不能删除。记忆功能的开关在“设置 → 记忆”，项目记忆在各项目空间。',
     )
     expect(vi.mocked(forebrainApi.memoryFilesPage).mock.calls[0][0]).toMatchObject({
       page: 1,

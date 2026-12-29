@@ -7,9 +7,9 @@ import { mountSettingsTab } from './form/settingsTestHost'
 import MemorySwitchesTab from './MemorySwitchesTab.vue'
 
 /** The memory tab (plan 191 §0.16, §4.3): the one switch drawn in the
- * group-title type with its own explanation, the three groups that follow it
- * only while the switch is on — following the form's value, not the stored
- * one — and 重置记忆, which is always there. */
+ * group-title type with its own explanation, and the three groups that follow
+ * it only while the switch is on — following the form's value, not the stored
+ * one. Resetting belongs to the memories page, never this tab. */
 describe('MemorySwitchesTab', () => {
   beforeEach(() => {
     setLocale('zh')
@@ -31,7 +31,6 @@ describe('MemorySwitchesTab', () => {
       meta: { approvalPresetsVisible: true, claudeCodeAvailable: false, builtinHandoffPrompt: 'builtin prompt' },
     })
     vi.spyOn(forebrainApi, 'saveSettings').mockResolvedValue({ saved: true, applies: 'next_turn' })
-    vi.spyOn(forebrainApi, 'resetMemories').mockResolvedValue({ ok: true })
   })
 
   afterEach(() => {
@@ -85,18 +84,14 @@ describe('MemorySwitchesTab', () => {
     expect(head.find('.settings-group__saved').text()).toBe('已保存，下一轮生效')
   })
 
-  it('keeps 重置记忆 behind its confirmation, always drawn', async () => {
+  it('draws no 重置记忆 button: the memory page owns resetting', async () => {
+    const reset = vi.spyOn(forebrainApi, 'resetMemories').mockResolvedValue({ ok: true })
     const wrapper = await mountTab()
-    const reset = wrapper.find('[data-testid="memory-switches-reset"]')
-    expect(reset.exists()).toBe(true)
 
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
-    await reset.trigger('click')
-    expect(forebrainApi.resetMemories).not.toHaveBeenCalled()
-
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    await reset.trigger('click')
-    await flushPromises()
-    expect(forebrainApi.resetMemories).toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="memory-switches-reset"]').exists()).toBe(false)
+    expect(wrapper.findAll('button').map((button) => button.text())).not.toContain('重置记忆')
+    expect(reset).not.toHaveBeenCalled()
+    // The switch itself is still drawn, so the absence above is not an empty page.
+    expect(wrapper.find('[data-group="ms"] [data-switch="features.memories"]').exists()).toBe(true)
   })
 })
