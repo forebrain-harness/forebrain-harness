@@ -23,7 +23,7 @@
             class="forebrain-btn forebrain-btn-primary h-auto gap-1.5 text-xs"
             :disabled="creating"
             data-testid="memories-new-note"
-            @click="newNoteOpen = true"
+            @click="openNewNote"
           >
             <Plus class="size-3.5" aria-hidden="true" />{{ t('memories.newNote') }}
           </Button>
@@ -75,7 +75,7 @@
       @confirm="resetAll"
     />
 
-    <NewNoteDialog :open="newNoteOpen" @close="newNoteOpen = false" @submit="createNote" />
+    <NewNoteDialog :open="newNoteOpen" :creating="creating" :error="noteError" @close="newNoteOpen = false" @submit="createNote" />
   </div>
 </template>
 
@@ -114,6 +114,9 @@ const deleting = ref(false)
 const confirmReset = ref(false)
 const newNoteOpen = ref(false)
 const creating = ref(false)
+/** Why the last note could not be written, shown inside the dialog: the page's
+ * own error line sits behind the mask. */
+const noteError = ref('')
 
 /** The rows on the page, minus a selection that had to catch up with them. */
 async function fetchFiles(query: ListQuery) {
@@ -183,17 +186,29 @@ async function pathTaken(path: string): Promise<boolean> {
   }
 }
 
+/** A fresh note starts on a clean dialog: the last write's message does not
+ * belong over it. */
+function openNewNote(): void {
+  noteError.value = ''
+  newNoteOpen.value = true
+}
+
+/** A note that cannot be written keeps the dialog up with its draft and says
+ * why inside it; only a note that landed closes the dialog. */
 async function createNote(input: { title: string; content: string }) {
+  if (creating.value) return
   creating.value = true
   pageError.value = ''
+  noteError.value = ''
   try {
     const path = await nextFreeNotePath(input.title, new Date(), pathTaken)
     await forebrainApi.memoryFileWrite('global', path, input.content)
     newNoteOpen.value = false
+    noteError.value = ''
     notice.value = t('memories.createdNote', { path })
     await reload()
   } catch (e: unknown) {
-    pageError.value = getErrorMessage(e)
+    noteError.value = getErrorMessage(e)
   } finally {
     creating.value = false
   }

@@ -137,6 +137,65 @@ describe('ProjectMemory', () => {
     expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
   })
 
+  it('keeps the draft and says why inside the dialog when the note cannot be written', async () => {
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockRejectedValue({ response: { status: 404 } })
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockRejectedValue({
+      response: { data: { error: 'memory directory is not writable' } },
+    })
+
+    const wrapper = await mountTab()
+    await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    await wrapper.get('textarea').setValue('Deploys stay frozen')
+    await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+    await flushPromises()
+
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(true)
+    expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('Deploy freeze')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Deploys stay frozen')
+    expect(wrapper.get('[data-testid="new-note-error"]').text()).toBe('memory directory is not writable')
+
+    // Closing the failed dialog drops its message: the next New note starts clean.
+    await wrapper.get('[data-testid="new-note-cancel"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="new-note-error"]').exists()).toBe(false)
+    expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('writes the kept draft on the retry, closes, and opens clean next time', async () => {
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockRejectedValue({ response: { status: 404 } })
+    const write = vi
+      .spyOn(forebrainApi, 'memoryFileWrite')
+      .mockRejectedValueOnce({ response: { data: { error: 'memory directory is not writable' } } })
+      .mockResolvedValue({ ok: true, path: '' })
+
+    const wrapper = await mountTab()
+    await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    await wrapper.get('textarea').setValue('Deploys stay frozen')
+    await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="new-note-error"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+    await flushPromises()
+
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write.mock.calls[1][0]).toBe('project')
+    expect(write.mock.calls[1][2]).toBe('Deploys stay frozen')
+    expect(write.mock.calls[1][3]).toBe('p1')
+    expect(wrapper.find('[data-testid="memories-new-note-dialog"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('已创建 extensions/ad_hoc/notes/')
+
+    await wrapper.find('[data-testid="project-memories-new-note"]').trigger('click')
+    expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.find('[data-testid="new-note-error"]').exists()).toBe(false)
+  })
+
   it('follows the route to another project instead of listing the first one under the new one', async () => {
     const page = vi.mocked(forebrainApi.memoryFilesPage).mockImplementation(async (query: ListQuery) => {
       const pid = String(query.projectId ?? '')

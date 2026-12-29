@@ -13,9 +13,9 @@ import NewNoteDialog from './NewNoteDialog.vue'
  */
 const mounted: VueWrapper[] = []
 
-async function mountDialog(open = true): Promise<VueWrapper> {
+async function mountDialog(open = true, extra: { creating?: boolean; error?: string } = {}): Promise<VueWrapper> {
   const wrapper = mount(NewNoteDialog, {
-    props: { open },
+    props: { open, ...extra },
     global: { directives: { tip }, stubs: { teleport: InlineTeleport } },
     attachTo: document.body,
   })
@@ -90,5 +90,48 @@ describe('NewNoteDialog', () => {
     await wrapper.setProps({ open: true })
     expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('')
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('keeps the note as typed after Create, so a write that fails still has its draft', async () => {
+    const wrapper = await mountDialog()
+
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+    await wrapper.get('textarea').setValue('Freeze deploys until 1 月 5 日')
+    await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+    expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('Deploy freeze')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Freeze deploys until 1 月 5 日')
+  })
+
+  it('stops a second submit and a close while the page is still writing the note', async () => {
+    const wrapper = await mountDialog()
+    await wrapper.get('input[type="text"]').setValue('Deploy freeze')
+
+    await wrapper.setProps({ creating: true })
+
+    expect(wrapper.get('[data-testid="new-note-create"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="new-note-create"]').text()).toBe('加载中…')
+    await wrapper.get('[data-testid="new-note-create"]').trigger('click')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    // A close would drop the note the page is still writing: Cancel, the X and
+    // Escape all reach close() while the write is in the air.
+    await wrapper.get('[data-testid="new-note-cancel"]').trigger('click')
+    await wrapper.get('.forebrain-modal-close').trigger('click')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('shows the page error inside the dialog, and nothing while there is none', async () => {
+    const wrapper = await mountDialog()
+    expect(wrapper.find('[data-testid="new-note-error"]').exists()).toBe(false)
+
+    await wrapper.setProps({ error: 'memory directory is not writable' })
+
+    expect(wrapper.get('[data-testid="new-note-error"]').text()).toBe('memory directory is not writable')
+
+    await wrapper.setProps({ error: '' })
+    expect(wrapper.find('[data-testid="new-note-error"]').exists()).toBe(false)
   })
 })
