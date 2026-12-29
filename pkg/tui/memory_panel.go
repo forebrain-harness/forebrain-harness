@@ -92,6 +92,12 @@ type memoryPanel struct {
 // form and the reset screen all run inside this one loop, the way the old
 // settings panel did. Esc backs out one level and closes from the list.
 func (s *rawSelector) SelectMemoryLibrary(lib MemoryLibrary) error {
+	if s.renderer != nil && !s.renderer.IsViewportMode() {
+		// A renderer that is not painting the viewport draws no panel: the loop
+		// would sit on the keyboard with nothing on screen, taking keys for a
+		// list the person cannot see.
+		return fmt.Errorf("/memories needs an interactive terminal to open its panel")
+	}
 	release, err := s.acquireComposerInput()
 	if err != nil {
 		return err
@@ -212,11 +218,13 @@ func (m *memoryPanel) listKey(key parsedKey) bool {
 func (m *memoryPanel) switchTab() {
 	m.tab = (m.tab + 1) % len(memoryTabScopes)
 	m.cursor = 0
+	m.notice, m.errMsg = "", ""
 }
 
 // activateListRow opens what the cursor stands on: a file's detail, or one of
 // the tail actions.
 func (m *memoryPanel) activateListRow(index int) {
+	m.notice, m.errMsg = "", ""
 	files := m.files[m.tab]
 	if index < len(files) {
 		m.openDetail(files[index])
@@ -357,7 +365,11 @@ func (m *memoryPanel) leaveEditor() {
 
 // saveEditor stores the editor's text: an existing file writes in place, a
 // new note takes the shared service's stamped path first. A refusal keeps the
-// editor and shows the reason inline.
+// editor and shows the reason inline, and a save that follows one drops that
+// reason. After a save the panel shows what the refreshed listing says about
+// the file, never the facts read before the write: a listing that cannot name
+// the saved file sends the panel back to the list with the listing's own
+// refusal instead of standing the old facts up as the file's.
 func (m *memoryPanel) saveEditor() {
 	content := []byte(string(m.value))
 	if m.editingRel == "" {
@@ -374,10 +386,17 @@ func (m *memoryPanel) saveEditor() {
 			m.errMsg = err.Error()
 			return
 		}
+		m.errMsg = ""
 		m.refresh()
 		m.screen = memoryScreenList
+		// The write landed, so the banner stands; a refresh that failed has
+		// its own error outrank it on screen (panelMessages).
 		m.notice = "Saved " + rel
-		m.cursor = m.indexOfFile(rel)
+		if idx := m.indexOfFile(rel); m.errMsg == "" && idx >= 0 {
+			m.cursor = idx
+		} else {
+			m.clampCursor()
+		}
 		m.value, m.caret = nil, 0
 		return
 	}
@@ -385,9 +404,19 @@ func (m *memoryPanel) saveEditor() {
 		m.errMsg = err.Error()
 		return
 	}
+	m.errMsg = ""
 	m.refresh()
-	m.notice = "Saved " + m.editingRel
-	m.openDetail(m.row)
+	if idx := m.indexOfFile(m.editingRel); m.errMsg == "" && idx >= 0 {
+		m.notice = "Saved " + m.editingRel
+		m.openDetail(m.files[m.tab][idx])
+		return
+	}
+	// The refreshed listing cannot name the saved file (a listing that failed
+	// left the old rows standing): go back to the list with the listing's own
+	// refusal instead of showing the facts read before the write as the
+	// file's now.
+	m.screen = memoryScreenList
+	m.clampCursor()
 }
 
 // indexOfFile is where a path sits in the active tab's listing, -1 when the
@@ -398,9 +427,12 @@ func (m *memoryPanel) indexOfFile(rel string) int {
 			return i
 		}
 	}
-	return 0
+	return -1
 }
 
+// newNoteKey runs one key through the new-note form: the title is text, so
+// every edit and every caret move counts runes the way the editor counts them,
+// and typing again drops the refusal the last Enter earned.
 func (m *memoryPanel) newNoteKey(key parsedKey) bool {
 	switch key.kind {
 	case rawKeyEscape, rawKeyCtrlC:
@@ -413,25 +445,49 @@ func (m *memoryPanel) newNoteKey(key parsedKey) bool {
 		m.errMsg = ""
 		m.openEditor("")
 	case rawKeyBackspace:
+		m.errMsg = ""
 		runes := []rune(m.noteTitle)
 		if m.caret > 0 {
 			m.noteTitle = string(runes[:m.caret-1]) + string(runes[m.caret:])
 			m.caret--
 		}
 	case rawKeyDelete:
+		m.errMsg = ""
 		runes := []rune(m.noteTitle)
 		if m.caret < len(runes) {
 			m.noteTitle = string(runes[:m.caret]) + string(runes[m.caret+1:])
 		}
+	case rawKeyLeft:
+		m.errMsg = ""
+		if m.caret > 0 {
+			m.caret--
+		}
+	case rawKeyRight:
+		m.errMsg = ""
+		if m.caret < len([]rune(m.noteTitle)) {
+			m.caret++
+		}
+	case rawKeyHome:
+		m.errMsg = ""
+		m.caret = 0
+	case rawKeyEnd:
+		m.errMsg = ""
+		m.caret = len([]rune(m.noteTitle))
 	case rawKeyPaste:
+		m.errMsg = ""
 		text := strings.ReplaceAll(key.text, "\n", " ")
-		m.noteTitle = m.noteTitle[:m.caret] + text + m.noteTitle[m.caret:]
+		runes := []rune(m.noteTitle)
+		m.noteTitle = string(runes[:m.caret]) + text + string(runes[m.caret:])
 		m.caret += len([]rune(text))
 	case rawKeyRune:
-		m.noteTitle = m.noteTitle[:m.caret] + string(key.r) + m.noteTitle[m.caret:]
+		m.errMsg = ""
+		runes := []rune(m.noteTitle)
+		m.noteTitle = string(runes[:m.caret]) + string(key.r) + string(runes[m.caret:])
 		m.caret++
 	case rawKeySpace:
-		m.noteTitle = m.noteTitle[:m.caret] + " " + m.noteTitle[m.caret:]
+		m.errMsg = ""
+		runes := []rune(m.noteTitle)
+		m.noteTitle = string(runes[:m.caret]) + " " + string(runes[m.caret:])
 		m.caret++
 	}
 	return false
@@ -559,6 +615,9 @@ func (m *memoryPanel) placeClick(line, col int) {
 	}
 	width, rows := m.sel.panelWidth(), m.sel.panelRows()
 	p := m.currentPanel()
+	if m.placeFieldClick(p, line, col) {
+		return
+	}
 	// The painted window: the panel paint path stores the laid-out body top
 	// back into the renderer's overlay scroll offset, and a wheel scroll moves
 	// that value and repaints, so while this panel is painted the value is
@@ -574,16 +633,7 @@ func (m *memoryPanel) placeClick(line, col int) {
 	// guessed.
 	follow := !trust && p.focusEnd > p.focusStart
 	layout := p.layout(width, rows, top, follow)
-	// The shift companion: a one-row window move tells the two hit kinds
-	// apart (see memoryClickAction). Where the clamp has no room upward it
-	// shifts down instead, and where the body fits at all every window is
-	// the same and nothing moves.
-	shift := 1
-	if top >= layout.maxTop {
-		shift = -1
-	}
-	shifted := p.layout(width, rows, top+shift, false).hits
-	action := memoryClickAction(layout.hits, shifted, line, col, trust)
+	action := memoryClickAction(p, layout.hits, line, col, trust)
 	if action == "" {
 		return
 	}
@@ -591,42 +641,58 @@ func (m *memoryPanel) placeClick(line, col int) {
 	m.render()
 }
 
+// placeFieldClick moves the caret onto the cell a click on the open form's
+// field bar landed on: the new-note title, or the editor line the field shows.
+// It reports whether the click was on the bar at all.
+func (m *memoryPanel) placeFieldClick(p slashPanel, line, col int) bool {
+	if p.field == nil || !m.sel.onFieldBar(p, line) {
+		return false
+	}
+	idx := caretIndexForClick(p.field.text, p.field.textCol(), col)
+	switch m.screen {
+	case memoryScreenNewNote:
+		m.caret = idx
+	case memoryScreenEditor:
+		m.caret = multilineLineStart(m.value, m.caret) + idx
+	default:
+		return false
+	}
+	return true
+}
+
 // memoryClickAction is the action of the laid-out hit the click landed on, or
 // "" when the cell shows no hit or shows only a body hit the window does not
 // vouch for.
 //
-// Two facts decide it. First, the window: a body hit is only the row the
-// paint showed at that line when the window it was resolved against is the
-// painted one (trust); on an unknown window a body hit is refused rather
-// than guessed. Second, the overlap: panelHitsAt drops the hits the scroll
-// took out above the window but not those left below it, so a body row the
-// window no longer shows can leave a stale hit beside a tail hit on the same
-// laid-out line — and the paint drew the tail row there. A tail hit keeps
-// its line under a one-row window shift while a body hit moves with the
-// window, so when candidates disagree, the hit that survives the shift is
-// the one on screen and wins.
-func memoryClickAction(painted, shifted []panelHit, line, col int, trust bool) string {
-	var first, stable panelHit
-	var hasFirst, hasStable bool
-	for _, hit := range painted {
+// Two facts decide it. First, the kind: a hit the panel marks past its body is
+// on the fixed tail, whose laid-out lines do not depend on the window, so it
+// always fires. Second, the window: a body hit is only the row the paint
+// showed at that line when the window it was resolved against is the painted
+// one (trust); on an unknown window a body hit is refused rather than
+// guessed. When a body hit and a tail hit cover the same cell, the tail hit
+// is the row the paint drew there and wins — inside a trusted window a body
+// row cannot reach a tail line.
+func memoryClickAction(p slashPanel, placed []panelHit, line, col int, trust bool) string {
+	tail := make(map[string]bool)
+	for _, hit := range p.hits {
+		if hit.line >= len(p.body) {
+			tail[hit.action] = true
+		}
+	}
+	body := ""
+	for _, hit := range placed {
 		if hit.line != line || col < hit.col || col >= hit.col+hit.width {
 			continue
 		}
-		if !hasFirst {
-			first, hasFirst = hit, true
+		if tail[hit.action] {
+			return hit.action
 		}
-		for _, moved := range shifted {
-			if moved.line == line && moved.action == hit.action && col >= moved.col && col < moved.col+moved.width {
-				stable, hasStable = hit, true
-				break
-			}
+		if body == "" {
+			body = hit.action
 		}
 	}
-	if hasStable {
-		return stable.action
-	}
-	if hasFirst && trust {
-		return first.action
+	if trust {
+		return body
 	}
 	return ""
 }
@@ -659,9 +725,10 @@ func (m *memoryPanel) fire(action string) {
 			m.screen = memoryScreenDetail
 		}
 	case "discard":
-		if arg == "keep" {
+		switch arg {
+		case "keep":
 			m.screen = memoryScreenEditor
-		} else {
+		case "discard":
 			m.confirmCursor = 1
 			m.value, m.caret = nil, 0
 			if m.editingRel != "" {
@@ -708,12 +775,15 @@ func (m *memoryPanel) currentPanel() slashPanel {
 
 // panelMessages is the notice and error line every screen opens its body
 // with: what just happened, or what went wrong, above the screen's own rows.
+// An error outranks a notice: the one line answers the screen's last action,
+// never two contradictory answers at once.
 func (m *memoryPanel) panelMessages(b *panelBuilder) {
-	if m.notice != "" {
-		b.text(panelIndent, m.notice, &panelOKStyle)
-	}
 	if m.errMsg != "" {
 		b.text(panelIndent, m.errMsg, &panelFailStyle)
+		return
+	}
+	if m.notice != "" {
+		b.text(panelIndent, m.notice, &panelOKStyle)
 	}
 }
 
@@ -741,13 +811,14 @@ func (m *memoryPanel) listPanel() slashPanel {
 				status:   memoryFormatUpdated(row.UpdatedAt),
 			}
 			b.addSelectable(selected, line)
+			b.hit(0, 4096, "open:"+strconv.Itoa(i))
 			if row.Preview != "" {
 				b.text(panelIndent, row.Preview, &panelHintStyle)
+				b.hit(0, 4096, "open:"+strconv.Itoa(i))
 				if selected {
 					b.focusEnd = len(b.body)
 				}
 			}
-			b.hit(0, 4096, "open:"+strconv.Itoa(i))
 		}
 	}
 	// The Actions region is the panel's fixed tail: never scrolled, never
@@ -962,11 +1033,12 @@ func (m *memoryPanel) resetPanel() slashPanel {
 		selected := i == m.resetCursor
 		line := panelLine{col: option.label, colWidth: displayLineWidth(option.label)}
 		b.addSelectable(selected, line)
+		b.hit(0, 4096, "reset-choose:"+strconv.Itoa(i))
 		b.text(panelIndent, option.desc, &panelHintStyle)
+		b.hit(0, 4096, "reset-choose:"+strconv.Itoa(i))
 		if selected {
 			b.focusEnd = len(b.body)
 		}
-		b.hit(0, 4096, "reset-choose:"+strconv.Itoa(i))
 	}
 	b.hint(memoryResetHint)
 	return b.panel()
@@ -1009,7 +1081,9 @@ func (m *memoryPanel) discardPanel() slashPanel {
 	b.title("Discard changes?")
 	m.panelMessages(b)
 	b.addSelectable(m.confirmCursor == 0, panelLine{text: "Keep editing"})
+	b.hit(0, 4096, "discard:keep")
 	b.addSelectable(m.confirmCursor == 1, panelLine{text: "Discard changes"})
+	b.hit(0, 4096, "discard:discard")
 	b.hint("enter to choose esc to keep editing")
 	return b.panel()
 }

@@ -1480,12 +1480,46 @@ func (s *ChatSession) memoryFileScope(scope string) (memory.FileScope, error) {
 	return memory.FileScope{}, fmt.Errorf("unknown memory scope")
 }
 
+// ListMemoryFiles answers the scope's whole listing, newest updated first: the
+// panel reads it as one list, so a scope holding more files than one page is
+// still served whole — the tab count and the rows come from the same answer,
+// and a file the count includes is never missing from the rows.
 func (s *ChatSession) ListMemoryFiles(scope string) (memory.FilePage, error) {
 	fileScope, err := s.memoryFileScope(scope)
 	if err != nil {
 		return memory.FilePage{}, err
 	}
-	return memoryFileService.List(fileScope, memory.FileListQuery{Page: 1, PageSize: memory.MemoryListMaxPage})
+	return listAllMemoryFiles(memoryFileService, fileScope)
+}
+
+// listAllMemoryFiles reads a scope's listing page by page until every row the
+// listing counts has been read. It stops when the listing serves a page other
+// than the one asked for (the scope shrank under the walk), when a page names
+// no row, or when the rows read meet the count the listing reported — so the
+// loop cannot run on forever against a changing directory.
+func listAllMemoryFiles(svc memory.FileService, fileScope memory.FileScope) (memory.FilePage, error) {
+	all := memory.FilePage{Page: 1}
+	for page := 1; ; page++ {
+		answer, err := svc.List(fileScope, memory.FileListQuery{
+			Page:     page,
+			PageSize: memory.MemoryListMaxPage,
+			Sort:     "updated",
+			Desc:     true,
+		})
+		if err != nil {
+			return memory.FilePage{}, err
+		}
+		if len(answer.Files) == 0 || answer.Page != page {
+			break
+		}
+		all.Files = append(all.Files, answer.Files...)
+		all.Total = answer.Total
+		if len(all.Files) >= answer.Total {
+			break
+		}
+	}
+	all.PageSize = len(all.Files)
+	return all, nil
 }
 
 func (s *ChatSession) ReadMemoryFile(scope, rel string) (memory.FileContent, error) {

@@ -61,12 +61,14 @@ type errNotAMemoryScope struct{}
 
 func (errNotAMemoryScope) Error() string { return "unknown memory scope" }
 
+// ListMemoryFiles mirrors the session's own answer: every page of the scope's
+// listing, newest updated first, the way ChatSession serves it.
 func (f *fakeMemoryLibrary) ListMemoryFiles(scope string) (memory.FilePage, error) {
 	fileScope, err := f.scope(scope)
 	if err != nil {
 		return memory.FilePage{}, err
 	}
-	return memory.FileService{}.List(fileScope, memory.FileListQuery{Page: 1, PageSize: memory.MemoryListMaxPage})
+	return listAllMemoryFiles(memory.FileService{}, fileScope)
 }
 
 func (f *fakeMemoryLibrary) ReadMemoryFile(scope, rel string) (memory.FileContent, error) {
@@ -545,9 +547,9 @@ func TestChatSessionResetMemoriesScopesNeverCross(t *testing.T) {
 }
 
 // memoryPanelClickFixture builds the scrolled-click scene: 60 project files
-// on disk (the listing serves its 50-row page), the panel over a
-// viewport-mode renderer whose overlay state says the paint showed the body
-// from top, at the test's pinned terminal size.
+// on disk (the listing serves every one of them across its pages), the panel
+// over a viewport-mode renderer whose overlay state says the paint showed the
+// body from top, at the test's pinned terminal size.
 func memoryPanelClickFixture(t *testing.T, top int) (*memoryPanel, *Renderer, func()) {
 	t.Helper()
 	setForcedTermSize(120, 40)
@@ -556,7 +558,7 @@ func memoryPanelClickFixture(t *testing.T, top int) (*memoryPanel, *Renderer, fu
 		writeMemoryTestFile(t, project, fmt.Sprintf("notes/file-%02d.md", i), fmt.Sprintf("body %d", i))
 	}
 	m := memoryPanelWithLibrary(t, lib)
-	require.Len(t, m.files[0], memory.MemoryListMaxPage)
+	require.Len(t, m.files[0], 60, "a scope past one page is listed whole: every file is reachable")
 	renderer := NewRenderer(&strings.Builder{}, &strings.Builder{})
 	renderer.viewportMode = true
 	renderer.overlayActive = true
@@ -637,4 +639,466 @@ func TestMemoriesPanelClickOnTailStaysExactWhenScrolled(t *testing.T) {
 
 	m.placeClick(hitLine, hitCol)
 	require.Equal(t, memoryScreenNewNote, m.screen, "the tail hit is exact whatever the body window is")
+}
+
+// --- plan 616: the /memories panel's title input, listing, hits, field and
+// --- message state ---------------------------------------------------------
+
+// failingListLibrary is the fake library with a listing that can be made to
+// fail while every other call still reads and writes the real temporary
+// library: the scene of a save whose refresh cannot read the listing back.
+type failingListLibrary struct {
+	*fakeMemoryLibrary
+	fail bool
+}
+
+func (f *failingListLibrary) ListMemoryFiles(scope string) (memory.FilePage, error) {
+	if f.fail {
+		return memory.FilePage{}, fmt.Errorf("listing unavailable")
+	}
+	return f.fakeMemoryLibrary.ListMemoryFiles(scope)
+}
+
+// memoryPanelWithFailingList opens the panel over that library and hands back
+// the switch that makes the next listing call fail.
+func memoryPanelWithFailingList(t *testing.T, lib *fakeMemoryLibrary) (*memoryPanel, *failingListLibrary) {
+	t.Helper()
+	failer := &failingListLibrary{fakeMemoryLibrary: lib}
+	m := &memoryPanel{lib: failer}
+	m.refresh()
+	return m, failer
+}
+
+// TestMemoriesPanelNewNoteTitleEditsAndMovesByRune pins the note title as
+// text: typing, pasting and the arrow/home/end keys work in runes, so a title
+// written in Chinese stays whole and the caret names the rune it was moved to.
+func TestMemoriesPanelNewNoteTitleEditsAndMovesByRune(t *testing.T) {
+	lib, _, _ := newFakeMemoryLibrary(t)
+	m := memoryPanelWithLibrary(t, lib)
+	m.screen = memoryScreenNewNote
+	press := func(k parsedKey) { m.newNoteKey(k) }
+	runeKey := func(r rune) parsedKey { return parsedKey{kind: rawKeyRune, r: r} }
+
+	press(runeKey('部'))
+	press(runeKey('署'))
+	require.Equal(t, "部署", m.noteTitle, "a title typed in Chinese stays valid text")
+	require.Equal(t, 2, m.caret)
+
+	press(parsedKey{kind: rawKeyLeft})
+	require.Equal(t, 1, m.caret)
+	press(runeKey('中'))
+	require.Equal(t, "部中署", m.noteTitle, "a rune inserted mid-title splits it by rune, not by byte")
+	require.Equal(t, 2, m.caret)
+
+	press(parsedKey{kind: rawKeyHome})
+	require.Equal(t, 0, m.caret)
+	press(runeKey('「'))
+	require.Equal(t, "「部中署", m.noteTitle)
+	require.Equal(t, 1, m.caret)
+
+	press(parsedKey{kind: rawKeyEnd})
+	require.Equal(t, 4, m.caret)
+	press(parsedKey{kind: rawKeyPaste, text: "终\n"})
+	require.Equal(t, "「部中署终 ", m.noteTitle, "a pasted newline becomes a space in the single-line title")
+	require.Equal(t, 6, m.caret)
+
+	press(parsedKey{kind: rawKeyLeft})
+	press(parsedKey{kind: rawKeyBackspace})
+	require.Equal(t, "「部中署 ", m.noteTitle)
+	require.Equal(t, 4, m.caret)
+
+	press(parsedKey{kind: rawKeyRight})
+	require.Equal(t, 5, m.caret, "→ moves one rune and stops at the end of the title")
+}
+
+// TestMemoriesPanelNewNoteTitleTypingClearsRefusal pins the refused-title line:
+// it answers the Enter that was refused, and typing again takes it away.
+func TestMemoriesPanelNewNoteTitleTypingClearsRefusal(t *testing.T) {
+	lib, _, _ := newFakeMemoryLibrary(t)
+	m := memoryPanelWithLibrary(t, lib)
+	m.screen = memoryScreenNewNote
+	m.newNoteKey(parsedKey{kind: rawKeyEnter})
+	require.Equal(t, "Enter a title.", m.errMsg)
+	require.Equal(t, memoryScreenNewNote, m.screen, "an empty title keeps the form open")
+
+	m.newNoteKey(parsedKey{kind: rawKeyRune, r: 'a'})
+	require.Empty(t, m.errMsg, "typing again drops the refusal the last Enter earned")
+	require.Equal(t, "a", m.noteTitle)
+}
+
+// TestChatSessionListMemoryFilesServesEveryPageNewestFirst drives the session's
+// own list answer over a real scope holding more files than one page: every
+// file is served, newest updated first, so the panel's tab count and its rows
+// can never disagree and a brand-new file is never missing from the answer.
+func TestChatSessionListMemoryFilesServesEveryPageNewestFirst(t *testing.T) {
+	home := t.TempDir()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := memory.NewStore(db, "main")
+	const projectKey = "-Test-memlist"
+	runner := &run.Runner{Deps: &run.Deps{Home: home, WorkspaceRoot: filepath.Join(home, "workspace"), ProjectKey: projectKey}}
+	session := sessionEnv{Home: home, SQL: db, MemoryStore: store, Runner: runner}.session()
+
+	roots, err := memory.ResolveRootsForAgent(strings.TrimSpace(runner.StateRoot()))
+	require.NoError(t, err)
+	projectRoot := roots.Scope(memory.Scope{Kind: memory.ScopeProject, Key: projectKey})
+
+	const count = 60
+	base := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	for i := 0; i < count; i++ {
+		name := fmt.Sprintf("n-%02d.md", i)
+		rel := "notes/" + name
+		writeMemoryTestFile(t, projectRoot, rel, fmt.Sprintf("body %d", i))
+		when := base.Add(time.Duration(i) * time.Minute)
+		require.NoError(t, os.Chtimes(filepath.Join(projectRoot.MemoryRoot, "notes", name), when, when))
+	}
+
+	page, err := session.ListMemoryFiles(memoryScopeProject)
+	require.NoError(t, err)
+	require.Equal(t, count, page.Total)
+	require.Len(t, page.Files, count, "a scope past one page is still served whole")
+	seen := make(map[string]bool, count)
+	for i, row := range page.Files {
+		require.False(t, seen[row.Path], "row %d repeats %s", i, row.Path)
+		seen[row.Path] = true
+	}
+	require.Equal(t, "notes/n-59.md", page.Files[0].Path, "the newest updated file leads the listing")
+	require.Equal(t, "notes/n-00.md", page.Files[count-1].Path, "the oldest updated file closes it")
+	require.Equal(t, "body 59", page.Files[0].Preview, "the first page's rows carry their previews")
+	require.Equal(t, "body 9", page.Files[50].Preview, "the second page's rows carry theirs too")
+}
+
+// TestMemoriesPanelListServesEveryFileAndNewNoteLandsOnCursor pins what the
+// panel does with a scope larger than one page: the listing serves every file
+// newest first, a path the listing does not carry answers -1, and a note saved
+// through the panel leaves the cursor on the note itself rather than on some
+// older file's row.
+func TestMemoriesPanelListServesEveryFileAndNewNoteLandsOnCursor(t *testing.T) {
+	lib, _, project := newFakeMemoryLibrary(t)
+	base := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	for i := 0; i < 60; i++ {
+		name := fmt.Sprintf("n-%02d.md", i)
+		rel := "notes/" + name
+		writeMemoryTestFile(t, project, rel, fmt.Sprintf("body %d", i))
+		when := base.Add(time.Duration(i) * time.Minute)
+		require.NoError(t, os.Chtimes(filepath.Join(project.MemoryRoot, "notes", name), when, when))
+	}
+	m := memoryPanelWithLibrary(t, lib)
+	require.Len(t, m.files[0], 60, "every file in the scope is reachable in the list")
+	require.Equal(t, 60, m.counts[0])
+	require.Equal(t, "notes/n-59.md", m.files[0][0].Path, "the newest updated file leads the listing")
+	require.Equal(t, -1, m.indexOfFile("notes/not-in-the-listing.md"))
+
+	m.screen = memoryScreenEditor
+	m.editingRel = ""
+	m.noteTitle = "Deploy freeze"
+	m.value = []rune("remember the freeze")
+	m.caret = len(m.value)
+	m.saveEditor()
+	require.Equal(t, memoryScreenList, m.screen)
+	require.Len(t, lib.notePaths, 1)
+	rel := lib.notePaths[0]
+	require.Equal(t, "Saved "+rel, m.notice)
+	require.Equal(t, 0, m.cursor, "the cursor sits on the note just saved")
+	require.Equal(t, rel, m.files[0][m.cursor].Path)
+	require.Equal(t, 61, m.counts[0])
+}
+
+// TestMemoriesPanelListHitsCoverLabelAndPreview pins each file row's whole area
+// as one click target: the label line and the preview line under it both open
+// the same file, and a row without a preview still has its label clickable.
+func TestMemoriesPanelListHitsCoverLabelAndPreview(t *testing.T) {
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "# project prefs")
+	writeMemoryTestFile(t, project, "notes/quiet.md", "")
+	m := memoryPanelWithLibrary(t, lib)
+
+	p := m.listPanel()
+	previewRows := 0
+	for i, row := range m.files[m.tab] {
+		action := "open:" + strconv.Itoa(i)
+		var hitLines []int
+		for _, hit := range p.hits {
+			if hit.action == action {
+				hitLines = append(hitLines, hit.line)
+			}
+		}
+		require.NotEmpty(t, hitLines, "row %s has a click region", row.Path)
+		require.Contains(t, p.body[hitLines[0]].col, memoryShortPath(row.Path), "the label row is the first region")
+		if row.Preview == "" {
+			require.Len(t, hitLines, 1, "row %s has only its label line", row.Path)
+			continue
+		}
+		previewRows++
+		require.Len(t, hitLines, 2, "row %s: the label and its preview are both regions", row.Path)
+		require.Equal(t, row.Preview, p.body[hitLines[1]].text)
+	}
+	require.Equal(t, 1, previewRows, "the core file carries a preview; the empty note does not")
+
+	// Clicking an open region opens that file.
+	m.fire("open:0")
+	require.Equal(t, memoryScreenDetail, m.screen)
+	require.Equal(t, m.files[m.tab][0].Path, m.row.Path)
+}
+
+// TestMemoriesPanelResetHitsCoverLabelAndDesc pins each reset option as one
+// click target: its label and its description both choose that option, and the
+// choice resets exactly the scope the row names.
+func TestMemoriesPanelResetHitsCoverLabelAndDesc(t *testing.T) {
+	lib, global, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "# project")
+	writeMemoryTestFile(t, global, "MEMORY.md", "# global")
+	m := memoryPanelWithLibrary(t, lib)
+	m.screen = memoryScreenReset
+	m.resetCursor = 0
+
+	p := m.resetPanel()
+	options := m.memoryResetOptions()
+	for i, option := range options {
+		action := "reset-choose:" + strconv.Itoa(i)
+		var hitLines []int
+		for _, hit := range p.hits {
+			if hit.action == action {
+				hitLines = append(hitLines, hit.line)
+			}
+		}
+		require.Len(t, hitLines, 2, "option %q: label and description are both clickable", option.label)
+		require.Contains(t, p.body[hitLines[0]].col, option.label)
+		require.Equal(t, option.desc, p.body[hitLines[1]].text)
+	}
+
+	// Choosing by click resets exactly the scope the row names and leaves the
+	// other scope standing.
+	m.fire("reset-choose:" + strconv.Itoa(1))
+	require.Equal(t, []string{memoryScopeGlobal}, lib.resets)
+	require.Equal(t, memoryScreenList, m.screen)
+	require.Equal(t, "Global memory reset.", m.notice)
+	content, err := lib.ReadMemoryFile(memoryScopeProject, "MEMORY.md")
+	require.NoError(t, err)
+	require.Equal(t, "# project", content.Content)
+}
+
+// TestMemoriesPanelDiscardHitsChooseTheRowTheyName pins the discard question as
+// clickable: Keep editing returns to the editor with the draft intact, and
+// Discard changes drops the draft the way Enter on it does.
+func TestMemoriesPanelDiscardHitsChooseTheRowTheyName(t *testing.T) {
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "before")
+	m := memoryPanelWithLibrary(t, lib)
+	m.openDetail(m.files[0][0])
+	m.fireDetailAction("Edit")
+	m.value = []rune("before-x")
+	m.caret = len(m.value)
+	m.editorKey(parsedKey{kind: rawKeyEscape})
+	require.Equal(t, memoryScreenDiscard, m.screen)
+
+	p := m.discardPanel()
+	require.Len(t, p.body, 2)
+	require.Equal(t, "Keep editing", p.body[0].text)
+	require.Equal(t, "Discard changes", p.body[1].text)
+	hits := map[string]int{}
+	for _, hit := range p.hits {
+		hits[hit.action] = hit.line
+	}
+	keepLine, keepOK := hits["discard:keep"]
+	require.True(t, keepOK, "Keep editing carries its own click region")
+	require.Equal(t, 0, keepLine)
+	discardLine, discardOK := hits["discard:discard"]
+	require.True(t, discardOK, "Discard changes carries its own click region")
+	require.Equal(t, 1, discardLine)
+
+	m.fire("discard:keep")
+	require.Equal(t, memoryScreenEditor, m.screen)
+	require.Equal(t, "before-x", string(m.value), "keeping the draft leaves the editor's text alone")
+
+	m.editorKey(parsedKey{kind: rawKeyEscape})
+	require.Equal(t, memoryScreenDiscard, m.screen)
+	m.fire("discard:discard")
+	require.Equal(t, memoryScreenDetail, m.screen)
+	require.Empty(t, m.value)
+}
+
+// TestMemoriesPanelDiscardUnknownActionLeavesTheQuestionOpen pins the discard
+// screen's only two outcomes: a region naming anything else does nothing.
+func TestMemoriesPanelDiscardUnknownActionLeavesTheQuestionOpen(t *testing.T) {
+	m := &memoryPanel{screen: memoryScreenDiscard, confirmCursor: 0, editingRel: "MEMORY.md", value: []rune("draft")}
+	m.fire("discard:elsewhere")
+	require.Equal(t, memoryScreenDiscard, m.screen)
+	require.Equal(t, 0, m.confirmCursor)
+	require.Equal(t, "draft", string(m.value))
+}
+
+// TestMemoriesPanelFieldClickPlacesCaret pins the form's field as a text field:
+// a click on its bar puts the caret on the rune the clicked cell shows, on the
+// new-note title and inside the editor's line.
+func TestMemoriesPanelFieldClickPlacesCaret(t *testing.T) {
+	setForcedTermSize(120, 40)
+	defer setForcedTermSize(0, 0)
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "alpha\nbeta\ngamma")
+	m := memoryPanelWithLibrary(t, lib)
+	renderer := NewRenderer(&strings.Builder{}, &strings.Builder{})
+	renderer.viewportMode = true
+	renderer.overlayActive = true
+	m.sel = &rawSelector{renderer: renderer, mu: renderer.Mu(), composer: renderer}
+
+	// The new-note title: the cell of the second rune puts the caret before it.
+	m.screen = memoryScreenNewNote
+	m.noteTitle = "部署计划"
+	m.caret = 0
+	panel := m.currentPanel()
+	require.NotNil(t, panel.field)
+	textRow := panel.fieldRow(m.sel.panelWidth(), m.sel.panelRows())
+	require.GreaterOrEqual(t, textRow, 0)
+	m.placeClick(textRow, panel.field.textCol()+2)
+	require.Equal(t, 1, m.caret, "the click on the second rune's first cell places the caret before it")
+	m.placeClick(textRow, panel.field.textCol())
+	require.Equal(t, 0, m.caret, "the first cell puts the caret at the start of the title")
+
+	// The editor: the field shows the caret's line, so the click moves the
+	// caret inside that line.
+	m.screen = memoryScreenEditor
+	m.value = []rune("alpha\nbeta\ngamma")
+	m.caret = len(m.value)
+	m.baseline = string(m.value)
+	m.editingRel = "MEMORY.md"
+	panel = m.currentPanel()
+	require.NotNil(t, panel.field)
+	require.Equal(t, "gamma", string(panel.field.text))
+	textRow = panel.fieldRow(m.sel.panelWidth(), m.sel.panelRows())
+	lineStart := multilineLineStart(m.value, m.caret)
+	m.placeClick(textRow, panel.field.textCol()+3)
+	require.Equal(t, lineStart+3, m.caret, "the click lands on the fourth rune of the line the field shows")
+	m.placeClick(textRow, panel.field.textCol()+100)
+	require.Equal(t, multilineLineEnd(m.value, m.caret), m.caret, "a click past the text puts the caret at the line's end")
+}
+
+// TestMemoriesPanelSaveRefreshesTheDetailFacts pins the detail screen after a
+// save: the size and updated time it shows are the file's now, not the facts
+// read before the write.
+func TestMemoriesPanelSaveRefreshesTheDetailFacts(t *testing.T) {
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "before")
+	old := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(filepath.Join(project.MemoryRoot, "MEMORY.md"), old, old))
+
+	m := memoryPanelWithLibrary(t, lib)
+	m.openDetail(m.files[0][0])
+	require.Equal(t, int64(len("before")), m.row.SizeBytes)
+	require.Equal(t, old.Unix(), m.row.UpdatedAt)
+
+	m.fireDetailAction("Edit")
+	m.value = []rune("before and after")
+	m.caret = len(m.value)
+	m.saveEditor()
+	require.Equal(t, memoryScreenDetail, m.screen)
+	require.Equal(t, "Saved MEMORY.md", m.notice)
+	require.Equal(t, int64(len("before and after")), m.row.SizeBytes, "the detail shows the size the file has now")
+	require.Equal(t, "before and after", m.content)
+	require.Greater(t, m.row.UpdatedAt, old.Unix(), "the detail shows the time the file was saved")
+
+	// A listing that cannot be read back after the write leaves the rows read
+	// before it standing: the panel goes back to the list with the listing's
+	// own refusal instead of showing those stale facts as the file's now.
+	lib2, _, project2 := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project2, "MEMORY.md", "before")
+	m2, failer := memoryPanelWithFailingList(t, lib2)
+	m2.openDetail(m2.files[0][0])
+	require.Equal(t, int64(len("before")), m2.row.SizeBytes)
+	m2.fireDetailAction("Edit")
+	m2.value = []rune("before and after")
+	m2.caret = len(m2.value)
+	failer.fail = true
+	m2.saveEditor()
+	failer.fail = false
+	require.Equal(t, memoryScreenList, m2.screen, "an unread listing sends the save back to the list, not the detail")
+	require.Equal(t, "listing unavailable", m2.errMsg, "the listing's own refusal stands")
+	require.Empty(t, m2.notice, "no saved banner over a listing the panel could not read back")
+	require.Equal(t, int64(len("before")), m2.row.SizeBytes, "the detail facts are not the stale ones read before the write")
+}
+
+// TestMemoriesPanelMessagesBelongToTheScreenThatSetThem pins the panel's two
+// message lines: a saved banner is dropped when the person opens another file
+// or changes tab, and an error never shares the screen with a stale notice.
+func TestMemoriesPanelMessagesBelongToTheScreenThatSetThem(t *testing.T) {
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "# project")
+	writeMemoryTestFile(t, project, "notes/one.md", "one")
+	writeMemoryTestFile(t, project, "notes/two.md", "two")
+	m := memoryPanelWithLibrary(t, lib)
+
+	// A notice set on one file does not follow the person to another.
+	m.notice = "Saved MEMORY.md"
+	m.activateListRow(m.indexOfFile("notes/one.md"))
+	require.Equal(t, memoryScreenDetail, m.screen)
+	require.Empty(t, m.notice, "opening another file drops the previous file's notice")
+
+	// Switching tab drops the notice too: a banner about one scope's file has
+	// nothing to say about the other scope.
+	m.screen = memoryScreenList
+	m.notice = "Saved notes/one.md"
+	m.switchTab()
+	require.Empty(t, m.notice)
+	require.Equal(t, 0, m.cursor)
+
+	// An error outranks a stale notice: the body carries the failure and never
+	// the old success line beside it.
+	m.notice = "Saved MEMORY.md"
+	m.errMsg = "file not found"
+	m.screen = memoryScreenList
+	b := newPanelBuilder()
+	m.panelMessages(b)
+	require.Len(t, b.body, 1)
+	require.Equal(t, "file not found", b.body[0].text)
+
+	// A refused save leaves its reason standing; the save that follows takes
+	// the reason away, so the list shows the new banner alone.
+	lib2, _, _ := newFakeMemoryLibrary(t)
+	m2 := memoryPanelWithLibrary(t, lib2)
+	m2.screen = memoryScreenNewNote
+	m2.noteTitle = "Deploy freeze"
+	m2.saveEditor()
+	require.Equal(t, "Write some content.", m2.errMsg)
+	require.Equal(t, memoryScreenNewNote, m2.screen)
+	m2.value = []rune("ok")
+	m2.caret = len(m2.value)
+	m2.saveEditor()
+	require.Equal(t, memoryScreenList, m2.screen)
+	require.Empty(t, m2.errMsg, "the save that follows a refusal drops the refusal")
+	require.Len(t, lib2.notePaths, 1)
+	rel := lib2.notePaths[0]
+	require.Equal(t, "Saved "+rel, m2.notice)
+	require.Equal(t, 0, m2.cursor, "the cursor sits on the note just saved")
+	require.Equal(t, rel, m2.files[0][m2.cursor].Path)
+	b2 := newPanelBuilder()
+	m2.panelMessages(b2)
+	require.Len(t, b2.body, 1)
+	require.Equal(t, "Saved "+rel, b2.body[0].text, "the new banner is not hidden by the refusal it replaced")
+}
+
+// TestMemoriesPanelNeedsInteractiveTerminalWhenNotViewport pins the panel's
+// guard against a renderer that paints no viewport: with nothing on screen the
+// input loop would take keys for a list the person cannot see, so the panel
+// refuses before it reads and before it touches the library.
+func TestMemoriesPanelNeedsInteractiveTerminalWhenNotViewport(t *testing.T) {
+	lib, _, project := newFakeMemoryLibrary(t)
+	writeMemoryTestFile(t, project, "MEMORY.md", "# project")
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, r.Close())
+	renderer := NewRenderer(&strings.Builder{}, &strings.Builder{})
+	sel := newRawSelector(r, renderer)
+	require.False(t, renderer.IsViewportMode(), "a bare renderer is not in viewport mode")
+
+	err = sel.SelectMemoryLibrary(lib)
+	require.Error(t, err)
+	require.Equal(t, "/memories needs an interactive terminal to open its panel", err.Error())
+
+	content, readErr := lib.ReadMemoryFile(memoryScopeProject, "MEMORY.md")
+	require.NoError(t, readErr)
+	require.Equal(t, "# project", content.Content, "the refused panel never touched the library")
+	require.Empty(t, lib.resets)
 }
