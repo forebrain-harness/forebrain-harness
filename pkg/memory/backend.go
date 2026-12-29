@@ -49,10 +49,10 @@ type Backend struct {
 	index  *searchIndex
 }
 
-// WithSearchIndex returns a copy of b whose searches also consult the FTS5
-// index in db: lines that share a term with a query become candidates, and
-// every result is ordered by its bm25 relevance instead of by path. A Backend
-// without one still searches — by exact substring alone, in path order.
+// WithSearchIndex returns a copy of b whose searches consult the FTS5 index
+// in db: lines that share a term with a query become candidates, and every
+// result is ordered by its bm25 relevance instead of by path. Without an
+// index a search cannot run at all and answers with an error saying so.
 func (b Backend) WithSearchIndex(db *sql.DB) Backend {
 	b.index = newSearchIndex(db)
 	return b
@@ -79,10 +79,12 @@ func NewScoped(projectRoot, globalRoot string) Backend {
 
 // route resolves which physical root a request path belongs to. A path equal
 // to a mount's prefix, or prefixed with "<prefix>/", routes to that mount with
-// the prefix stripped; everything else — including a nil or blank path, which
-// means "the root itself" — stays on the primary root. mounted is false for
-// the primary-root case, which callers use to know a response path needs no
-// prefix stitched back on.
+// the prefix stripped; so does an absolute path naming the mount's own root or
+// anything under it, which the memory instructions allow the model to copy out
+// of the layout verbatim. Everything else — including a nil or blank path,
+// which means "the root itself" — stays on the primary root. mounted is false
+// for the primary-root case, which callers use to know a response path needs
+// no prefix stitched back on.
 func (b Backend) route(path *string) (target Backend, routed *string, prefix string, mounted bool) {
 	if path == nil {
 		return b, path, "", false
@@ -95,6 +97,11 @@ func (b Backend) route(path *string) (target Backend, routed *string, prefix str
 		}
 		if rest, ok := strings.CutPrefix(trimmed, m.prefix+"/"); ok {
 			return b.mountBackend(m.root), &rest, m.prefix, true
+		}
+		if filepath.IsAbs(filepath.FromSlash(trimmed)) {
+			if rel, ok := rootRelative(m.root, filepath.FromSlash(trimmed)); ok {
+				return b.mountBackend(m.root), &rel, m.prefix, true
+			}
 		}
 	}
 	return b, path, "", false
@@ -284,11 +291,13 @@ func (b Backend) resolve(path *string) (string, error) {
 	return current, nil
 }
 
-// List routes to the primary root or, for a "global"-prefixed path, to the
-// global mount. Listing the primary root itself (path nil or blank) appends a
-// synthetic "global" directory entry when a mount is configured, so the model
-// can discover the cross-project scope by listing rather than only from the
-// prose that describes it.
+// List routes to the primary root or, for a "global"-prefixed path or an
+// absolute path inside the global mount root, to the global mount. Listing
+// the primary root itself includes a synthetic "global" directory entry when
+// a mount is configured, so the model can discover the cross-project scope by
+// listing rather than only from the prose that describes it. The entry takes
+// its place in the listing before the cursor pages it, so a page never carries
+// more than max_results entries and the entry appears on exactly one page.
 func (b Backend) List(request ListRequest) (ListResponse, error) {
 	original := request.Path
 	target, routed, prefix, mounted := b.route(request.Path)
@@ -301,11 +310,6 @@ func (b Backend) List(request ListRequest) (ListResponse, error) {
 		for i := range response.Entries {
 			response.Entries[i].Path = joinDisplay(prefix, response.Entries[i].Path)
 		}
-	} else if len(b.mounts) > 0 && (original == nil || strings.TrimSpace(*original) == "") {
-		for _, m := range b.mounts {
-			response.Entries = append(response.Entries, Entry{Path: m.prefix, EntryType: EntryDirectory})
-		}
-		sort.Slice(response.Entries, func(i, j int) bool { return response.Entries[i].Path < response.Entries[j].Path })
 	}
 	response.Path = original
 	return response, nil
@@ -340,7 +344,7 @@ func (b Backend) list(request ListRequest) (ListResponse, error) {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return ListResponse{}, fmt.Errorf("path '%s' must not be a symlink", displayPath(b.Root, path))
 	}
-	var entries []Entry
+	entries := make([]Entry, 0)
 	if info.Mode().IsRegular() {
 		if rel := displayPath(b.Root, path); isMemoryFile(rel) {
 			entries = []Entry{{Path: rel, EntryType: EntryFile}}
@@ -368,6 +372,16 @@ func (b Backend) list(request ListRequest) (ListResponse, error) {
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	}
+	// A mount is a directory of the primary root even though its files live
+	// elsewhere on disk, so listing the root itself has to offer it. It joins
+	// the entries here rather than after the page is cut, or it would slip
+	// past max_results and be repeated on every page.
+	if path == b.Root && len(b.mounts) > 0 {
+		for _, m := range b.mounts {
+			entries = append(entries, Entry{Path: m.prefix, EntryType: EntryDirectory})
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	}
 	if startIndex > len(entries) {
 		return ListResponse{}, fmt.Errorf("cursor '%d' exceeds result count", startIndex)
 	}
@@ -380,8 +394,8 @@ func (b Backend) list(request ListRequest) (ListResponse, error) {
 	return ListResponse{Path: request.Path, Entries: entries[startIndex:end], NextCursor: next, Truncated: next != nil}, nil
 }
 
-// Read routes to the primary root or, for a "global"-prefixed path, to the
-// global mount.
+// Read routes to the primary root or, for a "global"-prefixed path or an
+// absolute path inside the global mount root, to the global mount.
 func (b Backend) Read(request ReadRequest) (ReadResponse, error) {
 	pathValue := request.Path
 	target, routed, prefix, mounted := b.route(&pathValue)
@@ -448,11 +462,11 @@ func (b Backend) read(request ReadRequest) (ReadResponse, error) {
 	return ReadResponse{Path: request.Path, StartLineNumber: request.LineOffset, Content: truncatedText, Truncated: end < len(content) || truncatedText != selected}, nil
 }
 
-// Search routes to the primary root or, for a "global"-prefixed path, to the
-// global mount. An omitted path searches only the primary root: reaching the
-// global scope always requires the explicit "global" (or "global/...") path,
-// so a broad, unscoped search never silently pulls another scope's content
-// into the results.
+// Search routes to the primary root or, for a "global"-prefixed path or an
+// absolute path inside the global mount root, to the global mount. An omitted
+// path searches only the primary root: reaching the global scope always
+// requires the explicit "global" (or "global/...") path, so a broad, unscoped
+// search never silently pulls another scope's content into the results.
 func (b Backend) Search(request SearchRequest) (SearchResponse, error) {
 	original := request.Path
 	target, routed, prefix, mounted := b.route(request.Path)
@@ -516,7 +530,11 @@ func (b Backend) search(request SearchRequest) (SearchResponse, error) {
 	// It also reads every file exactly once, and those same bytes are what the
 	// index is refreshed from, so the index can never describe a version of a
 	// file this search is not looking at.
-	scope := displayPath(b.Root, start)
+	// The walk below reports each file under its on-disk spelling, so the
+	// scope has to be spelled the same way: on a case-insensitive filesystem a
+	// caller's "memory.md" resolves to "MEMORY.md", and a scope built from the
+	// caller's spelling would filter every match out.
+	scope := displayPath(b.Root, canonicalMemoryPath(b.Root, start))
 	var files []indexedFile
 	err = filepath.WalkDir(b.Root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -581,7 +599,7 @@ func (b Backend) search(request SearchRequest) (SearchResponse, error) {
 	// Each engine scores on its own scale, so each engine has its own floor;
 	// the row sets they keep are the same (plan 212 §2.4).
 	floor := minIndexRelevance(dbx.DialectOf(b.index.db))
-	var matches []SearchMatch
+	matches := make([]SearchMatch, 0)
 	for _, file := range files {
 		if !withinScope(file.path, scope) {
 			continue
@@ -630,7 +648,9 @@ const (
 // AddAdHocNote writes a note to the requested scope and returns the
 // memories-root-relative path of the created note. A global-scope note comes
 // back prefixed with "global/" so it reads straight back through the same
-// Backend, exactly like any other mounted path.
+// Backend, exactly like any other mounted path. An existing note is never
+// overwritten: a name already taken by a different note takes a -2, -3, …
+// suffix and the returned path is the name the note actually landed on.
 func (b Backend) AddAdHocNote(scope AddAdHocNoteScope, filename, note string) (string, error) {
 	target := b
 	prefix := ""
@@ -662,6 +682,35 @@ func (b Backend) AddAdHocNote(scope AddAdHocNoteScope, filename, note string) (s
 	return joinDisplay(prefix, path), nil
 }
 
+// maxAdHocNoteAttempts bounds the -2, -3, … suffixes a new ad-hoc note tries
+// before giving up, so a directory whose colliding names are all taken fails
+// with an error instead of looping forever.
+const maxAdHocNoteAttempts = 100
+
+// adHocNoteCandidate is the filename attempt n stores an ad-hoc note under:
+// the first attempt keeps the stamped name, and each later one takes a -2,
+// -3, … suffix, the slug shrinking the way NewNoteRelPath shrinks its own so
+// the 80-byte slug ceiling holds. The stamp and the hyphen after it are the
+// first 20 bytes of the stem.
+func adHocNoteCandidate(filename string, attempt int) string {
+	if attempt <= 1 {
+		return filename
+	}
+	stem := strings.TrimSuffix(filename, ".md")
+	suffix := "-" + strconv.Itoa(attempt)
+	room := 80 - len(suffix)
+	slug := stem[20:]
+	if len(slug) > room {
+		slug = strings.TrimRight(slug[:room], "-")
+	}
+	return stem[:20] + slug + suffix + ".md"
+}
+
+// addAdHocNote writes a new note file, never replacing an existing one. A
+// name already taken either holds this same note — the write is a retry, and
+// the collision is refused exactly as it always was — or holds a different
+// note, which moves on to the next -2, -3, … candidate so the second memory
+// is kept instead of lost to the name.
 func (b Backend) addAdHocNote(filename, note string) (string, error) {
 	if err := validateNoteFilename(filename); err != nil {
 		return "", err
@@ -691,25 +740,45 @@ func (b Backend) addAdHocNote(filename, note string) (string, error) {
 	if err := ensureDirectory(dir); err != nil {
 		return "", err
 	}
-	file, err := os.OpenFile(filepath.Join(dir, filename), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, fs.ErrExist) {
-		return "", fmt.Errorf("ad-hoc note '%s' already exists", filename)
-	}
-	if err != nil {
-		return "", fmt.Errorf("I/O error while reading memories: %w", err)
+	// O_EXCL is the whole safety of a new note: the name that is free is the
+	// one this call created, so two writers in the same second never share or
+	// overwrite a file. A taken name is read back — the note is written
+	// verbatim, so a file holding these exact bytes is this same note already
+	// stored and is refused the way a collision always was; different bytes
+	// are a different note and move on to the next candidate.
+	var file *os.File
+	stored := ""
+	for attempt := 1; ; attempt++ {
+		if attempt > maxAdHocNoteAttempts {
+			return "", fmt.Errorf("ad-hoc note '%s' has too many same-name notes", filename)
+		}
+		candidate := adHocNoteCandidate(filename, attempt)
+		opened, openErr := os.OpenFile(filepath.Join(dir, candidate), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(openErr, fs.ErrExist) {
+			existing, readErr := os.ReadFile(filepath.Join(dir, candidate))
+			if readErr != nil || string(existing) == note {
+				return "", fmt.Errorf("ad-hoc note '%s' already exists", candidate)
+			}
+			continue
+		}
+		if openErr != nil {
+			return "", fmt.Errorf("I/O error while reading memories: %w", openErr)
+		}
+		file = opened
+		stored = candidate
+		break
 	}
 	// The returned path is a promise that the note is readable, so the write
 	// must be fully flushed before it is made: a deferred Close would drop the
 	// error that a full or networked filesystem only reports there. Remove the
-	// stub on failure so a retry with the same filename is not rejected as a
-	// duplicate.
+	// stub on failure so the name is free again for the next attempt.
 	name := file.Name()
 	writeErr := writeAndClose(file, note)
 	if writeErr != nil {
 		_ = os.Remove(name)
 		return "", fmt.Errorf("I/O error while reading memories: %w", writeErr)
 	}
-	return AdHocNotePath(filename), nil
+	return AdHocNotePath(stored), nil
 }
 
 func writeAndClose(file *os.File, note string) error {
@@ -990,6 +1059,46 @@ func displayPath(root, path string) string {
 	return filepath.ToSlash(rel)
 }
 
+// canonicalMemoryPath replaces every component of path below root with the
+// spelling its directory entry has on disk. On a case-insensitive filesystem
+// (macOS, Windows) resolve finds a file in whatever case the caller spelled
+// it, while the walk reports the on-disk spelling: a search scope built from
+// the caller's spelling would then match nothing at all. A component with no
+// entry of its own leaves the path as the caller spelled it.
+func canonicalMemoryPath(root, path string) string {
+	rel := displayPath(root, path)
+	if rel == "" {
+		return path
+	}
+	current := filepath.Clean(root)
+	for _, segment := range strings.Split(rel, "/") {
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			return path
+		}
+		actual := ""
+		for _, entry := range entries {
+			if entry.Name() == segment {
+				actual = segment
+				break
+			}
+		}
+		if actual == "" {
+			for _, entry := range entries {
+				if strings.EqualFold(entry.Name(), segment) {
+					actual = entry.Name()
+					break
+				}
+			}
+		}
+		if actual == "" {
+			return path
+		}
+		current = filepath.Join(current, actual)
+	}
+	return current
+}
+
 func stringValue(value *string) string {
 	if value == nil {
 		return ""
@@ -1186,6 +1295,9 @@ func parseCursor(cursor *string) (int, error) {
 	return value, nil
 }
 
+// lineStart returns the byte offset the 1-indexed line begins at, or false
+// when the file has no such line. A newline that ends the last line is not
+// the start of another one: a file "one\n" holds one line, not two.
 func lineStart(content string, line int) (int, bool) {
 	if line == 1 {
 		return 0, true
@@ -1194,7 +1306,7 @@ func lineStart(content string, line int) (int, bool) {
 	for index, char := range content {
 		if char == '\n' {
 			current++
-			if current == line {
+			if current == line && index+1 < len(content) {
 				return index + 1, true
 			}
 		}

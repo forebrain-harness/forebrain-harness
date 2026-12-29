@@ -1,6 +1,8 @@
 package memory
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -141,8 +143,18 @@ func TestAddAdHocNoteCreatesOnlyNewValidatedFile(t *testing.T) {
 	if string(content) != "Keep review comments concise." {
 		t.Fatalf("content = %q", content)
 	}
-	if _, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "replacement"); err == nil {
-		t.Fatal("duplicate note accepted")
+	// A colliding name with a different body never overwrites the file
+	// already there: it takes the next -N suffix instead
+	// (TestAdHocNoteSameNameCollisionTakesNextSuffix).
+	replacement, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "replacement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := AdHocNotesDir + "/2026-05-26T13-42-08-review-style-2.md"; replacement != want {
+		t.Fatalf("colliding note path = %q, want %q", replacement, want)
+	}
+	if kept, err := os.ReadFile(path); err != nil || string(kept) != "Keep review comments concise." {
+		t.Fatalf("original note = %q, err = %v", kept, err)
 	}
 	if _, err := backend.AddAdHocNote(AdHocNoteScopeProject, "../"+filename, "bad"); err == nil {
 		t.Fatal("path-like filename accepted")
@@ -464,5 +476,460 @@ func TestSearchWindowStopsAtTheSidesOfTheMatch(t *testing.T) {
 	}
 	if want := match.MatchLineNumber - searchContextLines; match.ContentStartLineNumber != want {
 		t.Fatalf("content starts at line %d, want %d", match.ContentStartLineNumber, want)
+	}
+}
+
+// The memory instructions tell the model an absolute path inside either base
+// path resolves, so a path copied verbatim out of the layout has to land on
+// the mounted global root instead of being refused as outside the primary
+// root.
+func TestScopedBackendRoutesAbsoluteMountPaths(t *testing.T) {
+	projectRoot := filepath.Join(t.TempDir(), "project")
+	globalRoot := filepath.Join(t.TempDir(), "global")
+	for _, dir := range []string{
+		projectRoot,
+		filepath.Join(globalRoot, "extensions", "ad_hoc", "notes"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(projectRoot, "MEMORY.md"), []byte(padded("project needle\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "MEMORY.md"), []byte(padded("global needle\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "extensions", "ad_hoc", "notes", "g.md"), []byte(padded("global note needle\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := NewScoped(projectRoot, globalRoot).WithSearchIndex(testSearchIndexDB(t))
+
+	read, err := backend.Read(ReadRequest{Path: filepath.Join(globalRoot, "MEMORY.md"), LineOffset: 1})
+	if err != nil {
+		t.Fatalf("read by absolute global path: %v", err)
+	}
+	if !strings.HasPrefix(read.Content, "global needle\n") || read.Path != "global/MEMORY.md" {
+		t.Fatalf("absolute global read = %#v", read)
+	}
+	relativeRead, err := backend.Read(ReadRequest{Path: "global/MEMORY.md", LineOffset: 1})
+	if err != nil || relativeRead.Path != read.Path || relativeRead.Content != read.Content {
+		t.Fatalf("relative global read = %#v, err = %v", relativeRead, err)
+	}
+	projectRead, err := backend.Read(ReadRequest{Path: filepath.Join(projectRoot, "MEMORY.md"), LineOffset: 1})
+	if err != nil || !strings.HasPrefix(projectRead.Content, "project needle\n") {
+		t.Fatalf("absolute project read = %#v, err = %v", projectRead, err)
+	}
+
+	listed, err := backend.List(ListRequest{Path: &globalRoot, MaxResults: 10})
+	if err != nil {
+		t.Fatalf("list by absolute global root: %v", err)
+	}
+	if len(listed.Entries) != 2 || listed.Entries[0].Path != "global/MEMORY.md" || listed.Entries[1].Path != "global/extensions" {
+		t.Fatalf("absolute global listing = %#v", listed.Entries)
+	}
+	subdir := filepath.Join(globalRoot, "extensions")
+	sub, err := backend.List(ListRequest{Path: &subdir, MaxResults: 10})
+	if err != nil {
+		t.Fatalf("list by absolute global subdirectory: %v", err)
+	}
+	if len(sub.Entries) != 1 || sub.Entries[0].Path != "global/extensions/ad_hoc" {
+		t.Fatalf("absolute global subdirectory listing = %#v", sub.Entries)
+	}
+
+	absGlobalFile := filepath.Join(globalRoot, "MEMORY.md")
+	byFile, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: &absGlobalFile, TopK: 10})
+	if err != nil {
+		t.Fatalf("search by absolute global file: %v", err)
+	}
+	if len(byFile.Matches) != 1 || byFile.Matches[0].Path != "global/MEMORY.md" {
+		t.Fatalf("absolute global file search = %#v", byFile.Matches)
+	}
+	byRoot, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: &globalRoot, TopK: 10})
+	if err != nil {
+		t.Fatalf("search by absolute global root: %v", err)
+	}
+	foundPaths := make([]string, 0, len(byRoot.Matches))
+	for _, match := range byRoot.Matches {
+		foundPaths = append(foundPaths, match.Path)
+	}
+	sort.Strings(foundPaths)
+	if strings.Join(foundPaths, ",") != "global/MEMORY.md,global/extensions/ad_hoc/notes/g.md" {
+		t.Fatalf("absolute global root search = %v", foundPaths)
+	}
+
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, "MEMORY.md"), []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Read(ReadRequest{Path: filepath.Join(elsewhere, "MEMORY.md"), LineOffset: 1}); err == nil {
+		t.Fatal("absolute path outside every root accepted")
+	}
+}
+
+func TestScopelessBackendRoutesAbsoluteMountPaths(t *testing.T) {
+	globalRoot := filepath.Join(t.TempDir(), "global")
+	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "MEMORY.md"), []byte(padded("global needle\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := NewScoped("", globalRoot).WithSearchIndex(testSearchIndexDB(t))
+	absGlobal := filepath.Join(globalRoot, "MEMORY.md")
+	read, err := backend.Read(ReadRequest{Path: absGlobal, LineOffset: 1})
+	if err != nil {
+		t.Fatalf("scope-less read by absolute global path: %v", err)
+	}
+	if !strings.HasPrefix(read.Content, "global needle\n") || read.Path != "global/MEMORY.md" {
+		t.Fatalf("scope-less absolute global read = %#v", read)
+	}
+	listed, err := backend.List(ListRequest{Path: &globalRoot, MaxResults: 10})
+	if err != nil {
+		t.Fatalf("scope-less list by absolute global root: %v", err)
+	}
+	if len(listed.Entries) != 1 || listed.Entries[0].Path != "global/MEMORY.md" {
+		t.Fatalf("scope-less absolute global listing = %#v", listed.Entries)
+	}
+	searched, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: &absGlobal, TopK: 10})
+	if err != nil {
+		t.Fatalf("scope-less search by absolute global path: %v", err)
+	}
+	if len(searched.Matches) != 1 || searched.Matches[0].Path != "global/MEMORY.md" {
+		t.Fatalf("scope-less absolute global search = %#v", searched.Matches)
+	}
+	if _, err := backend.Read(ReadRequest{Path: filepath.Join(t.TempDir(), "elsewhere.md"), LineOffset: 1}); err == nil {
+		t.Fatal("absolute path outside every root accepted")
+	}
+	if _, err := backend.List(ListRequest{MaxResults: 10}); err == nil {
+		t.Fatal("scope-less backend listed a primary root")
+	}
+}
+
+// The global mount is a directory of the primary root, so it belongs to the
+// root's own listing inside max_results and the cursor's pages, not stitched
+// on after a page was cut where it exceeds max_results and repeats on every
+// page.
+func TestListPagesSyntheticGlobalMountWithinMaxResults(t *testing.T) {
+	projectRoot := filepath.Join(t.TempDir(), "project")
+	globalRoot := filepath.Join(t.TempDir(), "global")
+	if err := os.MkdirAll(filepath.Join(projectRoot, "extensions", "ad_hoc", "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectRoot, "MEMORY.md"), []byte("project\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "MEMORY.md"), []byte("global\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := NewScoped(projectRoot, globalRoot)
+
+	collected := make([]string, 0, 3)
+	cursor := ""
+	pages := 0
+	for {
+		var cursorPtr *string
+		if cursor != "" {
+			cursorPtr = &cursor
+		}
+		page, err := backend.List(ListRequest{Cursor: cursorPtr, MaxResults: 1})
+		if err != nil {
+			t.Fatalf("page %d: %v", pages+1, err)
+		}
+		if len(page.Entries) > 1 {
+			t.Fatalf("page %d returned %d entries for max_results 1: %#v", pages+1, len(page.Entries), page.Entries)
+		}
+		for _, entry := range page.Entries {
+			collected = append(collected, entry.Path)
+		}
+		pages++
+		if page.NextCursor == nil {
+			if page.Truncated {
+				t.Fatalf("last page truncated without a next cursor: %#v", page)
+			}
+			break
+		}
+		if !page.Truncated {
+			t.Fatalf("page %d has a next cursor but is not truncated: %#v", pages, page)
+		}
+		if pages > 5 {
+			t.Fatalf("pages did not end: %v", collected)
+		}
+		cursor = *page.NextCursor
+	}
+	want := "MEMORY.md,extensions,global"
+	if strings.Join(collected, ",") != want {
+		t.Fatalf("paged entries = %v, want %s", collected, want)
+	}
+	extensions := "extensions"
+	sub, err := backend.List(ListRequest{Path: &extensions, MaxResults: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.Entries) != 1 || sub.Entries[0].Path != "extensions/ad_hoc" {
+		t.Fatalf("subdirectory listing = %#v", sub.Entries)
+	}
+}
+
+// On a case-insensitive filesystem resolve finds a file in whatever case the
+// caller spelled it, while the walk reports the on-disk spelling; a scope
+// built from the caller's spelling used to filter every match out and answer
+// with an empty result instead of the file.
+func TestSearchScopeMatchesCallerCaseOnCaseInsensitiveVolumes(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "memories")
+	if err := os.MkdirAll(filepath.Join(root, "extensions", "ad_hoc", "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte(padded("needle in memory\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "extensions", "ad_hoc", "notes", "note.md"), []byte(padded("note needle\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, caseErr := os.Stat(filepath.Join(root, "memory.md"))
+	caseInsensitive := caseErr == nil
+	backend := New(root).WithSearchIndex(testSearchIndexDB(t))
+
+	exact, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: strPtr("MEMORY.md"), TopK: 10})
+	if err != nil || len(exact.Matches) != 1 || exact.Matches[0].Path != "MEMORY.md" {
+		t.Fatalf("exact path search = %#v, err = %v", exact.Matches, err)
+	}
+	lowerFile := "memory.md"
+	if !caseInsensitive {
+		if _, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: &lowerFile, TopK: 10}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("wrong-case path on a case-sensitive volume: err = %v, want ErrNotFound", err)
+		}
+		return
+	}
+	found, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: &lowerFile, TopK: 10})
+	if err != nil {
+		t.Fatalf("wrong-case file path search: %v", err)
+	}
+	if len(found.Matches) != 1 || found.Matches[0].Path != "MEMORY.md" {
+		t.Fatalf("wrong-case file path search = %#v", found.Matches)
+	}
+	lowerDir := "EXTENSIONS/AD_HOC/NOTES/NOTE.MD"
+	inDir, err := backend.Search(SearchRequest{Queries: []string{"needle"}, Path: &lowerDir, TopK: 10})
+	if err != nil {
+		t.Fatalf("wrong-case nested path search: %v", err)
+	}
+	if len(inDir.Matches) != 1 || inDir.Matches[0].Path != "extensions/ad_hoc/notes/note.md" {
+		t.Fatalf("wrong-case nested path search = %#v", inDir.Matches)
+	}
+}
+
+// Two different notes written in the same second under the same slug used to
+// collide on O_EXCL and lose the second one with an error. The store's own
+// note names already take a -2, -3, ... suffix; a different note takes the
+// same suffix and never overwrites the file already there.
+func TestAdHocNoteSameNameCollisionTakesNextSuffix(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "memories")
+	backend := New(root)
+	filename := "2026-05-26T13-42-08-review-style.md"
+	first, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "first body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != AdHocNotesDir+"/"+filename {
+		t.Fatalf("first path = %q", first)
+	}
+	second, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "second body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondName := "2026-05-26T13-42-08-review-style-2.md"
+	if second != AdHocNotesDir+"/"+secondName {
+		t.Fatalf("second path = %q, want %q", second, AdHocNotesDir+"/"+secondName)
+	}
+	third, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "third body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdName := "2026-05-26T13-42-08-review-style-3.md"
+	if third != AdHocNotesDir+"/"+thirdName {
+		t.Fatalf("third path = %q, want %q", third, AdHocNotesDir+"/"+thirdName)
+	}
+	for name, want := range map[string]string{filename: "first body", secondName: "second body", thirdName: "third body"} {
+		content, err := os.ReadFile(filepath.Join(root, "extensions", "ad_hoc", "notes", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(content) != want {
+			t.Fatalf("%s content = %q, want %q", name, content, want)
+		}
+	}
+	longSlug := strings.Repeat("a", 77) + "-bc"
+	longName := "2026-05-26T13-42-08-" + longSlug + ".md"
+	longBackend := New(filepath.Join(t.TempDir(), "memories"))
+	if _, err := longBackend.AddAdHocNote(AdHocNoteScopeProject, longName, "long first"); err != nil {
+		t.Fatal(err)
+	}
+	longSecond, err := longBackend.AddAdHocNote(AdHocNoteScopeProject, longName, "long second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLong := AdHocNotesDir + "/2026-05-26T13-42-08-" + strings.Repeat("a", 77) + "-2.md"
+	if longSecond != wantLong {
+		t.Fatalf("long slug second path = %q, want %q", longSecond, wantLong)
+	}
+}
+
+// The same note written again under the same name is a retry, not a second
+// note: the store keeps the refusal it always gave, so a re-imported note is
+// skipped instead of landing as another copy, and the file on disk is the one
+// that was already there.
+func TestAdHocNoteIdenticalCollisionReturnsAlreadyExists(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "memories")
+	backend := New(root)
+	filename := "2026-05-26T13-42-08-review-style.md"
+	first, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "same body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != AdHocNotesDir+"/"+filename {
+		t.Fatalf("first path = %q", first)
+	}
+	_, err = backend.AddAdHocNote(AdHocNoteScopeProject, filename, "same body")
+	if want := "ad-hoc note '" + filename + "' already exists"; err == nil || err.Error() != want {
+		t.Fatalf("identical note error = %v, want %q", err, want)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "extensions", "ad_hoc", "notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filename {
+		t.Fatalf("notes on disk = %v, want only %s", entries, filename)
+	}
+	// The same rule holds once the name has moved to -2: a retry of the
+	// second note is refused there too rather than taking a -3.
+	second, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "different body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondName := "2026-05-26T13-42-08-review-style-2.md"
+	if second != AdHocNotesDir+"/"+secondName {
+		t.Fatalf("second path = %q, want %q", second, AdHocNotesDir+"/"+secondName)
+	}
+	_, err = backend.AddAdHocNote(AdHocNoteScopeProject, filename, "different body")
+	if want := "ad-hoc note '" + secondName + "' already exists"; err == nil || err.Error() != want {
+		t.Fatalf("-2 identical note error = %v, want %q", err, want)
+	}
+	entries, err = os.ReadDir(filepath.Join(root, "extensions", "ad_hoc", "notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("notes on disk = %d, want 2", len(entries))
+	}
+}
+
+// A directory where every suffixed name is taken still fails with an error
+// instead of looping forever, and the note is never overwritten.
+func TestAdHocNoteCollisionLimitReturnsError(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "memories")
+	backend := New(root)
+	filename := "2026-05-26T13-42-08-review-style.md"
+	seen := make(map[string]bool)
+	for attempt := 1; attempt <= 100; attempt++ {
+		path, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, fmt.Sprintf("body %d", attempt))
+		if err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if seen[path] {
+			t.Fatalf("attempt %d reused path %q", attempt, path)
+		}
+		seen[path] = true
+	}
+	_, err := backend.AddAdHocNote(AdHocNoteScopeProject, filename, "over the limit")
+	if err == nil {
+		t.Fatal("a name past the collision limit was accepted")
+	}
+	if !strings.Contains(err.Error(), "ad-hoc note") {
+		t.Fatalf("collision limit error = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "extensions", "ad_hoc", "notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 100 {
+		t.Fatalf("notes on disk = %d, want 100", len(entries))
+	}
+	tenth, err := os.ReadFile(filepath.Join(root, "extensions", "ad_hoc", "notes", "2026-05-26T13-42-08-review-style-10.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(tenth) != "body 10" {
+		t.Fatalf("tenth note content = %q", tenth)
+	}
+}
+
+// A trailing newline ends the last line rather than starting an empty one:
+// reading the line after it must fail like any other out-of-range offset
+// instead of returning an empty body that claims the file has that line.
+func TestReadRejectsTheLineAfterATrailingNewline(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte("only-line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := New(root)
+	first, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Content != "only-line\n" || first.Truncated {
+		t.Fatalf("first line = %#v", first)
+	}
+	if _, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 2}); err == nil ||
+		!strings.Contains(err.Error(), "line_offset exceeds file length") {
+		t.Fatalf("line after the trailing newline: err = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte("first\nsecond\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	last, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Content != "second\n" {
+		t.Fatalf("last line = %#v", last)
+	}
+	if _, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 3}); err == nil ||
+		!strings.Contains(err.Error(), "line_offset exceeds file length") {
+		t.Fatalf("line past the last line: err = %v", err)
+	}
+}
+
+// An empty result set is an empty JSON array, not null: a client told matches
+// is null has to special-case a missing list where [] reads as what it is,
+// "nothing matched".
+func TestEmptyListAndSearchEncodeAsEmptyArrays(t *testing.T) {
+	backend := New(t.TempDir()).WithSearchIndex(testSearchIndexDB(t))
+	listed, err := backend.List(ListRequest{MaxResults: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedList, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encodedList), `"entries":[]`) {
+		t.Fatalf("empty list encoded = %s, want entries as []", encodedList)
+	}
+	searched, err := backend.Search(SearchRequest{Queries: []string{"needle"}, TopK: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedSearch, err := json.Marshal(searched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encodedSearch), `"matches":[]`) {
+		t.Fatalf("empty search encoded = %s, want matches as []", encodedSearch)
 	}
 }
