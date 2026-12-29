@@ -576,3 +576,15 @@ func TestProcessesCommandIsTerminalOnly(t *testing.T) {
 		t.Fatal("the web chat offers /processes; the processes page is its panel there")
 	}
 }
+
+// /memories opens the terminal's memory panel, where memory files are viewed
+// and managed, so its entry says that instead of naming a configuration screen
+// the command never opens.
+func TestMemoriesCommandDescriptionMatchesItsPanel(t *testing.T) {
+	cmd, ok := Find("memories")
+	require.True(t, ok, "/memories must be a builtin command")
+	require.Equal(t, "view and manage memory files", cmd.Description)
+	require.False(t, cmd.SupportsInlineArgs, "/memories opens a panel and takes no inline arguments")
+	require.Equal(t, []Surface{SurfaceTUI}, cmd.AllowedSurfaces)
+	require.Contains(t, CommandCatalog(SurfaceTUI, DiscoveryOptions{}), "/memories — view and manage memory files")
+}

@@ -1415,14 +1415,17 @@ func mcpConfigFromChatSession(s *ChatSession) *appcfg.Root {
 	return s.cfg()
 }
 
+// HandleMemoriesSlash answers /memories where the terminal's own dispatcher did
+// not already open the memory panel. The command takes no inline arguments, so
+// an argument gets the one sentence every no-argument command is refused with.
 func (s *ChatSession) HandleMemoriesSlash(ctx context.Context, sessionID, channel string, args []string) (string, bool) {
 	_ = ctx
 	_ = sessionID
 	_ = channel
-	if len(args) > 0 {
-		return "memories: usage /memories", true
+	if reply, refuse := turn.InlineArgsRefusal("memories", args); refuse {
+		return reply, true
 	}
-	return "Open memory settings to switch memory on or off.", true
+	return "Open the memory panel to view and manage memory files.", true
 }
 
 // MemoryRecall is this session tree's memory recall view — what entered the

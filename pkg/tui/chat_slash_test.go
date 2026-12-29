@@ -1356,3 +1356,18 @@ func TestInstallSkillPackageAsyncReportsFailure(t *testing.T) {
 		t.Fatal("failed install never reported completion")
 	}
 }
+
+// /memories opens the memory panel, where memory files are viewed and managed.
+// The engine's own answer to the line — the one the terminal never shows,
+// because its dispatcher opens the panel first — has to say the same thing,
+// and an argument gets the refusal every no-argument command is given.
+func TestHandleMemoriesSlashReplyMatchesThePanel(t *testing.T) {
+	s := sessionEnv{}.session()
+	reply, handled := s.HandleMemoriesSlash(context.Background(), "s1", "tui", nil)
+	require.True(t, handled)
+	require.Equal(t, "Open the memory panel to view and manage memory files.", reply)
+
+	reply, handled = s.HandleMemoriesSlash(context.Background(), "s1", "tui", []string{"an-arg"})
+	require.True(t, handled)
+	require.Equal(t, "/memories does not accept inline arguments. Type just /memories.", reply)
+}
