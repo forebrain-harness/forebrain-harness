@@ -1981,3 +1981,28 @@ func TestMemoriesReadCapsOneCallAtToolReadMaxTokens(t *testing.T) {
 		t.Fatal("a line range leaving the rest of the file behind must report truncated")
 	}
 }
+
+// The memories_search tool meta is what the tool table shows and searches, so
+// it says what the search does: it recalls the words a memory contains, not a
+// substring inside one (plan 639).
+func TestMemoriesSearchMetaDescribesTheWordSearch(t *testing.T) {
+	rt, st := memoryEnabledRuntime(t)
+	if err := registerSessionAndMemoryTools(&toolCollector{}, st, rt); err != nil {
+		t.Fatalf("registerSessionAndMemoryTools: %v", err)
+	}
+	meta, ok := st.ToolMetaByName("memories_search")
+	if !ok {
+		t.Fatal("memories_search missing from the tool metadata")
+	}
+	const want = "Use when searching memories for the words a memory would contain"
+	if meta.Description != want {
+		t.Fatalf("memories_search meta description = %q, want %q", meta.Description, want)
+	}
+	if strings.Contains(meta.Description, "substring") {
+		t.Fatalf("memories_search meta description still claims a substring search: %q", meta.Description)
+	}
+	// The flags the scheduler and the mode guard read stay as they were.
+	if !meta.ReadOnly || !meta.ConcurrencySafe || meta.Category != "memory" {
+		t.Fatalf("memories_search metadata = %+v, want read-only, concurrency-safe, category memory", meta)
+	}
+}

@@ -100,7 +100,7 @@ func registerSessionAndMemoryTools(a ToolAdder, st *State, rt *AgentToolRuntime)
 		}{
 			"memories_list":            {"Use when listing what memory files exist", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
 			"memories_read":            {"Use when reading a specific memory file", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
-			"memories_search":          {"Use when searching memories for a substring", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
+			"memories_search":          {"Use when searching memories for the words a memory would contain", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true}},
 			"memories_add_ad_hoc_note": {"Use when the user asks Forebrain Harness to remember, forget, or update something, or states a standing rule about how to work that outlives the current task", event.ToolMeta{}},
 			// The citation tool writes no memory: it records provenance and
 			// bumps usage counters. Bookkeeping, not a mutation — it never
