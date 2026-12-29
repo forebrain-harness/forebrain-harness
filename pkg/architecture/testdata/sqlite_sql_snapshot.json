@@ -272,6 +272,7 @@
   "UPDATE fb_memory_stage1_outputs SET usage_count=usage_count+1, last_usage=? WHERE thread_id=? AND agent_id=?",
   "UPDATE fb_messages SET content=?, parts=?\n\t\tWHERE id=? AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=?)",
   "UPDATE fb_messages SET parts=?\n\t\tWHERE id=? AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=?)",
+  "UPDATE fb_messages SET parts=?\n\t\tWHERE id=? AND parts=? AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=?)",
   "UPDATE fb_messages SET run_id=? WHERE id=? AND session_id=? AND run_id IS NULL",
   "UPDATE fb_messages SET visibility='withdrawn' WHERE session_id=? AND role='tool' AND tool_step_id=? AND visibility='visible' AND content=?",
   "UPDATE fb_messages SET visibility=? WHERE session_id=? AND id\u003e=? AND visibility=?",

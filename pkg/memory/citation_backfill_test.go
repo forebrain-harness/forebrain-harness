@@ -174,3 +174,91 @@ func TestCitationBackfillWritesThroughTheConditionalStatement(t *testing.T) {
 		t.Fatalf("unconditional writes = %d, want 0: the repair must not overwrite a row another writer changed", n)
 	}
 }
+
+// TestCitationBackfillRefusesAStaleRowWrite covers the window the fresh read
+// cannot close on its own: a writer that commits after the repair read a row
+// and before its UPDATE. The repair's write is conditional on the bytes it
+// read, so that writer keeps its update and the row is left alone, while the
+// same write against the bytes the row really holds lands.
+func TestCitationBackfillRefusesAStaleRowWrite(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	freezeManifest(t, collector.store, "s-main", "cf0|"+projectKey, "i", manifestWithLines(1, 4))
+	appendStoredMessage(t, store, "s-main", partialCitationMessage(t, "first"))
+	appendStoredMessage(t, store, "s-main", partialCitationMessage(t, "second"))
+
+	rowsOf := func() []state.Message {
+		t.Helper()
+		rows, err := store.ListAllMessages(ctx, "s-main", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	plannedParts := func(row state.Message) string {
+		t.Helper()
+		parsed, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok {
+			t.Fatalf("fixture: row %d does not parse: %s", row.RowID, row.PartsJSON)
+		}
+		citation := CitationFromToolCalls(parsed.ToolCalls)
+		if citation == nil {
+			t.Fatalf("fixture: row %d carries no citation call: %s", row.RowID, row.PartsJSON)
+		}
+		parts, err := appendMemoryCitationPart(row.PartsJSON, citation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parts
+	}
+	rows := rowsOf()
+	if len(rows) != 2 {
+		t.Fatalf("fixture: %d rows, want 2", len(rows))
+	}
+	kept, moved := rows[0], rows[1]
+
+	// The first row still holds the bytes the caller read, so its write lands.
+	updated, err := store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), kept.RowID, plannedParts(kept), kept.PartsJSON)
+	if err != nil || !updated {
+		t.Fatalf("conditional write on the bytes row %d holds: updated=%v err=%v, want true", kept.RowID, updated, err)
+	}
+	if got := rowsOf()[0].PartsJSON; got != plannedParts(kept) {
+		t.Fatalf("row %d holds %s, want the repaired parts %s", kept.RowID, got, plannedParts(kept))
+	}
+
+	// A concurrent writer — the transcript repair stripping unanswered tool
+	// calls — commits to the second row after its bytes were read.
+	stale := plannedParts(moved)
+	stripped, strippedCalls := state.StripUnansweredToolCalls(moved.PartsJSON, map[string]struct{}{})
+	if !strippedCalls {
+		t.Fatal("fixture: the second row carries no strippable tool call")
+	}
+	if err := store.UpdateMessageParts(ctx, store.DB(), moved.RowID, stripped); err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err = store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), moved.RowID, stale, moved.PartsJSON)
+	if err != nil || updated {
+		t.Fatalf("the stale write against row %d: updated=%v err=%v, want false with no error", moved.RowID, updated, err)
+	}
+	if got := rowsOf()[1].PartsJSON; got != stripped {
+		t.Fatalf("the refused write changed row %d:\n got %s\nwant %s", moved.RowID, got, stripped)
+	}
+
+	// The repair that walks the session afterwards reads the bytes that
+	// survived: the first row is already repaired, the second no longer cites,
+	// so neither is written and the counts report the one cited row.
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recall.Counts.Cited != 1 || len(recall.Cited) != 1 {
+		t.Fatalf("cited = %d (%+v), want the one row the repair kept", recall.Counts.Cited, recall.Cited)
+	}
+	final := rowsOf()
+	if got := final[1].PartsJSON; got != stripped {
+		t.Fatalf("row %d changed during the pass:\n got %s\nwant %s", moved.RowID, got, stripped)
+	}
+	if strings.Contains(final[1].PartsJSON, `"`+state.PartTypeMemoryCitation+`"`) {
+		t.Fatalf("row %d carries a memory_citation part a refused write appended: %s", moved.RowID, final[1].PartsJSON)
+	}
+}

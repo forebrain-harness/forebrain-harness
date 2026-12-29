@@ -298,6 +298,19 @@ SELECT CASE WHEN EXISTS(
 		Postgres: `UPDATE fb_messages SET parts=$1
 		WHERE id=$2 AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=$3)`,
 	}
+	// updateMessagePartsIfUnchangedSQL is the conditional form of
+	// updateMessagePartsSQL: the row is written only while its parts still hold
+	// the bytes the caller read, so a writer that committed in between keeps
+	// its update. parts is NOT NULL DEFAULT '[]' in all three schemas, so the
+	// old-value test needs no COALESCE.
+	updateMessagePartsIfUnchangedSQL = dbx.SQL{
+		SQLite: `UPDATE fb_messages SET parts=?
+		WHERE id=? AND parts=? AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=?)`,
+		MySQL: `UPDATE fb_messages SET parts=?
+		WHERE id=? AND parts=? AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=?)`,
+		Postgres: `UPDATE fb_messages SET parts=$1
+		WHERE id=$2 AND parts=$3 AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=$4)`,
+	}
 	updateMessageContentAndPartsSQL = dbx.SQL{
 		SQLite: `UPDATE fb_messages SET content=?, parts=?
 		WHERE id=? AND EXISTS (SELECT 1 FROM fb_sessions s WHERE s.id=fb_messages.session_id AND s.agent_id=?)`,
@@ -3514,6 +3527,50 @@ func (s *SessionStore) UpdateMessageParts(ctx context.Context, q dbtx, rowID int
 	// Nothing changed: either the row is gone, which callers have always
 	// tolerated, or it belongs to another primary agent, which they must not.
 	return s.messageRowOwnershipError(ctx, q, rowID)
+}
+
+// UpdateMessagePartsIfUnchanged rewrites a message row's parts only while the
+// row still holds previousPartsJSON. It is the write a caller that read the row
+// first uses: a writer that committed between its read and this write keeps
+// its update instead of losing it to a blind overwrite. The report is whether
+// this call wrote: true when it did, false when the row changed, is gone or
+// belongs to another primary agent — the last of which is still an
+// ErrSessionNotOwned error, so a row outside the boundary is not silently
+// reported as "changed". On MySQL the driver counts changed rows only (no
+// clientFoundRows), so writing bytes identical to the stored ones reports
+// false there while SQLite and PostgreSQL report true; every caller here
+// changes the bytes, so the three dialects agree for them.
+//
+// previousPartsJSON is compared byte for byte with the stored column and is
+// taken as is: it is the bytes the caller read, never normalized, because the
+// comparison is against what the database holds now.
+func (s *SessionStore) UpdateMessagePartsIfUnchanged(ctx context.Context, q dbtx, rowID int64, partsJSON, previousPartsJSON string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	if rowID <= 0 {
+		return false, fmt.Errorf("invalid message row id")
+	}
+	partsJSON = strings.TrimSpace(partsJSON)
+	if partsJSON == "" {
+		partsJSON = "[]"
+	}
+	if !json.Valid([]byte(partsJSON)) {
+		return false, fmt.Errorf("invalid parts json")
+	}
+	res, err := q.ExecContext(ctx, updateMessagePartsIfUnchangedSQL.For(dbx.DialectOf(q)),
+		partsJSON, rowID, previousPartsJSON, s.AgentID())
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected > 0 {
+		return true, nil
+	}
+	return false, s.messageRowOwnershipError(ctx, q, rowID)
 }
 
 // UpdateMessageContentAndParts rewrites a message row's body text together

@@ -3888,3 +3888,95 @@ func TestListRecallMessagesNarrowsToAssistantAndToolRows(t *testing.T) {
 		t.Fatalf("another agent's read err = %v, want ErrSessionNotOwned", err)
 	}
 }
+
+// TestUpdateMessagePartsIfUnchangedRefusesAStaleRow pins the conditional write
+// the memory citation backfill needs: parts move only while the row still
+// holds the bytes the caller read, so a writer that committed in between keeps
+// its update. Everything else follows UpdateMessageParts — the same
+// validation, the same empty parts stored as [], the same ownership refusal —
+// and a row that is gone stays the no-op callers already tolerate.
+func TestUpdateMessagePartsIfUnchangedRefusesAStaleRow(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "main")
+	if err := store.Ensure(ctx, "s-parts", "parts cas"); err != nil {
+		t.Fatal(err)
+	}
+	rowID, err := store.Append(ctx, "s-parts", "assistant", "answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partsOf := func() string {
+		t.Helper()
+		rows, err := store.ListAllMessages(ctx, "s-parts", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("rows = %d, want the one assistant row: %+v", len(rows), rows)
+		}
+		return rows[0].PartsJSON
+	}
+	read := partsOf()
+
+	// The row still holds the bytes the caller read, so the write lands.
+	updated, err := store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), rowID, `[{"type":"text","text":"first"}]`, read)
+	if err != nil || !updated {
+		t.Fatalf("conditional write on the bytes the row holds: updated=%v err=%v, want true", updated, err)
+	}
+	current := partsOf()
+	if current != `[{"type":"text","text":"first"}]` {
+		t.Fatalf("parts = %s after the write, want the first body", current)
+	}
+
+	// A baseline the row no longer holds is refused: the concurrent writer's
+	// bytes stay, and the caller is told nothing was written.
+	updated, err = store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), rowID, `[{"type":"text","text":"stale"}]`, read)
+	if err != nil || updated {
+		t.Fatalf("stale baseline: updated=%v err=%v, want false with no error", updated, err)
+	}
+	if got := partsOf(); got != current {
+		t.Fatalf("a stale write changed the row: %s, want %s", got, current)
+	}
+
+	// A row that is gone is the no-op callers already tolerate.
+	updated, err = store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), rowID+9999, `[]`, `[]`)
+	if err != nil || updated {
+		t.Fatalf("missing row: updated=%v err=%v, want false with no error", updated, err)
+	}
+
+	// Another agent's row is an ownership refusal, not a "nothing written".
+	stranger := NewSessionStore(db, "stranger")
+	updated, err = stranger.UpdateMessagePartsIfUnchanged(ctx, stranger.DB(), rowID, `[{"type":"text","text":"taken"}]`, current)
+	if updated || !errors.Is(err, ErrSessionNotOwned) {
+		t.Fatalf("another agent's row: updated=%v err=%v, want false and ErrSessionNotOwned", updated, err)
+	}
+	if got := partsOf(); got != current {
+		t.Fatalf("another agent's write changed the row: %s, want %s", got, current)
+	}
+
+	// Validation is UpdateMessageParts's: a row id, a parseable document.
+	if updated, err := store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), 0, `[]`, current); err == nil || updated {
+		t.Fatalf("row id 0: updated=%v err=%v, want an error", updated, err)
+	}
+	if updated, err := store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), rowID, `[{`, current); err == nil || updated {
+		t.Fatalf("unparseable parts: updated=%v err=%v, want an error", updated, err)
+	}
+
+	// Empty parts land as [] exactly as the unconditional write stores them,
+	// and the condition holds inside a caller's own transaction.
+	tx, err := dbx.BeginTx(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err = store.UpdateMessagePartsIfUnchanged(ctx, tx, rowID, "   ", current)
+	if err != nil || !updated {
+		t.Fatalf("conditional write inside a transaction: updated=%v err=%v, want true", updated, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := partsOf(); got != "[]" {
+		t.Fatalf("empty parts stored as %q, want []", got)
+	}
+}

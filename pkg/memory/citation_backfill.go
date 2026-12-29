@@ -122,9 +122,11 @@ func needsCitationPart(role, partsJSON string) bool {
 // updated the row in between — the transcript repair stripping unanswered tool
 // calls, the live citation merge, another process's backfill — keeps its
 // update, and a row that is gone, hidden, already repaired or no longer citing
-// is left alone. The store's UpdateMessageParts is unconditional, so this one
-// fresh read to one UPDATE is the narrowest window the store exposes; see the
-// plan's maintenance notes for the conditional statement that would close it.
+// is left alone. The write is conditional on those same bytes: the row is
+// written only while it still holds what the fresh read saw, so a writer that
+// commits in the gap the read cannot cover — between the read and the UPDATE —
+// is not overwritten either. That row is left for its own writer, and the next
+// process's scan repairs it from the bytes it then holds.
 func repairCitationRow(ctx context.Context, store *state.SessionStore, sessionID string, rowID int64) error {
 	current, found, err := currentMessageRow(ctx, store, sessionID, rowID)
 	if err != nil {
@@ -145,7 +147,13 @@ func repairCitationRow(ctx context.Context, store *state.SessionStore, sessionID
 	if err != nil {
 		return err
 	}
-	return store.UpdateMessageParts(ctx, store.DB(), current.RowID, partsJSON)
+	// The bytes the fresh read saw are the write's condition, so a concurrent
+	// writer's commit in the window the read cannot close keeps its update.
+	// Nothing to do when the condition fails: the row is not ours to force.
+	if _, err := store.UpdateMessagePartsIfUnchanged(ctx, store.DB(), current.RowID, partsJSON, current.PartsJSON); err != nil {
+		return err
+	}
+	return nil
 }
 
 // currentMessageRow reads one visible row by its id as the database holds it
