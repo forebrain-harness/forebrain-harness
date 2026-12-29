@@ -1,0 +1,155 @@
+package memory
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	state "github.com/forebrain-harness/forebrain-harness/pkg/state"
+)
+
+// partialCitationMessage is the row a writer predating the citation merge
+// stored: the report_memory_citations call sits in the parts, its
+// memory_citation part does not.
+func partialCitationMessage(t *testing.T, note string) llm.Message {
+	t.Helper()
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("calling")})
+	msg.ToolCalls = []llm.ToolCall{{
+		ID:   "call-cite-" + note,
+		Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{
+			Name:      MemoryCitationToolName,
+			Arguments: `{"entries":[{"path":"memory_summary.md","line_start":1,"line_end":2,"note":"` + note + `"}]}`,
+		},
+	}}
+	return msg
+}
+
+func citationPartCount(t *testing.T, ctx context.Context, store *state.SessionStore, sessionID string) int {
+	t.Helper()
+	rows, err := store.ListAllMessages(ctx, sessionID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, row := range rows {
+		total += strings.Count(row.PartsJSON, `"`+state.PartTypeMemoryCitation+`"`)
+	}
+	return total
+}
+
+func TestCitationBackfillRepairsSessionsOutsideTheFirstTree(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	cwd, _, _, err := store.SessionWorkingDir(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureAt(ctx, "s-other", "Other", state.SessionBirth{Cwd: cwd}); err != nil {
+		t.Fatal(err)
+	}
+	freezeManifest(t, collector.store, "s-main", "cb0|"+projectKey, "i", manifestWithLines(1, 4))
+	freezeManifest(t, collector.store, "s-other", "cb1|"+projectKey, "i", manifestWithLines(1, 4))
+	appendStoredMessage(t, store, "s-main", partialCitationMessage(t, "first"))
+	appendStoredMessage(t, store, "s-other", partialCitationMessage(t, "second"))
+
+	first, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Counts.Cited != 1 {
+		t.Fatalf("first session not repaired: %+v", first.Counts)
+	}
+
+	// A second tree in the same store is its own session: it must be repaired
+	// on the Collect that walks it, not left behind by the first tree's scan.
+	second, err := collector.Collect(ctx, "s-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Counts.Cited != 1 || len(second.Cited) != 1 {
+		t.Fatalf("second session never repaired: counts=%+v cited=%+v parts=%d", second.Counts, second.Cited, citationPartCount(t, ctx, store, "s-other"))
+	}
+	if got := citationPartCount(t, ctx, store, "s-other"); got != 1 {
+		t.Fatalf("second session memory_citation parts = %d, want 1", got)
+	}
+	again, err := collector.Collect(ctx, "s-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Counts.Cited != 1 || citationPartCount(t, ctx, store, "s-other") != 1 {
+		t.Fatalf("second session repair not idempotent: counts=%+v parts=%d", again.Counts, citationPartCount(t, ctx, store, "s-other"))
+	}
+}
+
+func TestCitationBackfillKeepsAConcurrentPartsUpdate(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	freezeManifest(t, collector.store, "s-main", "cc0|"+projectKey, "i", manifestWithLines(1, 4))
+	appendStoredMessage(t, store, "s-main", partialCitationMessage(t, "first"))
+	appendStoredMessage(t, store, "s-main", partialCitationMessage(t, "second"))
+
+	rows, err := store.ListAllMessages(ctx, "s-main", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("fixture: %d rows, want 2", len(rows))
+	}
+	first, second := rows[0], rows[1]
+	stripped, strippedCalls := state.StripUnansweredToolCalls(second.PartsJSON, map[string]struct{}{})
+	if !strippedCalls {
+		t.Fatal("fixture: the second row should carry a strippable tool call")
+	}
+	// A concurrent writer rewrites the second row between the repair pass's
+	// scan and its write to that row, exactly as the transcript repair does
+	// when it strips unanswered tool calls. The trigger fires on the repair's
+	// own write to the first row, so the interleaving needs no sleep.
+	trigger := fmt.Sprintf(`CREATE TRIGGER citation_backfill_concurrent_writer AFTER UPDATE ON fb_messages
+WHEN NEW.id = %d
+BEGIN
+  UPDATE fb_messages SET parts = '%s' WHERE id = %d;
+END`, first.RowID, strings.ReplaceAll(stripped, "'", "''"), second.RowID)
+	if _, err := store.DB().ExecContext(ctx, trigger); err != nil {
+		t.Fatal(err)
+	}
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.ListAllMessages(ctx, "s-main", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := after[1].PartsJSON; got != stripped {
+		t.Fatalf("the repair overwrote the concurrent update to row %d:\n got %s\nwant %s", second.RowID, got, stripped)
+	}
+	if !strings.Contains(after[0].PartsJSON, `"`+state.PartTypeMemoryCitation+`"`) {
+		t.Fatalf("the repaired row carries no memory_citation part: %s", after[0].PartsJSON)
+	}
+	if recall.Counts.Cited != 1 {
+		t.Fatalf("cited = %d, want the one row the repair kept: %+v", recall.Counts.Cited, recall.Cited)
+	}
+}
+
+func TestCitationBackfillFailureLeavesRecallStanding(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	freezeManifest(t, collector.store, "s-main", "cd0|"+projectKey, "i", manifestWithLines(1, 4))
+	appendStoredMessage(t, store, "s-main", partialCitationMessage(t, "first"))
+
+	// Every write to the table is refused while reads still work, which is
+	// what a read-only database, a lock or a revoked permission leaves.
+	if _, err := store.DB().ExecContext(ctx, `CREATE TRIGGER citation_backfill_read_only BEFORE UPDATE ON fb_messages
+BEGIN SELECT RAISE(ABORT, 'attempt to write a readonly database'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatalf("a repair that cannot write must not fail the read: %v", err)
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 0 || len(recall.Cited) != 0 {
+		t.Fatalf("counts must stay honest without the repair: %+v cited=%+v", recall.Counts, recall.Cited)
+	}
+}
