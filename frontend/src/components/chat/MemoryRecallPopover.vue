@@ -61,8 +61,8 @@
           <div class="memrec-src" data-testid="memory-recall-source">
             <div class="memrec-src-head">
               <span>{{ t('chat.memoryRecallSource') }}</span>
-              <span v-if="sourceWindow" class="memrec-src-range" data-testid="memory-recall-source-range">{{
-                rangeLabel(sourceWindow.startLine, sourceWindow.endLine)
+              <span v-if="sourceRange" class="memrec-src-range" data-testid="memory-recall-source-range">{{
+                rangeLabel(sourceRange.start, sourceRange.end)
               }}</span>
             </div>
             <div v-if="sourceWindow" ref="srcLinesRef" class="memrec-src-lines">
@@ -263,6 +263,15 @@ const activeCitation = ref(0)
 const activeRecord = computed<CitationRecord | null>(() => activeCitations.value[activeCitation.value] ?? null)
 const sourceWindow = computed(() =>
   active.value && activeRecord.value ? citationSource(active.value, activeRecord.value) : null,
+)
+/** The range the Source head names: what the citation itself declared, which
+ *  is the range its citation card names too. The window the record carries is
+ *  that range intersected with the lines the session was shown, and it decides
+ *  only which rows highlight and which rows draw. */
+const sourceRange = computed(() =>
+  sourceWindow.value && activeRecord.value && hasRange(activeRecord.value)
+    ? { start: activeRecord.value.lineStart, end: activeRecord.value.lineEnd }
+    : null,
 )
 
 /** The scrolling list and the scrolling source box inside a document: opening

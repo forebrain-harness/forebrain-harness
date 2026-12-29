@@ -573,4 +573,37 @@ describe('MemoryRecallPopover', () => {
     await nextTick()
     expect(body().scrollTop).toBe(600)
   })
+
+  it('names the range the citation declared in the Source head, not the part the session was shown', async () => {
+    const snapshot = Array.from({ length: 15 }, (_, i) => ({ number: i + 4, text: `line ${i + 4} body` }))
+    const data: MemoryRecall = {
+      recalled: [{ ...summary(), snapshot: { startLine: 4, lines: snapshot } }],
+      cited: [{
+        ...summaryCitation(),
+        lineStart: 10,
+        lineEnd: 14,
+        note: 'Used the dedupe rule from the wider range.',
+        window: {
+          startLine: 12,
+          endLine: 14,
+          lines: [12, 13, 14].map((number) => ({ number, text: `line ${number} body` })),
+        },
+      }],
+      counts: { recalled: 1, cited: 1, citedPercent: 100 },
+      sessions: [{ id: 's1', role: 'main' }],
+    }
+    const wrapper = panel(data)
+    await wrapper.findAll('[data-testid="memory-recall-entry"]')[0]!.trigger('click')
+
+    // The head and the citation card name the one range the citation declared
+    // — 10 to 14 — never the 12 to 14 the snapshot intersection narrowed it to.
+    expect(wrapper.get('[data-testid="memory-recall-source-range"]').text()).toBe('lines 10-14')
+    expect(wrapper.get('[data-testid="memory-recall-citation"]').text()).toContain('lines 10-14')
+
+    // The intersection still decides what draws and what highlights: the
+    // window's 12 to 14 inside the snapshot rows around them.
+    const lines = wrapper.findAll('[data-testid="memory-recall-source-line"]')
+    expect(lines.map((line) => line.attributes('data-line'))).toEqual(['10', '11', '12', '13', '14', '15', '16'])
+    expect(lines.map((line) => line.attributes('data-hit'))).toEqual(['false', 'false', 'true', 'true', 'true', 'false', 'false'])
+  })
 })

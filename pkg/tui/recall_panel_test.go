@@ -1984,3 +1984,83 @@ func TestMemoryRecallSessionSwitchThenFailedReadKeepsNoFigures(t *testing.T) {
 	repaintPeerPanelScreen(r)
 	require.Less(t, r.vpMemoriesSpan.row, 0, "no memories entry while this conversation has no figures")
 }
+
+// recallPartialWindowFixture is one cited entry whose citation declared lines
+// 10 to 14 while the snapshot the session was shown holds only lines 12 to 14
+// of them: the collector intersects a citation's range with the entry's
+// snapshot, so the declared range and the window can differ.
+func recallPartialWindowFixture() *memory.MemoryRecall {
+	snapshot := make([]memory.RecallSnapshotLine, 0, 20)
+	for n := 1; n <= 20; n++ {
+		snapshot = append(snapshot, memory.RecallSnapshotLine{
+			Number: n,
+			Text:   fmt.Sprintf("line %02d body", n),
+		})
+	}
+	record := memory.CitationRecord{
+		RecalledID: "r1", Path: "MEMORY.md", LineStart: 10, LineEnd: 14,
+		Note: "cited from the wider range", At: "2026-12-28T09:10:00Z",
+		SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+		Window: &memory.CitationWindow{StartLine: 12, EndLine: 14, Lines: snapshot[11:14]},
+	}
+	return &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{{
+			ID: "r1", Scope: memory.RecallScopeProject, Path: "MEMORY.md",
+			Kind: memory.RecallKindFile, Source: memory.RecallSourceRead, Tokens: 100,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-28T09:00:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+			Snapshot:  &memory.RecallSnapshot{StartLine: 1, Lines: snapshot},
+		}},
+		Cited:    []memory.CitationRecord{record},
+		Counts:   memory.RecallCounts{Recalled: 1, Cited: 1, CitedPercent: 100},
+		Sessions: []memory.SessionRef{{ID: "s-main", Role: memory.RecallRoleMain}},
+	}
+}
+
+// TestMemoryRecallSourceHeadNamesTheCitedRange pins what the Source head names:
+// the range the citation itself declared — the same range the Cited row beside
+// it names — never the intersection with the lines the session was shown. That
+// intersection still decides what highlights and which rows draw.
+func TestMemoryRecallSourceHeadNamesTheCitedRange(t *testing.T) {
+	useANSI256ColorProfile(t)
+	layout := recallPanelLayout(t, recallPanelFor(recallPartialWindowFixture(), 0), 120)
+	lines := recallPlainLines(layout)
+
+	head := lineWith(lines, "Source")
+	require.Contains(t, head, "lines 10-14", "the Source head names the range the citation declared")
+	require.NotContains(t, head, "lines 12-14", "the head never names the narrowed window as the cited range")
+	// The Cited row beside it names the same range, so one screen names one
+	// range: the head row and the citation row, and nothing narrowed.
+	named := 0
+	for _, line := range lines {
+		if strings.Contains(line, "lines 10-14") {
+			named++
+		}
+	}
+	require.Equal(t, 2, named, "the Source head and the Cited row both name the declared range")
+	require.NotContains(t, strings.Join(lines, "\n"), "lines 12-14", "the narrowed window is never named as the cited range")
+
+	// The window the snapshot narrowed the range to still decides the
+	// highlight: lines 12 to 14 are drawn in the accent treatment, and the
+	// snapshot rows either side of them are drawn plain.
+	for _, number := range []int{12, 13, 14} {
+		require.Contains(t, lineWith(layout.lines, fmt.Sprintf("line %02d body", number)),
+			panelTitleStyle.Render(fmt.Sprintf("%d  line %02d body", number, number)),
+			"line %d is inside the window the session was shown", number)
+	}
+	for _, number := range []int{10, 11, 15, 16} {
+		require.Contains(t, lineWith(layout.lines, fmt.Sprintf("line %02d body", number)),
+			panelGlyphStyle.Render(fmt.Sprintf("%d", number))+fmt.Sprintf("  line %02d body", number),
+			"line %d is context, not a cited line", number)
+	}
+}
+
+// TestMemoryRecallUnavailableCitationHeadKeepsItsDeclaredRange pins the honest
+// fallback the head's range switch used to carry: a citation the collector
+// could not place in the snapshot still names the range it declared, and still
+// draws no numbered line and no highlight.
+func TestMemoryRecallUnavailableCitationHeadKeepsItsDeclaredRange(t *testing.T) {
+	lines := recallPlainLines(recallPanelLayout(t, recallPanelFor(recallTestFixture(), 2), 120))
+	require.Contains(t, lineWith(lines, "Source"), "lines 12-18",
+		"an unplaced citation still names the range it declared")
+	require.Contains(t, strings.Join(lines, "\n"), "Location not recorded. No highlight available.")
+}

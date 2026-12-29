@@ -871,13 +871,11 @@ func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memor
 		b.side.scroll = scroll
 	}
 	head := panelAccentStyle.Render("Source")
-	label := ""
-	if record.Available && record.Window != nil {
-		label = recallRangeLabel(record.Window.StartLine, record.Window.EndLine)
-	} else {
-		label = recallRangeLabel(record.LineStart, record.LineEnd)
-	}
-	if label != "" {
+	// The head names the range the citation itself declared — the same range
+	// the Cited row beside it names — never the part of it the session was
+	// shown: the window the collector intersected that range with decides what
+	// highlights and which rows draw, not what the citation was.
+	if label := recallRangeLabel(record.LineStart, record.LineEnd); label != "" {
 		head += panelGlyphStyle.Render("  " + label)
 	}
 	prelaid(panelIndent, head)
