@@ -1,8 +1,11 @@
 package memory
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -324,4 +327,123 @@ func writeFileAtomic(path, body string) error {
 		return err
 	}
 	return os.Rename(tempPath, path)
+}
+
+// isolatedMemoryWorkspace is one consolidation pass's scratch copy of a
+// scope's live memory root: everything the pass reads its inputs from and
+// writes its artifacts into lives here, so the live root stays exactly as the
+// user's reset left it for as long as the model runs — seconds to minutes.
+// The pipeline publishes the copy's changes back only after it re-confirmed
+// the pass still owns the scope's consolidation job; a reset drops that
+// ownership, so a pass that outlives the reset has nothing left to write back
+// into the root the reset just cleared.
+type isolatedMemoryWorkspace struct {
+	liveRoot string
+	dir      string
+}
+
+// newIsolatedMemoryWorkspace copies liveRoot into a fresh temporary directory,
+// git baseline included, so the pass diffs exactly what the live root's own
+// baseline says changed. The live root is only read.
+func newIsolatedMemoryWorkspace(liveRoot string) (*isolatedMemoryWorkspace, error) {
+	dir, err := os.MkdirTemp("", "forebrain-memory-pass-")
+	if err != nil {
+		return nil, fmt.Errorf("create isolated memory workspace: %w", err)
+	}
+	workspace := &isolatedMemoryWorkspace{liveRoot: liveRoot, dir: dir}
+	if err := copyMemoryRoot(liveRoot, dir); err != nil {
+		workspace.discard()
+		return nil, fmt.Errorf("copy memory workspace: %w", err)
+	}
+	return workspace, nil
+}
+
+// discard removes the scratch copy. Every way out of a pass runs it — success,
+// model failure, lost ownership, cancellation — so a pass leaks no temporary
+// directory. A removal that fails is logged rather than returned: it is a
+// leftover directory, never a reason to fail the scope's pass.
+func (w *isolatedMemoryWorkspace) discard() {
+	if err := os.RemoveAll(w.dir); err != nil {
+		slog.Warn("remove isolated memory workspace", "path", w.dir, "error", err)
+	}
+}
+
+// publish writes the pass's changes from the scratch copy back to the live
+// root: every file the copy added or rewrote is replaced atomically, every file
+// it deleted is removed. Only the paths the copy's own baseline reports as
+// changed are touched, so a note a turn captured in the live root while the
+// pass ran is left alone rather than mirrored away, and a file whose bytes
+// already match the copy is not rewritten, so the modification time that keeps
+// a pending note pending does not move. The pass's own diff file is never
+// published.
+//
+// It is not a transaction: a failure part way through leaves the files already
+// published in place, each of them whole. The live baseline is reset only
+// after a complete publish, so the next pass's diff still covers whatever did
+// not land.
+func (w *isolatedMemoryWorkspace) publish(ctx context.Context) error {
+	status, err := runGit(ctx, w.dir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	if err != nil {
+		return err
+	}
+	for _, entry := range strings.Split(status, "\x00") {
+		if len(entry) < 4 {
+			continue
+		}
+		code, path := entry[:2], entry[3:]
+		if path == phase2WorkspaceDiffFile {
+			continue
+		}
+		target := filepath.Join(w.liveRoot, filepath.FromSlash(path))
+		if strings.Contains(code, "D") {
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("publish removed %s: %w", path, err)
+			}
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(w.dir, filepath.FromSlash(path)))
+		if err != nil {
+			return fmt.Errorf("publish read %s: %w", path, err)
+		}
+		if current, err := os.ReadFile(target); err == nil && bytes.Equal(current, body) {
+			continue
+		}
+		if err := writeFileAtomic(target, string(body)); err != nil {
+			return fmt.Errorf("publish wrote %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// copyMemoryRoot copies the regular files and directories of source into
+// destination. Symlinks and every other irregular entry are left out: the copy
+// is the whole filesystem the pass may address, and anything reachable only by
+// following a link out of its own tree is not memory it consolidates.
+func copyMemoryRoot(source, destination string) error {
+	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(destination, relative)
+		switch {
+		case entry.IsDir():
+			return os.MkdirAll(target, 0o755)
+		case entry.Type().IsRegular():
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, body, info.Mode().Perm())
+		default:
+			return nil
+		}
+	})
 }

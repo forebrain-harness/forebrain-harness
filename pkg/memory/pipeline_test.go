@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -469,12 +470,20 @@ func TestConsolidationInstructionIsIdenticalAcrossProjects(t *testing.T) {
 type recordingConsolidator struct {
 	mu    sync.Mutex
 	roots []Root
+	// probe is a memory-root-relative path read out of every workspace the
+	// pass is handed, so a test can see which scope's memory it actually read.
+	probe string
+	seen  []string
 }
 
 func (r *recordingConsolidator) RunMemoryConsolidation(_ context.Context, root Root, _ ConsolidationPrompt) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.roots = append(r.roots, root)
+	if r.probe != "" {
+		body, _ := os.ReadFile(filepath.Join(root.MemoryRoot, r.probe))
+		r.seen = append(r.seen, string(body))
+	}
 	return nil
 }
 
@@ -514,7 +523,7 @@ func TestConsolidateWorkspaceIntegratesOnlyTheWorkspace(t *testing.T) {
 	}
 
 	roots := testRoots(t)
-	consolidator := &recordingConsolidator{}
+	consolidator := &recordingConsolidator{probe: filepath.Join("extensions", "ad_hoc", "notes", "2026-09-01T00-00-00-migrated.md")}
 	pipeline := &Pipeline{
 		Store: store, Roots: roots, ExtractLLM: extract, Consolidator: consolidator,
 		Cfg: &appcfg.Root{}, SessionProjectKey: "",
@@ -536,8 +545,11 @@ func TestConsolidateWorkspaceIntegratesOnlyTheWorkspace(t *testing.T) {
 	if consolidator.calls() != 1 {
 		t.Fatalf("consolidator calls = %d, want exactly the global scope's pass", consolidator.calls())
 	}
-	if consolidator.roots[0].MemoryRoot != globalRoot.MemoryRoot {
-		t.Fatalf("consolidated %q, want the global scope", consolidator.roots[0].MemoryRoot)
+	if consolidator.roots[0].MemoryRoot == globalRoot.MemoryRoot {
+		t.Fatalf("the pass consolidated the live global root %q in place, want an isolated workspace", consolidator.roots[0].MemoryRoot)
+	}
+	if len(consolidator.seen) != 1 || !strings.Contains(consolidator.seen[0], "a note the migration wrote") {
+		t.Fatalf("the consolidated workspace held %q, want the global scope's migrated note", consolidator.seen)
 	}
 
 	// The claimable rollout was never extracted.
@@ -834,6 +846,7 @@ func TestRunStage1EmptyMergeKeepsTheAccumulatedResult(t *testing.T) {
 type markerConsolidator struct {
 	mu    sync.Mutex
 	calls int
+	roots []Root
 }
 
 func (c *markerConsolidator) RunMemoryConsolidation(_ context.Context, root Root, prompt ConsolidationPrompt) error {
@@ -842,6 +855,7 @@ func (c *markerConsolidator) RunMemoryConsolidation(_ context.Context, root Root
 	}
 	c.mu.Lock()
 	c.calls++
+	c.roots = append(c.roots, root)
 	c.mu.Unlock()
 	body := "# Memory\n\n"
 	for _, name := range []string{"raw_memories.md", promotionCandidatesFileName} {
@@ -864,6 +878,16 @@ func (c *markerConsolidator) callCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls
+}
+
+// lastRoot reports the memory root the last pass was handed.
+func (c *markerConsolidator) lastRoot() Root {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.roots) == 0 {
+		return Root{}
+	}
+	return c.roots[len(c.roots)-1]
 }
 
 // ageGlobalConsolidationJob moves the global consolidation job's finish into
@@ -1626,5 +1650,383 @@ func TestGlobalResetEpochComparesCandidateTimesAtNanosecondResolution(t *testing
 	}
 	if data, err := os.ReadFile(memoryPath); err != nil || !strings.Contains(string(data), "SAME-SECOND-CAND-MARKER") {
 		t.Fatalf("the candidate written after the reset did not reach the global memory: %v %q", err, data)
+	}
+}
+
+// gatedConsolidator holds a consolidation pass inside the consolidator until
+// the test releases it, and then writes the artifacts a real pass writes into
+// the root it was handed — still writing after the pass's context was
+// cancelled, the way a model that does not notice a cancelled context finishes
+// its turn. It records the root it was handed and whether the live root
+// already held the artifacts while it ran, which is how a test tells an
+// isolated workspace from the live root.
+type gatedConsolidator struct {
+	liveRoot string
+	entered  chan struct{}
+	resume   chan struct{}
+	mu       sync.Mutex
+	root     Root
+	handed   int
+	liveSaw  bool
+}
+
+func newGatedConsolidator(liveRoot string) *gatedConsolidator {
+	return &gatedConsolidator{liveRoot: liveRoot, entered: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (c *gatedConsolidator) RunMemoryConsolidation(_ context.Context, root Root, prompt ConsolidationPrompt) error {
+	if prompt.Instruction == "" {
+		return os.ErrInvalid
+	}
+	c.mu.Lock()
+	first := c.handed == 0
+	c.root = root
+	c.handed++
+	c.mu.Unlock()
+	if first {
+		close(c.entered)
+	}
+	<-c.resume
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "MEMORY.md"), []byte("# Memory\n\n- the user prefers tabs LATE-WRITEBACK-MARKER\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("v1\n\n## User Profile\n\n- the user prefers tabs LATE-WRITEBACK-MARKER\n"), 0o644); err != nil {
+		return err
+	}
+	_, statErr := os.Stat(filepath.Join(c.liveRoot, "MEMORY.md"))
+	c.mu.Lock()
+	if statErr == nil {
+		c.liveSaw = true
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// handedRoot reports the memory root the consolidator was handed and how many
+// times it was called.
+func (c *gatedConsolidator) handedRoot() (Root, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.root, c.handed
+}
+
+// sawLiveRootArtifacts reports whether the live root already held the pass's
+// artifacts while the pass was still inside the consolidator.
+func (c *gatedConsolidator) sawLiveRootArtifacts() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.liveSaw
+}
+
+// brokenConsolidator writes the artifacts a pass writes and then fails, or
+// writes artifacts that do not validate, so a test can tell a pass that did
+// not succeed from one that did: neither may publish anything into the live
+// root.
+type brokenConsolidator struct {
+	summary  string
+	agentErr error
+	mu       sync.Mutex
+	roots    []Root
+}
+
+func (c *brokenConsolidator) RunMemoryConsolidation(_ context.Context, root Root, prompt ConsolidationPrompt) error {
+	if prompt.Instruction == "" {
+		return os.ErrInvalid
+	}
+	c.mu.Lock()
+	c.roots = append(c.roots, root)
+	c.mu.Unlock()
+	if c.summary != "" {
+		if err := os.WriteFile(filepath.Join(root.MemoryRoot, "MEMORY.md"), []byte("# Memory\n\n- the user prefers tabs FAILED-PASS-MARKER\n"), 0o644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte(c.summary), 0o644); err != nil {
+			return err
+		}
+	}
+	return c.agentErr
+}
+
+// lastRoot reports the memory root the pass was handed.
+func (c *brokenConsolidator) lastRoot() Root {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.roots) == 0 {
+		return Root{}
+	}
+	return c.roots[len(c.roots)-1]
+}
+
+// phase2JobState reads the scope's consolidation job row: its status, and the
+// reason it last failed with when it has one.
+func phase2JobState(t *testing.T, store *Store, scope Scope) (string, sql.NullString) {
+	t.Helper()
+	var status string
+	var lastError sql.NullString
+	if err := store.DB.QueryRowContext(context.Background(),
+		`SELECT status,last_error FROM fb_memory_jobs WHERE kind=? AND job_key=? AND agent_id=?`,
+		JobKindConsolidate, consolidateJobKey(store.AgentID(), scope), store.AgentID()).Scan(&status, &lastError); err != nil {
+		t.Fatalf("read consolidation job: %v", err)
+	}
+	return status, lastError
+}
+
+// stage2Fixture is one project scope with a single stage-1 output to
+// consolidate: the live root a pass must leave alone for as long as it runs,
+// and a pipeline wired to a store that already holds that input.
+type stage2Fixture struct {
+	store  *Store
+	scope  Scope
+	roots  Roots
+	live   Root
+	marker string
+}
+
+func newStage2Fixture(t *testing.T, marker string) *stage2Fixture {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "thread", ThreadMemoryEnabled, SessionSourceTUI, now-100)
+	if err := store.UpsertStage1Output(ctx, Stage1Output{
+		ThreadID: "thread", ProjectKey: testProjectKey, SourceUpdatedAt: now - 100,
+		RawMemory: "the user prefers tabs " + marker, RolloutSummary: "summary",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	roots := testRoots(t)
+	scope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	return &stage2Fixture{store: store, scope: scope, roots: roots, live: roots.Scope(scope), marker: marker}
+}
+
+func (f *stage2Fixture) pipeline(consolidator ConsolidationRunner) *Pipeline {
+	return &Pipeline{Store: f.store, Roots: f.roots, SessionProjectKey: testProjectKey, Consolidator: consolidator}
+}
+
+func (f *stage2Fixture) settings() appcfg.MemoriesConfig {
+	return appcfg.MemoriesConfig{MaxRawMemoriesForConsolidation: 256, MaxUnusedDays: 30}
+}
+
+// assertLiveRootEmpty checks that a pass which published nothing left no
+// artifact of its own in the live root.
+func (f *stage2Fixture) assertLiveRootEmpty(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if data, err := os.ReadFile(filepath.Join(f.live.MemoryRoot, name)); err == nil {
+			t.Fatalf("the live memory root was written by a pass that published nothing: %s =\n%s", name, data)
+		}
+	}
+}
+
+// TestResetDuringConsolidationLeavesTheClearedRootEmpty is the F12 regression:
+// a memory reset that lands while a consolidation pass is in flight must leave
+// the scope empty. The pass works in an isolated copy of the memory root and
+// publishes it only while it still owns the scope's consolidation job; a reset
+// removes that ownership, so a pass that ignores the cancellation and reports
+// success afterwards has nothing left to write back into the root the reset
+// just cleared — and it leaves no copy behind either.
+func TestResetDuringConsolidationLeavesTheClearedRootEmpty(t *testing.T) {
+	ctx := context.Background()
+	fixture := newStage2Fixture(t, "LATE-WRITEBACK-MARKER")
+	consolidator := newGatedConsolidator(fixture.live.MemoryRoot)
+	pipeline := fixture.pipeline(consolidator)
+	done := make(chan error, 1)
+	go func() {
+		done <- pipeline.runStage2(ctx, fixture.scope, fixture.settings())
+	}()
+	select {
+	case <-consolidator.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the consolidation pass never reached the consolidator")
+	}
+
+	// The reset pair every surface runs, while the pass is inside the model.
+	if err := fixture.store.ResetScope(ctx, fixture.scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(fixture.live); err != nil {
+		t.Fatal(err)
+	}
+	close(consolidator.resume)
+	var passErr error
+	select {
+	case passErr = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the consolidation pass did not finish after the reset")
+	}
+	if passErr == nil || !strings.Contains(passErr.Error(), "ownership") {
+		t.Fatalf("the pass the reset interrupted returned %v, want a lost-ownership error", passErr)
+	}
+
+	fixture.assertLiveRootEmpty(t, "MEMORY.md", "memory_summary.md")
+	workspace, calls := consolidator.handedRoot()
+	if calls != 1 {
+		t.Fatalf("consolidator calls = %d, want the one pass the reset interrupted", calls)
+	}
+	if workspace.MemoryRoot == fixture.live.MemoryRoot {
+		t.Fatalf("the pass consolidated the live memory root %q instead of an isolated workspace", workspace.MemoryRoot)
+	}
+	if _, err := os.Stat(workspace.MemoryRoot); !os.IsNotExist(err) {
+		t.Fatalf("the pass left its workspace behind at %q: %v", workspace.MemoryRoot, err)
+	}
+	if consolidator.sawLiveRootArtifacts() {
+		t.Fatal("the live root already held the pass's artifacts while the pass was still running")
+	}
+	var jobs int
+	if err := fixture.store.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fb_memory_jobs WHERE kind=? AND job_key=? AND agent_id=?`,
+		JobKindConsolidate, consolidateJobKey(fixture.store.AgentID(), fixture.scope), fixture.store.AgentID()).Scan(&jobs); err != nil {
+		t.Fatal(err)
+	}
+	if jobs != 0 {
+		t.Fatalf("the reset's consolidation job row came back: %d rows", jobs)
+	}
+}
+
+// TestConsolidationRunsInACopyAndPublishesAfterwards pins the other half of
+// the contract: the pass reads and writes a copy of the scope's memory root,
+// and what that copy changed — the rewitten artifacts and the generated inputs
+// alike — reaches the live root once the pass still owns its job and its
+// artifacts validate, leaving the baseline the next pass diffs against clean.
+func TestConsolidationRunsInACopyAndPublishesAfterwards(t *testing.T) {
+	ctx := context.Background()
+	fixture := newStage2Fixture(t, "PUBLISHED-MARKER")
+	consolidator := &markerConsolidator{}
+	pipeline := fixture.pipeline(consolidator)
+	if err := pipeline.runStage2(ctx, fixture.scope, fixture.settings()); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("consolidator calls = %d, want the one pass", consolidator.callCount())
+	}
+	workspace := consolidator.lastRoot()
+	if workspace.MemoryRoot == fixture.live.MemoryRoot {
+		t.Fatalf("the pass consolidated the live memory root %q instead of an isolated workspace", workspace.MemoryRoot)
+	}
+	if _, err := os.Stat(workspace.MemoryRoot); !os.IsNotExist(err) {
+		t.Fatalf("the pass left its workspace behind at %q: %v", workspace.MemoryRoot, err)
+	}
+	memory, err := os.ReadFile(filepath.Join(fixture.live.MemoryRoot, "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("the pass's result was not published: %v", err)
+	}
+	if !strings.Contains(string(memory), fixture.marker) {
+		t.Fatalf("published MEMORY.md =\n%s", memory)
+	}
+	summary, err := os.ReadFile(filepath.Join(fixture.live.MemoryRoot, "memory_summary.md"))
+	if err != nil || !strings.HasPrefix(string(summary), "v1\n") {
+		t.Fatalf("published memory_summary.md = %q err=%v", summary, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(fixture.live.MemoryRoot, "raw_memories.md"))
+	if err != nil || !strings.Contains(string(raw), fixture.marker) {
+		t.Fatalf("published raw_memories.md = %q err=%v", raw, err)
+	}
+	if _, changed, err := memoryWorkspaceDiff(ctx, fixture.live.MemoryRoot); err != nil || changed {
+		t.Fatalf("the published pass left uncommitted changes behind: changed=%v err=%v", changed, err)
+	}
+	if status, _ := phase2JobState(t, fixture.store, fixture.scope); status != jobStatusDone {
+		t.Fatalf("consolidation job status = %q, want %q", status, jobStatusDone)
+	}
+
+	// A second pass over the published root has nothing to do: the copy it
+	// works on inherits the baseline the first pass committed, so the same
+	// input is not folded in twice and no model call is spent.
+	if _, err := fixture.store.DB.ExecContext(ctx,
+		`UPDATE fb_memory_jobs SET finished_at=? WHERE kind=? AND job_key=? AND agent_id=?`,
+		time.Now().Unix()-phase2CooldownSeconds-60, JobKindConsolidate,
+		consolidateJobKey(fixture.store.AgentID(), fixture.scope), fixture.store.AgentID()); err != nil {
+		t.Fatal(err)
+	}
+	second := &markerConsolidator{}
+	if err := fixture.pipeline(second).runStage2(ctx, fixture.scope, fixture.settings()); err != nil {
+		t.Fatal(err)
+	}
+	if second.callCount() != 0 {
+		t.Fatalf("a second pass over the unchanged workspace ran the model: calls = %d", second.callCount())
+	}
+}
+
+// TestConsolidationFailurePublishesNothingIntoTheLiveRoot pins the failure
+// path: a consolidator that writes its artifacts and then fails publishes
+// nothing, so a failed pass cannot leave a half-consolidated memory behind —
+// and its workspace is removed.
+func TestConsolidationFailurePublishesNothingIntoTheLiveRoot(t *testing.T) {
+	ctx := context.Background()
+	fixture := newStage2Fixture(t, "FAILED-PASS-MARKER")
+	consolidator := &brokenConsolidator{
+		summary:  "v1\n\n## User Profile\n\n- the user prefers tabs FAILED-PASS-MARKER\n",
+		agentErr: errors.New("consolidation model exploded"),
+	}
+	pipeline := fixture.pipeline(consolidator)
+	err := pipeline.runStage2(ctx, fixture.scope, fixture.settings())
+	if err == nil || !strings.Contains(err.Error(), "consolidation model exploded") {
+		t.Fatalf("failed pass returned %v, want the consolidator's error", err)
+	}
+	fixture.assertLiveRootEmpty(t, "MEMORY.md", "memory_summary.md", "raw_memories.md")
+	if workspace := consolidator.lastRoot(); workspace.MemoryRoot == "" || workspace.MemoryRoot == fixture.live.MemoryRoot {
+		t.Fatalf("the failed pass handed the consolidator %q, want an isolated workspace", workspace.MemoryRoot)
+	}
+	if _, statErr := os.Stat(consolidator.lastRoot().MemoryRoot); !os.IsNotExist(statErr) {
+		t.Fatalf("the failed pass left its workspace behind: %v", statErr)
+	}
+	if status, _ := phase2JobState(t, fixture.store, fixture.scope); status == jobStatusDone {
+		t.Fatalf("a pass that published nothing recorded its job as %q", status)
+	}
+}
+
+// TestConsolidationInvalidArtifactsPublishNothing pins the validation failure:
+// a pass whose artifacts do not validate is a failed pass, so nothing it wrote
+// reaches the live root and its workspace is removed.
+func TestConsolidationInvalidArtifactsPublishNothing(t *testing.T) {
+	ctx := context.Background()
+	fixture := newStage2Fixture(t, "FAILED-PASS-MARKER")
+	consolidator := &brokenConsolidator{summary: "no version header\n"}
+	pipeline := fixture.pipeline(consolidator)
+	if err := pipeline.runStage2(ctx, fixture.scope, fixture.settings()); err == nil {
+		t.Fatal("a pass with an invalid summary succeeded")
+	}
+	fixture.assertLiveRootEmpty(t, "MEMORY.md", "memory_summary.md")
+	if _, statErr := os.Stat(consolidator.lastRoot().MemoryRoot); !os.IsNotExist(statErr) {
+		t.Fatalf("the failed pass left its workspace behind: %v", statErr)
+	}
+	if status, _ := phase2JobState(t, fixture.store, fixture.scope); status == jobStatusDone {
+		t.Fatalf("a pass with invalid artifacts recorded its job as %q", status)
+	}
+}
+
+// TestCancelledConsolidationPublishesNothing pins cancellation: a pass whose
+// context was cancelled keeps its result out of the live root, and still
+// removes its workspace. The consolidator here finishes writing after the
+// cancellation, which is the case a reset cannot rely on the model to handle.
+func TestCancelledConsolidationPublishesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fixture := newStage2Fixture(t, "LATE-WRITEBACK-MARKER")
+	consolidator := newGatedConsolidator(fixture.live.MemoryRoot)
+	pipeline := fixture.pipeline(consolidator)
+	done := make(chan error, 1)
+	go func() {
+		done <- pipeline.runStage2(ctx, fixture.scope, fixture.settings())
+	}()
+	select {
+	case <-consolidator.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the consolidation pass never reached the consolidator")
+	}
+	cancel()
+	close(consolidator.resume)
+	var passErr error
+	select {
+	case passErr = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the cancelled consolidation pass did not finish")
+	}
+	if passErr == nil {
+		t.Fatal("a cancelled consolidation pass reported success")
+	}
+	fixture.assertLiveRootEmpty(t, "MEMORY.md", "memory_summary.md")
+	workspace, _ := consolidator.handedRoot()
+	if _, statErr := os.Stat(workspace.MemoryRoot); !os.IsNotExist(statErr) {
+		t.Fatalf("the cancelled pass left its workspace behind at %q: %v", workspace.MemoryRoot, statErr)
 	}
 }

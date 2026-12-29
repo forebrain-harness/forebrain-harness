@@ -472,7 +472,7 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 		}
 		return cause
 	}
-	if err := prepareMemoryWorkspace(ctx, root.MemoryRoot); err != nil {
+	if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
 		return fail("failed_prepare_workspace", err)
 	}
 	var rows []Stage1Output
@@ -491,12 +491,33 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 				watermark = row.SourceUpdatedAt
 			}
 		}
-		if err := syncPhase2WorkspaceInputs(root.MemoryRoot, rows); err != nil {
+	}
+	// The whole pass runs in an isolated copy of the scope's memory root: the
+	// workspace it prepares, the inputs it syncs, the diff it hands the model
+	// and every file the model writes stay inside that copy. The live root is
+	// written only by publish, which happens once the pass re-confirmed that
+	// it still owns this scope's consolidation job — a memory reset removes
+	// that ownership, so a pass that outlives a reset has nothing left to
+	// write back into the root the reset just cleared.
+	workspace, err := newIsolatedMemoryWorkspace(root.MemoryRoot)
+	if err != nil {
+		return fail("failed_prepare_workspace", err)
+	}
+	defer workspace.discard()
+	if err := prepareMemoryWorkspace(ctx, workspace.dir); err != nil {
+		return fail("failed_prepare_workspace", err)
+	}
+	// isolated is the root the model addresses: the same scope and state
+	// roots, with the memory root pointing at the pass's own copy.
+	isolated := root
+	isolated.MemoryRoot = workspace.dir
+	if scope.Kind == ScopeProject {
+		if err := syncPhase2WorkspaceInputs(workspace.dir, rows); err != nil {
 			return fail("failed_sync_workspace_inputs", err)
 		}
 		hasInput = len(rows) > 0
 	} else if globalCandidatesChangedSince(p.Roots, claim.InputWatermark) {
-		hasInput, err = syncGlobalPhase2InputsSince(p.Roots, root.MemoryRoot, claim.InputWatermark)
+		hasInput, err = syncGlobalPhase2InputsSince(p.Roots, workspace.dir, claim.InputWatermark)
 		if err != nil {
 			return fail("failed_sync_workspace_inputs", err)
 		}
@@ -513,7 +534,7 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	// The consolidation watermark is deliberately not advanced here. It records
 	// which notes a pass folded in, and this pass folded in nothing; moving it
 	// would mark a note written in the same instant as already consolidated.
-	if !hasInput && !hasExtensionInput(root.MemoryRoot) && !consolidationArtifactsExist(root.MemoryRoot) {
+	if !hasInput && !hasExtensionInput(workspace.dir) && !consolidationArtifactsExist(workspace.dir) {
 		_, err := p.Store.MarkGlobalPhase2Succeeded(ctx, scope, claim.OwnershipToken, watermark, rows)
 		return err
 	}
@@ -525,18 +546,18 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	// note's mtime against a same-second snapshot can only err in one direction,
 	// and re-consolidating a note is harmless where losing one is not.
 	snapshot := time.Now().Add(-time.Second)
-	diff, changed, err := memoryWorkspaceDiff(ctx, root.MemoryRoot)
+	diff, changed, err := memoryWorkspaceDiff(ctx, workspace.dir)
 	if err != nil {
 		return fail("failed_workspace_status", err)
 	}
-	if !changed && validateConsolidationArtifacts(root.MemoryRoot) == nil {
+	if !changed && validateConsolidationArtifacts(workspace.dir) == nil {
 		if err := markConsolidationStart(root, snapshot); err != nil {
 			slog.Warn("record memory consolidation marker", "error", err)
 		}
 		_, err := p.Store.MarkGlobalPhase2Succeeded(ctx, scope, claim.OwnershipToken, watermark, rows)
 		return err
 	}
-	if err := writeMemoryWorkspaceDiff(root.MemoryRoot, diff); err != nil {
+	if err := writeMemoryWorkspaceDiff(workspace.dir, diff); err != nil {
 		return fail("failed_workspace_diff_file", err)
 	}
 	if p.Consolidator == nil {
@@ -552,7 +573,7 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	// skips an unchanged scope outright), so this measure costs nothing on the
 	// passes that never run a model.
 	measure := func() ([]SummaryViolation, error) {
-		raw, err := os.ReadFile(SummaryPath(root))
+		raw, err := os.ReadFile(SummaryPath(isolated))
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, nil
@@ -565,7 +586,7 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	if err != nil {
 		return fail("failed_read_summary", err)
 	}
-	prompt := buildConsolidationPrompt(root.MemoryRoot, scope, before)
+	prompt := buildConsolidationPrompt(workspace.dir, scope, before)
 	agentCtx, cancel := context.WithCancel(ctx)
 	heartbeatDone := make(chan error, 1)
 	go func() {
@@ -595,11 +616,11 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 		cancel()
 		return <-heartbeatDone
 	}
-	if agentErr := p.Consolidator.RunMemoryConsolidation(agentCtx, root, prompt); agentErr != nil {
+	if agentErr := p.Consolidator.RunMemoryConsolidation(agentCtx, isolated, prompt); agentErr != nil {
 		stopHeartbeat()
 		return fail("failed_agent", agentErr)
 	}
-	if err := validateConsolidationArtifacts(root.MemoryRoot); err != nil {
+	if err := validateConsolidationArtifacts(workspace.dir); err != nil {
 		stopHeartbeat()
 		return fail("failed_invalid_artifacts", err)
 	}
@@ -612,13 +633,13 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	// asked to fix it once more, in place, and what remains after that is
 	// logged and carried into the next pass's list.
 	if len(final) > 0 {
-		repair := buildConsolidationPrompt(root.MemoryRoot, scope, nil)
+		repair := buildConsolidationPrompt(workspace.dir, scope, nil)
 		repair.Context += "\nThe memory_summary.md written in the previous consolidation pass still violates its budgets (measured just now). Fix exactly these in this pass; keep everything else:\n" + formatSummaryViolations(final)
-		if err := p.Consolidator.RunMemoryConsolidation(agentCtx, root, repair); err != nil {
+		if err := p.Consolidator.RunMemoryConsolidation(agentCtx, isolated, repair); err != nil {
 			stopHeartbeat()
 			return fail("failed_agent_repair", err)
 		}
-		if err := validateConsolidationArtifacts(root.MemoryRoot); err != nil {
+		if err := validateConsolidationArtifacts(workspace.dir); err != nil {
 			stopHeartbeat()
 			return fail("failed_invalid_artifacts", err)
 		}
@@ -640,14 +661,27 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 		return fail("failed_confirm_ownership", err)
 	}
 	logSummaryBudget(scope, before, final)
+	// The pass still owns this scope's consolidation job, so its result may
+	// land. A reset that got in between the ownership check above and this
+	// publish is the one window left: it is as short as the copy of the
+	// changed files, never the minutes the model ran.
+	if err := workspace.publish(ctx); err != nil {
+		return fail("failed_workspace_commit", err)
+	}
 	if err := resetMemoryWorkspaceBaseline(ctx, root.MemoryRoot, snapshot); err != nil {
 		return fail("failed_workspace_commit", err)
 	}
 	if err := markConsolidationStart(root, snapshot); err != nil {
 		slog.Warn("record memory consolidation marker", "error", err)
 	}
-	_, err = p.Store.MarkGlobalPhase2Succeeded(ctx, scope, claim.OwnershipToken, watermark, rows)
-	return err
+	succeeded, err := p.Store.MarkGlobalPhase2Succeeded(ctx, scope, claim.OwnershipToken, watermark, rows)
+	if err != nil {
+		return err
+	}
+	if !succeeded {
+		slog.Warn("memory consolidation published after its scope was reset", "scope", scope.ID())
+	}
+	return nil
 }
 
 // globalCandidatesChangedSince reports whether any project scope asserts a
