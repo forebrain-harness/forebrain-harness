@@ -200,6 +200,7 @@
       <ForebrainModal :open="resetOpen" size="sm" :title="t('memories.resetAllTitle')" @close="resetOpen = false">
         <div class="fhs inline" data-testid="memories-reset-dialog">
           <p>{{ scope === 'project' ? t('memories.resetProjectHint') : t('memories.resetGlobalHint') }}</p>
+          <p v-if="resetError" class="ferr" data-testid="memories-reset-error">{{ resetError }}</p>
         </div>
         <template #footer>
           <div class="fh-dialog-acts">
@@ -251,6 +252,14 @@ const scope = ref<'project' | 'global'>(props.hasProjectScope ? 'project' : 'glo
 
 const projectIdOf = computed(() => (scope.value === 'project' ? props.projectId : undefined))
 
+/** A scope and the project it names, as one comparable value: the library on
+ *  screen. Two scopes never share it, and neither do two projects. */
+function libraryKey(scope: 'project' | 'global', projectId?: string): string {
+  return scope === 'project' ? `project|${projectId ?? ''}` : 'global'
+}
+
+const scopeContext = computed(() => libraryKey(scope.value, props.projectId))
+
 const { rows, total, page, q, loading, error, reload, hasMore, filters } = useServerList<MemoryFileRecord>(
   (query) => forebrainApi.memoryFilesPage(query),
   {
@@ -271,12 +280,39 @@ const countText = computed(() =>
     : t('models.groupCount', { n: total.value }),
 )
 
-function pickScope(next: 'project' | 'global'): void {
-  if (next === scope.value) return
-  if (next === 'project' && !props.hasProjectScope) return
-  scope.value = next
-  filters.value = next === 'project' ? { scope: 'project', projectId: props.projectId } : { scope: 'global' }
+/** The server-list filters that name the library on screen. */
+function scopeFilters(): Record<string, unknown> {
+  return scope.value === 'project' ? { scope: 'project', projectId: props.projectId } : { scope: 'global' }
 }
+
+/** A tab picked by hand outranks the workspace's late answer: once a scope is
+ *  chosen there, no arriving project target moves it. */
+let userPickedScope = false
+
+function pickScope(next: 'project' | 'global'): void {
+  if (next === 'project' && !props.hasProjectScope) return
+  userPickedScope = true
+  if (next === scope.value) return
+  scope.value = next
+  filters.value = scopeFilters()
+}
+
+// The page can mount before the window's target resolves (the host loads the
+// project list asynchronously and names the project later): follow the props
+// that name the project instead of keeping the first read. Assigning the
+// filters is what asks the server — the list's own watch reloads on it — so a
+// change is one read, never two.
+watch(
+  () => [props.hasProjectScope, props.projectId] as const,
+  ([hasProjectScope]) => {
+    if (!hasProjectScope) scope.value = 'global'
+    else if (!userPickedScope) scope.value = 'project'
+    const next = scopeFilters()
+    if (next.scope !== filters.value.scope || String(next.projectId ?? '') !== String(filters.value.projectId ?? '')) {
+      filters.value = next
+    }
+  },
+)
 
 function refresh(): void {
   void reload()
@@ -309,43 +345,64 @@ const loadingEditor = ref(false)
 const editorError = ref('')
 const saving = ref(false)
 
+/** The library and the file the open editor was read from: a save or a delete
+ *  writes here, never to whatever library the page shows later. */
+const openedContext = ref<{ scope: 'project' | 'global'; projectId?: string; path: string } | null>(null)
+/** The newest read's number: an answer older than it is dropped instead of
+ *  landing in whichever editor is open now. */
+let openSeq = 0
+
 const dirty = computed(() => editing.value !== null && !loadingEditor.value && draft.value !== loaded.value)
 
 async function openFile(row: MemoryFileRecord): Promise<void> {
+  if (saving.value) return
+  const context = { scope: scope.value, projectId: projectIdOf.value, path: row.path }
+  const seq = ++openSeq
+  openedContext.value = context
   editing.value = row
   editorError.value = ''
   draft.value = ''
   loaded.value = ''
   loadingEditor.value = true
   try {
-    const answer = await forebrainApi.memoryFileRead(scope.value, row.path, projectIdOf.value)
+    const answer = await forebrainApi.memoryFileRead(context.scope, context.path, context.projectId)
+    if (seq !== openSeq || editing.value?.path !== row.path) return
     draft.value = answer.content
     loaded.value = answer.content
   } catch (cause) {
+    if (seq !== openSeq || editing.value?.path !== row.path) return
     editorError.value = getErrorMessage(cause)
   } finally {
-    loadingEditor.value = false
+    if (seq === openSeq) loadingEditor.value = false
   }
+}
+
+/** Put the editor away and drop any read still on its way. */
+function resetEditor(): void {
+  openSeq += 1
+  editing.value = null
+  openedContext.value = null
+  draft.value = ''
+  loaded.value = ''
+  editorError.value = ''
+  loadingEditor.value = false
 }
 
 function closeEditor(): void {
   if (saving.value) return
-  editing.value = null
-  draft.value = ''
-  loaded.value = ''
-  editorError.value = ''
+  resetEditor()
 }
 
 async function saveEditor(): Promise<void> {
-  const row = editing.value
-  if (!row || !dirty.value || saving.value) return
+  const context = openedContext.value
+  if (!context || editing.value?.path !== context.path || !dirty.value || saving.value) return
   saving.value = true
   editorError.value = ''
   pageError.value = ''
   try {
-    await forebrainApi.memoryFileWrite(scope.value, row.path, draft.value, projectIdOf.value)
-    editing.value = null
-    notice.value = t('memories.savedFile', { path: row.path })
+    await forebrainApi.memoryFileWrite(context.scope, context.path, draft.value, context.projectId)
+    resetEditor()
+    notice.value = t('memories.savedFile', { path: context.path })
     await reload()
   } catch (cause) {
     editorError.value = getErrorMessage(cause)
@@ -356,14 +413,15 @@ async function saveEditor(): Promise<void> {
 
 async function clearCore(): Promise<void> {
   const row = editing.value
-  if (!row || !row.core || saving.value) return
+  const context = openedContext.value
+  if (!row || !row.core || !context || context.path !== row.path || saving.value) return
   saving.value = true
   editorError.value = ''
   pageError.value = ''
   try {
-    await forebrainApi.memoryFileWrite(scope.value, row.path, '', projectIdOf.value)
-    editing.value = null
-    notice.value = t('memories.emptiedFile', { path: row.path })
+    await forebrainApi.memoryFileWrite(context.scope, context.path, '', context.projectId)
+    resetEditor()
+    notice.value = t('memories.emptiedFile', { path: context.path })
     await reload()
   } catch (cause) {
     editorError.value = getErrorMessage(cause)
@@ -374,14 +432,15 @@ async function clearCore(): Promise<void> {
 
 async function deleteNote(): Promise<void> {
   const row = editing.value
-  if (!row || row.core || saving.value) return
+  const context = openedContext.value
+  if (!row || row.core || !context || context.path !== row.path || saving.value) return
   saving.value = true
   editorError.value = ''
   pageError.value = ''
   try {
-    await forebrainApi.memoryFilesDelete(scope.value, [row.path], projectIdOf.value)
-    editing.value = null
-    notice.value = t('memories.deletedFile', { path: row.path })
+    await forebrainApi.memoryFilesDelete(context.scope, [context.path], context.projectId)
+    resetEditor()
+    notice.value = t('memories.deletedFile', { path: context.path })
     await reload()
   } catch (cause) {
     editorError.value = getErrorMessage(cause)
@@ -441,11 +500,15 @@ async function createNote(): Promise<void> {
 
 const resetOpen = ref(false)
 const resetting = ref(false)
+/** A failed reset says so inside the dialog that asked, not on the page
+ *  behind its mask. */
+const resetError = ref('')
 const resetCancelRef = ref<HTMLButtonElement | null>(null)
 
 // The dialog's first stop is Cancel: Enter where the hands already are must
 // not be the key that clears a scope.
 watch(resetOpen, (open) => {
+  resetError.value = ''
   if (!open) return
   void nextTick(() => resetCancelRef.value?.focus())
 })
@@ -453,6 +516,7 @@ watch(resetOpen, (open) => {
 async function resetScope(): Promise<void> {
   if (resetting.value) return
   resetting.value = true
+  resetError.value = ''
   pageError.value = ''
   try {
     if (scope.value === 'project') {
@@ -464,9 +528,20 @@ async function resetScope(): Promise<void> {
     notice.value = t('memories.resetDone')
     await reload()
   } catch (cause) {
-    pageError.value = getErrorMessage(cause)
+    resetError.value = getErrorMessage(cause)
   } finally {
     resetting.value = false
   }
 }
+
+// A new library on screen leaves nothing of the last one behind: no notice
+// from the old scope, no reset dialog naming it, and no editor that could
+// still be saved into it.
+watch(scopeContext, () => {
+  notice.value = ''
+  pageError.value = ''
+  resetOpen.value = false
+  const opened = openedContext.value
+  if (opened && libraryKey(opened.scope, opened.projectId) !== scopeContext.value) closeEditor()
+})
 </script>

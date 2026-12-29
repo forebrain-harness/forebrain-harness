@@ -265,4 +265,274 @@ describe('MemoriesSettingsPage', () => {
     // …and the settings.css classes it uses are the file's own, never the web's.
     expect(source).not.toMatch(/class="[^"]*\bfb-/)
   })
+
+  it('follows the workspace target that arrives after the page mounted', async () => {
+    const page = pageMock()
+    const wrapper = await mountPage({ projectId: '', hasProjectScope: false })
+    expect(page.mock.calls[0][0]).toMatchObject({ scope: 'global' })
+
+    await wrapper.setProps({ projectId: 'prj_A', hasProjectScope: true })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="memories-scope-project"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[data-testid="memories-scope-global"]').attributes('aria-selected')).toBe('false')
+    expect(page.mock.calls.at(-1)![0]).toMatchObject({ scope: 'project', projectId: 'prj_A' })
+    // One read per change: the mount's global page, then the one project page.
+    expect(page).toHaveBeenCalledTimes(2)
+  })
+
+  it('moves the list, the open file and the reset to the new project when the target changes', async () => {
+    const row = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-00-habit.md' })
+    const page = pageMock({ rows: [row], total: 1 })
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockResolvedValue({ path: row.path, content: 'prefers short answers\n', core: false })
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockResolvedValue({ ok: true, path: row.path })
+    const wrapper = await mountPage({ projectId: 'prj_A', hasProjectScope: true })
+
+    await wrapper.get(`[data-testid="memories-open-${row.path}"]`).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('edited in A\n')
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenCalledWith('project', row.path, 'edited in A\n', 'prj_A')
+    expect(wrapper.get('[data-testid="memories-notice"]').text()).toContain(`已保存 ${row.path}`)
+
+    // The window's project switches: an editor opened under A must not stay
+    // open to be saved into B, and A's notice leaves with it.
+    await wrapper.get(`[data-testid="memories-open-${row.path}"]`).trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="memories-notice"]').exists()).toBe(false)
+    expect(page.mock.calls.at(-1)![0]).toMatchObject({ scope: 'project', projectId: 'prj_B' })
+
+    // Reopened under B, the same path saves into B.
+    await wrapper.get(`[data-testid="memories-open-${row.path}"]`).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('edited in B\n')
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenLastCalledWith('project', row.path, 'edited in B\n', 'prj_B')
+
+    const reset = vi.spyOn(forebrainApi, 'resetMemories').mockResolvedValue({ ok: true, scope: 'project' })
+    await wrapper.get('[data-testid="memories-reset-all"]').trigger('click')
+    await nextTick()
+    await wrapper.get('[data-testid="memories-reset-confirm"]').trigger('click')
+    await flushPromises()
+    expect(reset).toHaveBeenCalledWith({ scope: 'project', projectId: 'prj_B' })
+  })
+
+  it('lets a scope picked before the target arrives outrank the arriving project tab', async () => {
+    const page = pageMock()
+    const wrapper = await mountPage({ projectId: '', hasProjectScope: false })
+    await wrapper.get('[data-testid="memories-scope-global"]').trigger('click')
+    expect(wrapper.get('[data-testid="memories-scope-global"]').attributes('aria-selected')).toBe('true')
+
+    await wrapper.setProps({ projectId: 'prj_A', hasProjectScope: true })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="memories-scope-global"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[data-testid="memories-scope-project"]').attributes('aria-selected')).toBe('false')
+    const last = page.mock.calls.at(-1)![0]
+    expect(last).toMatchObject({ scope: 'global' })
+    expect(last).not.toHaveProperty('projectId')
+    // The hand's choice left the list where it was: still the one read.
+    expect(page).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the newer file when a slower read of the last one answers late', async () => {
+    type ReadAnswer = Awaited<ReturnType<typeof forebrainApi.memoryFileRead>>
+    const a = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-01-a.md' })
+    const b = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-02-b.md' })
+    pageMock({ rows: [a, b], total: 2 })
+    const answers: Record<string, (value: ReadAnswer) => void> = {}
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockImplementation(
+      (_scope, path) => new Promise<ReadAnswer>((resolve) => { answers[path] = resolve }),
+    )
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockResolvedValue({ ok: true, path: b.path })
+    const wrapper = await mountPage()
+
+    await wrapper.get(`[data-testid="memories-open-${a.path}"]`).trigger('click')
+    await wrapper.get(`[data-testid="memories-open-${b.path}"]`).trigger('click')
+    answers[b.path]!({ path: b.path, content: 'b body\n', core: false })
+    await flushPromises()
+    const textarea = () => wrapper.get('[data-testid="memories-editor-text"]').element as HTMLTextAreaElement
+    expect(textarea().value).toBe('b body\n')
+
+    answers[a.path]!({ path: a.path, content: 'a body\n', core: false })
+    await flushPromises()
+    // The late answer is dropped: B's body stays, still clean, still B's path.
+    expect(textarea().value).toBe('b body\n')
+    expect(wrapper.get('[data-testid="memories-editor-save"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('b edited\n')
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenCalledWith('project', b.path, 'b edited\n', 'p1')
+  })
+
+  it('never lets a read from a closed editor land in the next file', async () => {
+    type ReadAnswer = Awaited<ReturnType<typeof forebrainApi.memoryFileRead>>
+    const a = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-01-a.md' })
+    const b = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-02-b.md' })
+    pageMock({ rows: [a, b], total: 2 })
+    const answers: Record<string, (value: ReadAnswer) => void> = {}
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockImplementation(
+      (_scope, path) => new Promise<ReadAnswer>((resolve) => { answers[path] = resolve }),
+    )
+    const wrapper = await mountPage()
+
+    await wrapper.get(`[data-testid="memories-open-${a.path}"]`).trigger('click')
+    await wrapper.get('[data-testid="memories-editor-cancel"]').trigger('click')
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+
+    await wrapper.get(`[data-testid="memories-open-${b.path}"]`).trigger('click')
+    answers[a.path]!({ path: a.path, content: 'a body\n', core: false })
+    await flushPromises()
+    // The closed file's answer must not show up under B.
+    expect((wrapper.get('[data-testid="memories-editor-text"]').element as HTMLTextAreaElement).value).toBe('')
+
+    answers[b.path]!({ path: b.path, content: 'b body\n', core: false })
+    await flushPromises()
+    expect((wrapper.get('[data-testid="memories-editor-text"]').element as HTMLTextAreaElement).value).toBe('b body\n')
+  })
+
+  it('closes the open file when the scope changes so nothing is saved into the other library', async () => {
+    const row = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-00-habit.md' })
+    pageMock({ rows: [row], total: 1 })
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockResolvedValue({ path: row.path, content: 'prefers short answers\n', core: false })
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockResolvedValue({ ok: true, path: row.path })
+    const wrapper = await mountPage()
+
+    await wrapper.get(`[data-testid="memories-open-${row.path}"]`).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('edited in the project\n')
+    await wrapper.get('[data-testid="memories-scope-global"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('keeps writing the file to the library it was opened from when the target moves mid-save', async () => {
+    const row = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-00-habit.md' })
+    pageMock({ rows: [row], total: 1 })
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockResolvedValue({ path: row.path, content: 'prefers short answers\n', core: false })
+    let failSave: (cause: Error) => void = () => {}
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite')
+      .mockImplementationOnce(() => new Promise<{ ok: boolean; path: string }>((_resolve, reject) => { failSave = reject }))
+      .mockResolvedValueOnce({ ok: true, path: row.path })
+    const wrapper = await mountPage({ projectId: 'prj_A', hasProjectScope: true })
+
+    await wrapper.get(`[data-testid="memories-open-${row.path}"]`).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('edited in A\n')
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+    expect(write).toHaveBeenCalledWith('project', row.path, 'edited in A\n', 'prj_A')
+
+    // The window's target moves while the save is in flight, and the save
+    // fails: the file on screen is still A's, so its retry stays in A.
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(true)
+    failSave(new Error('HTTP 503'))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="memories-editor-error"]').text()).toContain('HTTP 503')
+
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenLastCalledWith('project', row.path, 'edited in A\n', 'prj_A')
+  })
+
+  it('shows a failed reset inside the dialog and keeps it open until a retry succeeds', async () => {
+    pageMock({ rows: [file()], total: 1 })
+    const reset = vi.spyOn(forebrainApi, 'resetMemories')
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockResolvedValueOnce({ ok: true, scope: 'project' })
+    const wrapper = await mountPage()
+
+    await wrapper.get('[data-testid="memories-reset-all"]').trigger('click')
+    await nextTick()
+    await wrapper.get('[data-testid="memories-reset-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="memories-reset-dialog"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="memories-reset-dialog"] [data-testid="memories-reset-error"]').text()).toContain('HTTP 503')
+    // The page's own error line stays out of it: this failure belongs to the dialog.
+    expect(wrapper.find('[data-testid="memories-page-error"]').exists()).toBe(false)
+
+    // Closing and reopening starts clean.
+    await wrapper.get('[data-testid="memories-reset-cancel"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-reset-dialog"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="memories-reset-all"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="memories-reset-error"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="memories-reset-confirm"]').trigger('click')
+    await flushPromises()
+    expect(reset).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="memories-reset-dialog"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="memories-notice"]').text()).toContain('记忆已重置。')
+  })
+
+  it('deletes a note in the library it was opened from when the target moves before the retry', async () => {
+    const row = file({ path: 'extensions/ad_hoc/notes/2026-01-01T00-00-00-habit.md' })
+    pageMock({ rows: [row], total: 1 })
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockResolvedValue({ path: row.path, content: 'prefers short answers\n', core: false })
+    let failSave: (cause: Error) => void = () => {}
+    vi.spyOn(forebrainApi, 'memoryFileWrite').mockImplementationOnce(
+      () => new Promise<{ ok: boolean; path: string }>((_resolve, reject) => { failSave = reject }),
+    )
+    const del = vi.spyOn(forebrainApi, 'memoryFilesDelete').mockResolvedValue({ ok: true, deleted: 1, results: [{ path: row.path, ok: true }] })
+    const wrapper = await mountPage({ projectId: 'prj_A', hasProjectScope: true })
+
+    await wrapper.get(`[data-testid="memories-open-${row.path}"]`).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('edited in A\n')
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+
+    // The window's target moves while the save is in flight and the save
+    // fails: the note on screen is still A's, so its delete stays in A.
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    failSave(new Error('HTTP 503'))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="memories-editor-error"]').text()).toContain('HTTP 503')
+
+    await wrapper.get('[data-testid="memories-editor-delete"]').trigger('click')
+    await flushPromises()
+    expect(del).toHaveBeenCalledWith('project', [row.path], 'prj_A')
+  })
+
+  it('empties a core file in the library it was opened from when the target moves before the retry', async () => {
+    const core = file({ path: 'MEMORY.md', core: true, preview: '' })
+    pageMock({ rows: [core], total: 1 })
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockResolvedValue({ path: 'MEMORY.md', content: '# MEMORY\n', core: true })
+    let failSave: (cause: Error) => void = () => {}
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite')
+      .mockImplementationOnce(() => new Promise<{ ok: boolean; path: string }>((_resolve, reject) => { failSave = reject }))
+      .mockResolvedValueOnce({ ok: true, path: 'MEMORY.md' })
+    const wrapper = await mountPage({ projectId: 'prj_A', hasProjectScope: true })
+
+    await wrapper.get('[data-testid="memories-open-MEMORY.md"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memories-editor-text"]').setValue('# MEMORY\nchanged\n')
+    await wrapper.get('[data-testid="memories-editor-save"]').trigger('click')
+
+    // Same target move and failed save: the core file is still A's, so
+    // emptying it stays in A.
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    failSave(new Error('HTTP 503'))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="memories-editor-error"]').text()).toContain('HTTP 503')
+
+    await wrapper.get('[data-testid="memories-editor-clear"]').trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenLastCalledWith('project', 'MEMORY.md', '', 'prj_A')
+  })
 })
