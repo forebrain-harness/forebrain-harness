@@ -527,8 +527,31 @@ func (s *Server) handleMemoriesFilesDelete(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		Paths []string `json:"paths"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+	// The body is a batch of paths, at most MemoryDeleteMaxPath of them
+	// (refused below), and the wire JSON of a path can cost 6 bytes per byte,
+	// so 64 KiB of wire is about 109 escaped runes for every path of a full
+	// batch: the ceiling this handler has always read with, now enforced on
+	// the reader so a body past it is answered as too large instead of as
+	// truncated JSON.
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	var tooLarge *http.MaxBytesError
+	if err := decoder.Decode(&body); err != nil {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// One JSON document and nothing after it, the rule every write endpoint
+	// keeps: trailing content is refused instead of silently dropped.
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "trailing JSON content", http.StatusBadRequest)
 		return
 	}
 	if len(body.Paths) == 0 {

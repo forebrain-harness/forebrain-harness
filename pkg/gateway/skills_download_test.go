@@ -416,6 +416,96 @@ func TestWorkshopSkillFileGuards(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rr.Code)
 }
 
+// F15 (plan 638): the 1 MiB ceiling is the decoded content size, so a skill
+// file that fits it is written however its JSON spelled the text — one escaped
+// rune costs 6 wire bytes where the rune itself is 3.
+func TestWorkshopSkillFileWriteAcceptsEscapedNonASCIIContent(t *testing.T) {
+	s, agentSkill, _ := workshopServer(t)
+	// The workshop write of a versioned skill lands in its draft.
+	draft := filepath.Join(filepath.Dir(agentSkill), ".drafts", "workshop-skill")
+	const runes = 300000
+	escaped := `{"content":"` + strings.Repeat(`\u4e2d`, runes) + `"}`
+	// The 900 KB of UTF-8 the escapes spell fits the 1 MiB ceiling; the 1.8 MB
+	// of JSON that spells it is what the old wire limit refused.
+	require.Less(t, 3*runes, workshopFileMaxBytes)
+	require.Greater(t, len(escaped), workshopFileMaxBytes+(1<<16))
+
+	rr := httptest.NewRecorder()
+	req := withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=notes/zh.md", strings.NewReader(escaped)), "name", "workshop-skill")
+	s.handleSkillFileWrite(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	raw, err := os.ReadFile(filepath.Join(draft, "notes", "zh.md"))
+	require.NoError(t, err)
+	require.Len(t, raw, 3*runes)
+	require.Equal(t, runes, strings.Count(string(raw), "中"))
+
+	// A small Chinese file still round-trips as itself.
+	rr = httptest.NewRecorder()
+	req = withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=notes/small.md", strings.NewReader(`{"content":"你好，技能"}`)), "name", "workshop-skill")
+	s.handleSkillFileWrite(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	raw, err = os.ReadFile(filepath.Join(draft, "notes", "small.md"))
+	require.NoError(t, err)
+	require.Equal(t, "你好，技能", string(raw))
+
+	// The content ceiling itself is unchanged: decoded content over 1 MiB gets
+	// the answer it has always got, and nothing lands in the draft.
+	rr = httptest.NewRecorder()
+	req = withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=big.md", strings.NewReader(`{"content":"`+strings.Repeat("x", workshopFileMaxBytes+1)+`"}`)), "name", "workshop-skill")
+	s.handleSkillFileWrite(rr, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "content exceeds the 1 MiB write limit")
+	require.NoFileExists(t, filepath.Join(draft, "big.md"))
+
+	// A wire body past the escaped budget is refused as too large rather than
+	// as malformed JSON.
+	rr = httptest.NewRecorder()
+	req = withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=huge.md", strings.NewReader(`{"content":"`+strings.Repeat(`\u4e2d`, 1100000)+`"}`)), "name", "workshop-skill")
+	s.handleSkillFileWrite(rr, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "request body too large")
+	require.NoFileExists(t, filepath.Join(draft, "huge.md"))
+}
+
+// F16 (plan 638): the skill file write reads one JSON document and nothing
+// after it, the rule the memories write endpoint keeps; trailing content is
+// refused instead of silently dropped.
+func TestWorkshopSkillFileWriteRefusesTrailingJSON(t *testing.T) {
+	s, agentSkill, _ := workshopServer(t)
+	draft := filepath.Join(filepath.Dir(agentSkill), ".drafts", "workshop-skill")
+	for _, body := range []string{
+		`{"content":"first"}{"content":"second"}`,
+		`{"content":"first"} {}`,
+		`{"content":"first"} tail`,
+	} {
+		rr := httptest.NewRecorder()
+		req := withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=trail.md", strings.NewReader(body)), "name", "workshop-skill")
+		s.handleSkillFileWrite(rr, req)
+		require.Equal(t, http.StatusBadRequest, rr.Code, body)
+		require.Equal(t, "trailing JSON content", strings.TrimSpace(rr.Body.String()), body)
+		require.NoFileExists(t, filepath.Join(draft, "trail.md"), body)
+	}
+
+	// Trailing whitespace is not a second document.
+	rr := httptest.NewRecorder()
+	req := withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=trail.md", strings.NewReader(`{"content":"kept"}`+"\n")), "name", "workshop-skill")
+	s.handleSkillFileWrite(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	raw, err := os.ReadFile(filepath.Join(draft, "trail.md"))
+	require.NoError(t, err)
+	require.Equal(t, "kept", string(raw))
+
+	// A trailing document past the wire budget is answered as too large, not
+	// as trailing content: the budget is what the reader hits first.
+	require.NoError(t, os.Remove(filepath.Join(draft, "trail.md")))
+	rr = httptest.NewRecorder()
+	req = withNamedParam(httptest.NewRequest(http.MethodPut, "/api/skills/workshop-skill/file?path=trail.md", strings.NewReader(`{"content":"kept"}`+strings.Repeat(" ", 7200000)+`{}`)), "name", "workshop-skill")
+	s.handleSkillFileWrite(rr, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "request body too large")
+	require.NoFileExists(t, filepath.Join(draft, "trail.md"))
+}
+
 func TestWorkshopExplicitSkillSelectionValidation(t *testing.T) {
 	s, agentSkill, builtin := workshopServer(t)
 

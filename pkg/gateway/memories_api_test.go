@@ -970,3 +970,44 @@ func TestMemoriesFileWriteEchoesCleanedPath(t *testing.T) {
 		require.FileExists(t, filepath.Join(global.MemoryRoot, filepath.FromSlash(ask.echoed)))
 	}
 }
+
+// F16 (plan 638): the batch delete reads one JSON document and nothing after
+// it, like every write endpoint beside it; trailing content is refused
+// instead of silently dropped, and a body past the wire budget is answered as
+// too large rather than as truncated JSON.
+func TestMemoriesFilesDeleteRefusesTrailingAndOversizedBody(t *testing.T) {
+	s, global, _, _ := memoriesFilesServer(t)
+	for _, body := range []string{
+		`{"paths":["notes/one.md"]}{"paths":[]}`,
+		`{"paths":["notes/one.md"]} {}`,
+		`{"paths":["notes/one.md"]} tail`,
+	} {
+		writeMemoryFile(t, global, "notes/one.md", "bye", time.Time{})
+		rec := memoriesFilesDelete(t, s, "/api/memories/files/delete?scope=global", body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Equal(t, "trailing JSON content", strings.TrimSpace(rec.Body.String()), body)
+		require.FileExists(t, filepath.Join(global.MemoryRoot, "notes", "one.md"), body)
+	}
+
+	// Trailing whitespace is not a second document: the batch lands.
+	writeMemoryFile(t, global, "notes/one.md", "bye", time.Time{})
+	rec := memoriesFilesDelete(t, s, "/api/memories/files/delete?scope=global", `{"paths":["notes/one.md"]}`+"\n")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoFileExists(t, filepath.Join(global.MemoryRoot, "notes", "one.md"))
+
+	// A batch past the wire budget is refused as too large, and the paths it
+	// names are left alone: the whole batch is refused before any deletion.
+	writeMemoryFile(t, global, "notes/one.md", "kept", time.Time{})
+	long := "notes/" + strings.Repeat("a", 1200) + ".md"
+	paths := []string{"notes/one.md"}
+	for i := 0; i < 60; i++ {
+		paths = append(paths, long)
+	}
+	padded, err := json.Marshal(map[string]any{"paths": paths})
+	require.NoError(t, err)
+	require.Greater(t, len(padded), 1<<16)
+	rec = memoriesFilesDelete(t, s, "/api/memories/files/delete?scope=global", string(padded))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "request body too large")
+	require.FileExists(t, filepath.Join(global.MemoryRoot, "notes", "one.md"))
+}

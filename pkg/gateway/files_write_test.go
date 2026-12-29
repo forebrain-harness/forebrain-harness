@@ -289,6 +289,91 @@ func TestWorkspaceFileReadLimit(t *testing.T) {
 	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
 }
 
+// F15 (plan 638): the 1 MiB write ceiling is the decoded content size, so a
+// workspace file that fits it is written however its JSON spelled the text —
+// one escaped rune costs 6 wire bytes where the rune itself is 3.
+func TestWorkspaceFileWriteAcceptsEscapedNonASCIIContent(t *testing.T) {
+	s, root := workspaceWriteServer(t)
+	const runes = 300000
+	escaped := `{"path":"notes/zh.md","content":"` + strings.Repeat(`\u4e2d`, runes) + `"}`
+	// The 900 KB of UTF-8 the escapes spell fits the 1 MiB ceiling; the 1.8 MB
+	// of JSON that spells it is what the old wire limit refused.
+	require.Less(t, 3*runes, workspaceFileMaxBytes)
+	require.Greater(t, len(escaped), workspaceFileMaxBytes+(1<<16))
+
+	rec := httptest.NewRecorder()
+	s.handleWorkspaceFileWrite(rec, httptest.NewRequest(http.MethodPut, "/api/workspace/file?session_id=S1", strings.NewReader(escaped)))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	raw, err := os.ReadFile(filepath.Join(root, "notes", "zh.md"))
+	require.NoError(t, err)
+	require.Len(t, raw, 3*runes)
+	require.Equal(t, runes, strings.Count(string(raw), "中"))
+
+	// A small Chinese file still round-trips as itself.
+	rec = httptest.NewRecorder()
+	s.handleWorkspaceFileWrite(rec, writeReq(t, http.MethodPut, "/api/workspace/file?session_id=S1",
+		map[string]any{"path": "notes/small.md", "content": "你好，工作区"}))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	raw, err = os.ReadFile(filepath.Join(root, "notes", "small.md"))
+	require.NoError(t, err)
+	require.Equal(t, "你好，工作区", string(raw))
+
+	// The content ceiling itself is unchanged: decoded content over 1 MiB gets
+	// the answer it has always got, and nothing lands on disk.
+	rec = httptest.NewRecorder()
+	s.handleWorkspaceFileWrite(rec, httptest.NewRequest(http.MethodPut, "/api/workspace/file?session_id=S1",
+		strings.NewReader(`{"path":"notes/big.md","content":"`+strings.Repeat("x", workspaceFileMaxBytes+1)+`"}`)))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "content exceeds the 1 MiB write limit")
+	require.NoFileExists(t, filepath.Join(root, "notes", "big.md"))
+
+	// A wire body past the escaped budget is refused as too large rather than
+	// as malformed JSON.
+	rec = httptest.NewRecorder()
+	s.handleWorkspaceFileWrite(rec, httptest.NewRequest(http.MethodPut, "/api/workspace/file?session_id=S1",
+		strings.NewReader(`{"path":"notes/huge.md","content":"`+strings.Repeat(`\u4e2d`, 1100000)+`"}`)))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "request body too large")
+	require.NoFileExists(t, filepath.Join(root, "notes", "huge.md"))
+}
+
+// F16 (plan 638): the workspace write reads one JSON document and nothing
+// after it, the rule the memories write endpoint keeps; trailing content is
+// refused instead of silently dropped.
+func TestWorkspaceFileWriteRefusesTrailingJSON(t *testing.T) {
+	s, root := workspaceWriteServer(t)
+	for _, body := range []string{
+		`{"path":"notes/two.md","content":"first"}{"path":"notes/two.md","content":"second"}`,
+		`{"path":"notes/two.md","content":"first"} {}`,
+		`{"path":"notes/two.md","content":"first"} tail`,
+	} {
+		rec := httptest.NewRecorder()
+		s.handleWorkspaceFileWrite(rec, httptest.NewRequest(http.MethodPut, "/api/workspace/file?session_id=S1", strings.NewReader(body)))
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Equal(t, "trailing JSON content", strings.TrimSpace(rec.Body.String()), body)
+		require.NoFileExists(t, filepath.Join(root, "notes", "two.md"), body)
+	}
+
+	// Trailing whitespace is not a second document.
+	rec := httptest.NewRecorder()
+	s.handleWorkspaceFileWrite(rec, httptest.NewRequest(http.MethodPut, "/api/workspace/file?session_id=S1",
+		strings.NewReader(`{"path":"notes/two.md","content":"kept"}`+"\n")))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	raw, err := os.ReadFile(filepath.Join(root, "notes", "two.md"))
+	require.NoError(t, err)
+	require.Equal(t, "kept", string(raw))
+
+	// A trailing document past the wire budget is answered as too large, not
+	// as trailing content: the budget is what the reader hits first.
+	require.NoError(t, os.Remove(filepath.Join(root, "notes", "two.md")))
+	rec = httptest.NewRecorder()
+	s.handleWorkspaceFileWrite(rec, httptest.NewRequest(http.MethodPut, "/api/workspace/file?session_id=S1",
+		strings.NewReader(`{"path":"notes/two.md","content":"kept"}`+strings.Repeat(" ", 7200000)+`{}`)))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "request body too large")
+	require.NoFileExists(t, filepath.Join(root, "notes", "two.md"))
+}
+
 // TestWorkspaceWritesRefuseEscapes pins the containment: a traversal, a
 // symlink out of the root, .git, .versions, and the root itself are all
 // refused by every write endpoint.

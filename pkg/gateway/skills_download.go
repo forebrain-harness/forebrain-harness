@@ -834,8 +834,33 @@ func (s *Server) handleSkillFileWriteWith(launch safety.ProjectContext, w http.R
 	var body struct {
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, workshopFileMaxBytes+(1<<16))).Decode(&body); err != nil {
+	// The wire body is the JSON encoding of the content: an encoder that
+	// escapes non-ASCII text spells a 3-byte rune as 6 ASCII bytes ("\u4e2d"),
+	// and one that escapes ASCII too spends the same 6 bytes on a single byte,
+	// so 6 wire bytes per content byte is the worst case. The wire budget is
+	// the content ceiling at that ratio; the content ceiling itself is still
+	// checked below, on the decoded length, with the answer it has always
+	// given.
+	limit := int64(6*workshopFileMaxBytes + (1 << 16))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	var tooLarge *http.MaxBytesError
+	if err := decoder.Decode(&body); err != nil {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// One JSON document and nothing after it, the rule the memories write
+	// endpoint keeps: trailing content is refused instead of silently dropped.
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "trailing JSON content", http.StatusBadRequest)
 		return
 	}
 	if len(body.Content) > workshopFileMaxBytes {
