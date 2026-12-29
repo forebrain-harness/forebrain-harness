@@ -8565,6 +8565,10 @@ type slashPanel struct {
 type panelSide struct {
 	lines                []panelLine
 	focusStart, focusEnd int
+	// scroll is the pane's first row below its heading, or -1 while the pane
+	// keeps the cited rows [focusStart, focusEnd) in view instead: the Source
+	// block the reader has not scrolled yet.
+	scroll int
 }
 
 // panelHit is a clickable region inside a panel: the body row it is on, the
@@ -8584,6 +8588,11 @@ type panelLayout struct {
 	caretRow, caretCol int
 	// top is the first body row shown, maxTop the furthest it can go.
 	top, maxTop int
+	// sideTop is the first side-pane row below its heading that the pane
+	// shows, and sideMaxScroll the furthest that row can go: a reader's scroll
+	// key moves the pane inside [0, sideMaxScroll] from wherever it stands.
+	// Both are zero when the panel has no side pane or the pane fits whole.
+	sideTop, sideMaxScroll int
 	// hits are the panel's clickable regions in the laid-out panel's own
 	// lines: a hit the scroll took out of view is not among them.
 	hits []panelHit
@@ -8817,7 +8826,8 @@ func (p slashPanel) layoutSideBySide(width, rows, top int, follow bool) panelLay
 		room := maxInt(len(sideBody), len(body))
 		leftWindow := make([]string, room)
 		copy(leftWindow, body)
-		rightWindow := panelSideWindow(sideBody, sideFocusStart, sideFocusEnd, room)
+		rightWindow, sideTop, sideMaxScroll := panelSideWindow(sideBody, sideFocusStart, sideFocusEnd, room, p.side.scroll)
+		out.sideTop, out.sideMaxScroll = sideTop, sideMaxScroll
 		out.lines = append(out.lines, joinPanelColumns(leftWindow, rightWindow, bodyWidth)...)
 		out.lines = append(out.lines, "")
 		out.lines = append(out.lines, tailLines...)
@@ -8840,7 +8850,8 @@ func (p slashPanel) layoutSideBySide(width, rows, top int, follow bool) panelLay
 	shown := body[out.top:min(out.top+room, len(body))]
 	leftWindow := make([]string, room)
 	copy(leftWindow, shown)
-	rightWindow := panelSideWindow(sideBody, sideFocusStart, sideFocusEnd, room)
+	rightWindow, sideTop, sideMaxScroll := panelSideWindow(sideBody, sideFocusStart, sideFocusEnd, room, p.side.scroll)
+	out.sideTop, out.sideMaxScroll = sideTop, sideMaxScroll
 	out.lines = append(out.lines, joinPanelColumns(leftWindow, rightWindow, bodyWidth)...)
 	out.hits = panelHitsAt(hits, rowStart, headLines, out.top, tailRowStart, headLines+room+1)
 	out.lines = append(out.lines, panelScrollNote(out.top, len(body)-out.top-len(shown)))
@@ -8850,37 +8861,43 @@ func (p slashPanel) layoutSideBySide(width, rows, top int, follow bool) panelLay
 }
 
 // panelSideWindow picks the room side-pane rows for one window: lines[0] (the
-// Source heading) stays on the pane's first row, and the rest of the window is
-// centred on the cited rows [focusStart, focusEnd) so they stay on screen when
-// the side pane itself is taller than the room. Blank rows fill any unused
+// Source heading) stays on the pane's first row, and the rest of the window
+// shows the pane's rows from top on. top < 0 is a pane nobody has scrolled: its
+// window is centred on the cited rows [focusStart, focusEnd) so they stay on
+// screen when the side pane itself is taller than the room. It reports the row
+// the window starts at and the furthest row it can start at, so a scroll key
+// knows where the pane stands and where it stops. Blank rows fill any unused
 // tail of the window.
-func panelSideWindow(left []string, focusStart, focusEnd, room int) []string {
+func panelSideWindow(left []string, focusStart, focusEnd, room, top int) (window []string, shownTop, maxTop int) {
 	out := make([]string, maxInt(0, room))
 	if len(left) == 0 || room <= 0 {
-		return out
+		return out, 0, 0
 	}
 	if room <= 1 || len(left) <= room {
 		for i := 0; i < room && i < len(left); i++ {
 			out[i] = left[i]
 		}
-		return out
+		return out, 0, 0
 	}
 	out[0] = left[0]
 	rest := left[1:]
 	restRoom := room - 1
-	rfs := clampInt(focusStart-1, 0, len(rest))
-	rfe := clampInt(focusEnd-1, rfs, len(rest))
-	restTop := 0
-	if rfe-rfs >= restRoom {
-		restTop = rfs
-	} else {
-		restTop = rfs - (restRoom-(rfe-rfs))/2
+	maxTop = maxInt(0, len(rest)-restRoom)
+	restTop := top
+	if top < 0 {
+		rfs := clampInt(focusStart-1, 0, len(rest))
+		rfe := clampInt(focusEnd-1, rfs, len(rest))
+		if rfe-rfs >= restRoom {
+			restTop = rfs
+		} else {
+			restTop = rfs - (restRoom-(rfe-rfs))/2
+		}
 	}
-	restTop = clampInt(restTop, 0, maxInt(0, len(rest)-restRoom))
+	restTop = clampInt(restTop, 0, maxTop)
 	for i := 0; i < restRoom && restTop+i < len(rest); i++ {
 		out[1+i] = rest[restTop+i]
 	}
-	return out
+	return out, restTop, maxTop
 }
 
 // joinPanelColumns puts each row of two windows on one line: the left cell cut

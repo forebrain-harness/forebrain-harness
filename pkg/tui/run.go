@@ -7514,6 +7514,12 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		if ev.hotkey == hotkeyOverlayUp || ev.hotkey == hotkeyPanelPageUp {
 			step = -step
 		}
+		if panel.kind == memoryRecallPanelKind && panel.memoryRecall != nil && panel.memoryRecall.detail >= 0 {
+			// On the detail these keys scroll the Source block; the citation
+			// the detail highlights is picked with ←/→.
+			recallScrollSource(renderer, panel, step)
+			return true
+		}
 		if rows := panelSelectableRows(panel); len(rows) > 0 {
 			panel.cursor = clampInt(panel.cursor+step, 0, len(rows)-1)
 			return true
@@ -7542,6 +7548,31 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		return true
 	}
 	return true
+}
+
+// recallScrollSource moves the open recall detail's Source block by step rows
+// — ↑/↓ one row, PgUp/PgDn one page. Side by side the Source pane keeps a
+// window of its own and the move lands on the row the pane can still start
+// at, so a held key stops at either end; where the panel stacks its rows the
+// Source lines are the panel's own body, which the renderer scrolls and clamps
+// for every panel alike.
+func recallScrollSource(renderer *Renderer, panel *uiPanel, step int) {
+	if renderer == nil || panel == nil || panel.memoryRecall == nil {
+		return
+	}
+	width := renderer.layoutTermWidth()
+	if width-viewportRightPadding < recallSplitMinContentWidth {
+		renderer.ViewportScrollOverlay(step)
+		return
+	}
+	st := panel.memoryRecall
+	p := buildUIPanel(panel, "", width)
+	layout := p.layout(maxInt(1, width-viewportRightPadding), slashPanelHeight(termHeightOrDefault())-1, 0, false)
+	top := st.sourceTop
+	if top < 0 {
+		top = layout.sideTop
+	}
+	st.sourceTop = clampInt(top+step, 0, layout.sideMaxScroll)
 }
 
 // back returns to the previous mcp or lsp page; at the top it reports false,

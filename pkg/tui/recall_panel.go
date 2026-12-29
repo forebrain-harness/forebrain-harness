@@ -18,8 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
+	"github.com/mattn/go-runewidth"
 )
 
 // memoryRecallPanelKind is the uiPanel kind of the read-only recall overlay.
@@ -49,11 +51,15 @@ const recallMaxExcerptLines = memory.RecallExcerptMaxLines
 const recallSplitMinContentWidth = 60
 
 // memoryRecallPanelState is the overlay's view state: the collector's answer,
-// the list's row order and the entry open on the detail (-1 on the list).
+// the list's row order, the entry open on the detail (-1 on the list) and where
+// the reader scrolled that detail's Source block to.
 type memoryRecallPanelState struct {
 	recall  *memory.MemoryRecall
 	entries []memory.RecalledEntry
 	detail  int
+	// sourceTop is the Source block's first body row below its heading, -1
+	// while the block still slides to keep the cited lines on screen.
+	sourceTop int
 }
 
 // newMemoryRecallPanelState orders the collector's entries the way the overlay
@@ -63,7 +69,7 @@ type memoryRecallPanelState struct {
 // in this exact drawn order keeps the list row index equal to the entries index
 // the cursor and click actions open.
 func newMemoryRecallPanelState(recall *memory.MemoryRecall) *memoryRecallPanelState {
-	state := &memoryRecallPanelState{recall: recall, detail: -1}
+	state := &memoryRecallPanelState{recall: recall, detail: -1, sourceTop: -1}
 	if recall == nil {
 		return state
 	}
@@ -145,6 +151,7 @@ func (st *memoryRecallPanelState) open(panel *uiPanel, index int) {
 		return
 	}
 	st.detail = index
+	st.sourceTop = -1
 	panel.cursor = 0
 	panel.top = true
 }
@@ -181,6 +188,7 @@ func (st *memoryRecallPanelState) stepCitation(panel *uiPanel, step int) {
 		return
 	}
 	panel.cursor = ((panel.cursor+step)%n + n) % n
+	st.sourceTop = -1
 }
 
 // memoryRecallCursor is the panel's cursor clamped onto the rows on screen.
@@ -254,6 +262,7 @@ func applyMemoryRecallClick(panel *uiPanel, action string) {
 	}
 	if index, ok := parseMemoryRecallClick(action, memoryRecallCitationAction); ok {
 		panel.cursor = index
+		st.sourceTop = -1
 	}
 }
 
@@ -434,7 +443,7 @@ func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPa
 				if i >= recallMaxExcerptLines {
 					break
 				}
-				b.text(panelIndent, line, &panelGlyphStyle)
+				b.text(panelIndent, recallSourceText(line), &panelGlyphStyle)
 			}
 		}
 		b.blank()
@@ -443,7 +452,7 @@ func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPa
 		return
 	}
 	cursor := memoryRecallCursor(panel, len(records))
-	buildRecallSource(b, entry, records[cursor], width-viewportRightPadding >= recallSplitMinContentWidth)
+	buildRecallSource(b, entry, records[cursor], width, st.sourceTop)
 	heading := "Cited"
 	if len(records) > 1 {
 		heading = "Cited " + strconv.Itoa(len(records)) + "×"
@@ -458,11 +467,17 @@ func buildMemoryRecallDetail(b *panelBuilder, panel *uiPanel, st *memoryRecallPa
 			b.hit(0, width, memoryRecallClickAction(memoryRecallCitationAction, i))
 		}
 	}
-	hint := "esc to go back"
+	hints := make([]string, 0, 3)
 	if len(records) > 1 {
-		hint = "←/→ citation esc to go back"
+		hints = append(hints, "←/→ citation")
 	}
-	b.hint(hint)
+	if records[cursor].Available && records[cursor].Window != nil {
+		// There is a Source block to scroll: say so, the way the peers panel
+		// names the keys that move its body.
+		hints = append(hints, "↑/↓ scroll")
+	}
+	hints = append(hints, "esc to go back")
+	b.hint(strings.Join(hints, " "))
 }
 
 // recallExcerptHeading names the block an uncited entry's detail shows: what
@@ -518,18 +533,119 @@ func recallCitationRow(recall *memory.MemoryRecall, record memory.CitationRecord
 	return panelGlyphStyle.Render(text)
 }
 
+// recallTabStop is the tab interval the Source block expands a source line's
+// tabs against, counted from the text's own first column.
+const recallTabStop = 8
+
+// recallSourceColumn is the cells the Source block has at a terminal width:
+// the right column when Cited and Source sit side by side, the whole body
+// otherwise — the split slashPanel.layout lays the rows out in.
+func recallSourceColumn(width int, side bool) int {
+	content := maxInt(1, width-viewportRightPadding)
+	if !side {
+		return content
+	}
+	body := maxInt(1, (content-panelColumnGap)/2)
+	return maxInt(1, content-body-panelColumnGap)
+}
+
+// recallSourceText is one snapshot line's text as the Source block measures
+// and draws it: the panel's composer sanitizer strips the terminal control
+// sequences a file can carry, so no byte of the file reaches the terminal
+// after the row was measured. Two things are left for a single source row: a
+// line break never splits the row, and a tab becomes the spaces a terminal
+// draws it as, at the tab stop of the text's own column, so the width the
+// pane folds against is the width the reader sees.
+func recallSourceText(text string) string {
+	clean := sanitizeTerminalInputText(text)
+	var b strings.Builder
+	b.Grow(len(clean))
+	col := 0
+	for _, rn := range clean {
+		switch {
+		case rn == '\n':
+			// A source row is one line: the snapshot already split the file
+			// into lines, and the \r the sanitizer turned into a break only
+			// ever cost the row a column.
+		case rn == '\t':
+			n := recallTabStop - col%recallTabStop
+			b.WriteString(strings.Repeat(" ", n))
+			col += n
+		case rn >= 0x80 && rn <= 0x9f:
+			// C1 controls print nothing here either.
+		default:
+			b.WriteRune(rn)
+			col += runewidth.RuneWidth(rn)
+		}
+	}
+	return b.String()
+}
+
+// recallWrapSourceText folds one source line's text into the chunks the pane
+// draws, each at most width cells: a chunk breaks just after the last space
+// inside it when that still leaves text on the row, so a word is only cut
+// inside itself when it is wider than a whole row. Every character of the
+// text survives, in order — the line's own indentation and runs of spaces
+// stay exactly as the file spelled them.
+func recallWrapSourceText(text string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var chunks []string
+	for text != "" {
+		cols, fit, lastSpace := 0, 0, 0
+		for i := 0; i < len(text); {
+			rn, size := utf8.DecodeRuneInString(text[i:])
+			w := runewidth.RuneWidth(rn)
+			if cols+w > width {
+				break
+			}
+			cols += w
+			i += size
+			fit = i
+			if rn == ' ' {
+				lastSpace = i
+			}
+		}
+		if fit == 0 {
+			// A glyph wider than the whole row keeps a row of its own
+			// instead of looping forever.
+			_, size := utf8.DecodeRuneInString(text)
+			fit = size
+		}
+		cut := fit
+		if fit < len(text) && lastSpace > 0 && strings.TrimSpace(text[:lastSpace]) != "" {
+			cut = lastSpace
+		}
+		chunks = append(chunks, text[:cut])
+		text = text[cut:]
+	}
+	return chunks
+}
+
 // buildRecallSource draws one citation's source lines into the fixed right pane
 // (side) or into the shared body (narrow stacked fallback): the snapshot lines
 // around the cited range, numbered as the file numbers them, with the cited
 // lines themselves highlighted and named as the side pane's focus. A record the
 // collector could not vouch for says so plainly — no range, no highlight and no
 // invented line.
-func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memory.CitationRecord, side bool) {
+//
+// A source line wider than the pane's column folds instead of losing its tail,
+// its continuation rows hanging under the line's first column of text so a
+// wrapped line never reads as a new numbered line. The pane shows the window the
+// reader scrolled it to (scroll >= 0) and slides to keep the cited lines on
+// screen while they have not scrolled it (scroll < 0).
+func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memory.CitationRecord, width, scroll int) {
+	side := width-viewportRightPadding >= recallSplitMinContentWidth
 	prelaid := b.prelaid
 	plain := b.text
 	if side {
 		prelaid = b.sidePrelaid
 		plain = b.sideText
+		if b.side == nil {
+			b.side = &panelSide{}
+		}
+		b.side.scroll = scroll
 	}
 	head := panelAccentStyle.Render("Source")
 	label := ""
@@ -553,29 +669,41 @@ func buildRecallSource(b *panelBuilder, entry memory.RecalledEntry, record memor
 			numberWidth = w
 		}
 	}
+	// The number column and its two spaces are the row's lead, so a folded
+	// line's continuation hangs under the source line's own first column of
+	// text.
+	hang := strings.Repeat(" ", numberWidth+2)
+	textWidth := maxInt(1, recallSourceColumn(width, side)-displayLineWidth(panelIndent)-numberWidth-2)
 	for _, line := range lines {
 		number := strconv.Itoa(line.Number)
 		if pad := numberWidth - len(number); pad > 0 {
 			number = strings.Repeat(" ", pad) + number
 		}
-		text := line.Text
+		text := recallSourceText(line.Text)
 		if strings.TrimSpace(text) == "" {
 			text = " "
 		}
-		if line.Number >= record.Window.StartLine && line.Number <= record.Window.EndLine {
-			if side {
-				if b.side == nil {
-					b.side = &panelSide{}
+		cited := line.Number >= record.Window.StartLine && line.Number <= record.Window.EndLine
+		for i, chunk := range recallWrapSourceText(text, textWidth) {
+			switch {
+			case cited:
+				lead := number + "  "
+				if i > 0 {
+					lead = hang
 				}
-				if b.side.focusEnd == b.side.focusStart {
-					b.side.focusStart = len(b.side.lines)
-				}
-				b.side.focusEnd = len(b.side.lines) + 1
+				prelaid(panelIndent, panelTitleStyle.Render(lead+chunk))
+			case i == 0:
+				prelaid(panelIndent, panelGlyphStyle.Render(number)+"  "+chunk)
+			default:
+				prelaid(panelIndent, hang+chunk)
 			}
-			prelaid(panelIndent, panelTitleStyle.Render(number+"  "+text))
-			continue
+			if cited && side {
+				if b.side.focusEnd == b.side.focusStart {
+					b.side.focusStart = len(b.side.lines) - 1
+				}
+				b.side.focusEnd = len(b.side.lines)
+			}
 		}
-		prelaid(panelIndent, panelGlyphStyle.Render(number)+"  "+text)
 	}
 }
 

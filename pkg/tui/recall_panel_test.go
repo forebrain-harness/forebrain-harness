@@ -563,7 +563,7 @@ func TestMemoryRecallPanelDetailHighlightsCitedRange(t *testing.T) {
 	require.NotContains(t, plain, panelTitleStyle.Render("3"))
 	require.Contains(t, plain, panelGlyphStyle.Render("3")+"  - Retry policy: 3 attempts with exponential backoff.")
 	require.Contains(t, lineWith(lines, "Kept the retry policy as written."), "“Kept the retry policy as written.”")
-	require.Equal(t, "  ←/→ citation esc to go back", lines[len(lines)-1])
+	require.Equal(t, "  ←/→ citation ↑/↓ scroll esc to go back", lines[len(lines)-1])
 }
 
 // TestMemoryRecallPanelDetailUnavailableRangeIsHonest pins the fallback: a
@@ -1091,4 +1091,317 @@ func TestMemoryRecallPanelListSortsCitedFirstWithinEachGroup(t *testing.T) {
 		detailLines := recallPlainLines(recallPanelLayout(t, panel, 120))
 		require.Contains(t, detailLines[2], path, "opening row %d shows that entry's detail", i)
 	}
+}
+
+// recallLongSourceFixture is one cited entry whose snapshot lines are all a
+// four-space indented sentence wider than any Source pane: each line folds
+// into two rows. lines is how many snapshot lines the entry carries and
+// citedFrom/citedTo name the cited range.
+func recallLongSourceFixture(lines, citedFrom, citedTo int) *memory.MemoryRecall {
+	snapshot := make([]memory.RecallSnapshotLine, 0, lines)
+	for n := 1; n <= lines; n++ {
+		snapshot = append(snapshot, memory.RecallSnapshotLine{
+			Number: n,
+			Text:   fmt.Sprintf("    indented body of line %02d with a run of words that goes well past any pane width we ship", n),
+		})
+	}
+	record := memory.CitationRecord{
+		RecalledID: "r1", Path: "MEMORY.md", LineStart: citedFrom, LineEnd: citedTo,
+		Note: "citation note", At: "2026-12-27T12:21:00Z",
+		SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+		Window: &memory.CitationWindow{StartLine: citedFrom, EndLine: citedTo, Lines: snapshot[citedFrom-1 : citedTo]},
+	}
+	return &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{{
+			ID: "r1", Scope: memory.RecallScopeProject, Path: "MEMORY.md",
+			Kind: memory.RecallKindFile, Source: memory.RecallSourceRead, Tokens: 410,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T12:01:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+			Snapshot:  &memory.RecallSnapshot{StartLine: 1, Lines: snapshot},
+		}},
+		Cited:    []memory.CitationRecord{record},
+		Counts:   memory.RecallCounts{Recalled: 1, Cited: 1, CitedPercent: 100},
+		Sessions: []memory.SessionRef{{ID: "s-main", Role: memory.RecallRoleMain}},
+	}
+}
+
+// recallSourceRightCells reads the Source pane's own column off the rows of a
+// side-by-side recall detail.
+func recallSourceRightCells(lines []string, sideOffset, sideWidth int) []string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, strings.TrimRight(recallColumnCells(line, sideOffset, sideOffset+sideWidth), " "))
+	}
+	return out
+}
+
+// TestMemoryRecallSourceLongLinesSoftWrapHangingUnderText pins the fold of a
+// source line wider than the pane: the line keeps its tail instead of being cut
+// at the pane's edge, its continuation row hangs under the line's first column
+// of text so it never reads as a new numbered line, and the file's own leading
+// whitespace stays in the line it was written on.
+func TestMemoryRecallSourceLongLinesSoftWrapHangingUnderText(t *testing.T) {
+	const width, rows = 120, 40
+	bodyWidth := (width - viewportRightPadding - panelColumnGap) / 2
+	sideOffset := bodyWidth + panelColumnGap
+	sideWidth := width - viewportRightPadding - sideOffset
+
+	panel := recallPanelFor(recallLongSourceFixture(5, 3, 3), 0)
+	p := buildUIPanel(panel, "", width)
+	require.NotNil(t, p.side)
+	lines := recallPlainLines(p.layout(width-viewportRightPadding, rows, 0, false))
+
+	for i, line := range lines {
+		require.LessOrEqual(t, displayLineWidth(line), width-viewportRightPadding,
+			"row %d overflows the panel: %q", i, line)
+	}
+	right := strings.Join(recallSourceRightCells(lines, sideOffset, sideWidth), "\n")
+	// The numbered line keeps the file's own four-space indent after its
+	// number column, and the tail the pane could not fit on that row follows
+	// on the next one instead of being dropped.
+	require.Contains(t, right, "3      indented body of line 03 with a run of words")
+	require.Contains(t, right, "\n     that goes well past any pane width we ship")
+	// Every source line of the ±2 context folds the same way, onto rows that
+	// fit the pane: nothing the snapshot held is cut at the pane's edge.
+	for _, line := range recallSourceRightCells(lines, sideOffset, sideWidth) {
+		require.LessOrEqual(t, displayLineWidth(line), sideWidth, "source row %q overflows the pane", line)
+		require.NotContains(t, line, "…", "a folded line keeps its text instead of eliding it")
+	}
+	// A continuation row hangs under the text's first column: the panel's
+	// indent plus the number column and its two spaces.
+	hang := strings.Repeat(" ", len(panelIndent)+1+2)
+	require.Contains(t, right, hang+"that goes well past any pane width we ship",
+		"a folded line's continuation hangs under the text's first column, not the panel's margin")
+	// A line the citation does not highlight folds the same way: its
+	// continuation hangs under the text's first column too, never at the
+	// panel's margin.
+	require.Contains(t, right, "1      indented body of line 01 with a run of words\n"+hang+"that goes well past any pane width we ship",
+		"a non-cited line's continuation hangs under the text's first column as well")
+}
+
+// TestMemoryRecallSourcePaneScrollsWithArrowKeys pins scrolling of the pinned
+// Source pane: ↑/↓ move the pane's window a row at a time, they stop at either
+// end of the block, they never move the Cited cursor, and ←/→ still pick the
+// citation — which puts the pane back to sliding on the cited lines.
+func TestMemoryRecallSourcePaneScrollsWithArrowKeys(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	const width, height = 120, 24
+	bodyWidth := (width - viewportRightPadding - panelColumnGap) / 2
+	sideOffset := bodyWidth + panelColumnGap
+	sideWidth := width - viewportRightPadding - sideOffset
+	rows := slashPanelHeight(height) - 1
+
+	r := newPlanDrawerScreen(t, width, height)
+	recall := recallLongSourceFixture(20, 10, 11)
+	recall.Cited = append(recall.Cited, memory.CitationRecord{
+		RecalledID: "r1", Path: "MEMORY.md", LineStart: 16, LineEnd: 16,
+		Note: "second citation", At: "2026-12-27T12:31:00Z",
+		SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+		Window: &memory.CitationWindow{StartLine: 16, EndLine: 16, Lines: recall.Recalled[0].Snapshot.Lines[15:16]},
+	})
+	recall.Counts.Cited = 2
+	panel := recallPanelFor(recall, 0)
+	state := &streamState{panel: panel}
+	key := func(hotkey inputHotkey) bool {
+		return handleUIPanelKey(r, state, inputEvent{kind: inputEventHotkey, hotkey: hotkey})
+	}
+	pane := func() string {
+		p := buildUIPanel(panel, "", width)
+		return strings.Join(recallSourceRightCells(recallPlainLines(p.layout(width-viewportRightPadding, rows, 0, false)), sideOffset, sideWidth), "\n")
+	}
+
+	// Before anyone scrolls it the pane slides to the cited lines: its first
+	// row is the context above them, not the head of the block.
+	opened := pane()
+	require.Contains(t, opened, "10      indented body of line 10")
+	require.NotContains(t, opened, "line 08", "the pane starts on the cited lines, not the head of the block")
+
+	// ↓ moves the pane, never the Cited cursor.
+	require.True(t, key(hotkeyOverlayDown))
+	require.Equal(t, 0, panel.cursor, "↓ scrolls the Source pane instead of moving the Cited cursor")
+	scrolled := pane()
+	require.NotEqual(t, opened, scrolled, "↓ moved the Source pane's window")
+	require.NotContains(t, scrolled, "10      indented body of line 10", "the pane's first rows moved past the cited line")
+
+	// PgDn and further ↓s reach the tail of the block and stop there.
+	for i := 0; i < 12; i++ {
+		require.True(t, key(hotkeyPanelPageDown))
+	}
+	atEnd := pane()
+	require.Contains(t, atEnd, "13      indented body of line 13")
+	require.True(t, key(hotkeyOverlayDown))
+	require.Equal(t, atEnd, pane(), "a held ↓ stops at the last row of the block")
+	// One ↑ from there moves the window back at once: the scroll was clamped
+	// as it went, not left standing past the last row.
+	require.True(t, key(hotkeyOverlayUp))
+	require.NotEqual(t, atEnd, pane(), "↑ right after the last row moves the window")
+
+	// ↑ walks back up and stops at the head of the block.
+	for i := 0; i < 30; i++ {
+		require.True(t, key(hotkeyOverlayUp))
+	}
+	atHead := pane()
+	require.Contains(t, atHead, "8      indented body of line 08")
+	require.True(t, key(hotkeyOverlayUp))
+	require.Equal(t, atHead, pane(), "a held ↑ stops at the first row of the block")
+	require.Equal(t, 0, panel.cursor, "scrolling never moves the Cited cursor")
+
+	// → still picks the other citation, and the pane goes back to sliding on
+	// the lines the newly picked citation highlights.
+	require.True(t, key(hotkeyPanelRight))
+	require.Equal(t, 1, panel.cursor)
+	picked := pane()
+	require.Contains(t, picked, "16      indented body of line 16")
+	require.NotContains(t, picked, "line 08", "picking a citation puts the pane back on its cited lines")
+
+	// A click on a citation row picks it the way ←/→ does, and puts the pane
+	// back on the lines that citation highlights as well.
+	for i := 0; i < 2; i++ {
+		require.True(t, key(hotkeyOverlayDown))
+	}
+	require.NotEqual(t, picked, pane(), "↓ moved the pane away from the cited lines")
+	state.applyPanelAction(r, memoryRecallClickAction(memoryRecallCitationAction, 0))
+	require.Equal(t, 0, panel.cursor, "the clicked citation is the one the detail highlights")
+	clicked := pane()
+	require.Contains(t, clicked, "10      indented body of line 10")
+	require.NotContains(t, clicked, "line 08", "a clicked citation puts the pane back on its cited lines")
+}
+
+// TestMemoryRecallSourceStackedDetailScrollsBody pins the narrow fallback: with
+// no side pane the Source lines are the panel's own body, and ↑/↓ / PgUp/PgDn
+// scroll that body so the head of a long Source block is reachable even when a
+// single citation holds the Cited cursor.
+func TestMemoryRecallSourceStackedDetailScrollsBody(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	const width, height = 60, 24
+	require.Less(t, width-viewportRightPadding, recallSplitMinContentWidth, "this case needs the stacked layout")
+
+	r := newPlanDrawerScreen(t, width, height)
+	panel := recallPanelFor(recallLongSourceFixture(20, 10, 11), 0)
+	state := &streamState{panel: panel}
+	key := func(hotkey inputHotkey) bool {
+		return handleUIPanelKey(r, state, inputEvent{kind: inputEventHotkey, hotkey: hotkey})
+	}
+	// What the screen shows right after the detail opened: the panel is
+	// installed the way the loop installs it, then painted again after the key.
+	screen := func() string {
+		drawUIPanel(r, state)
+		shown := r.liveScreenLocked()
+		var b strings.Builder
+		for i := 0; i < slashPanelHeight(height); i++ {
+			b.WriteString(stripANSI(shown.lineAt(r.vpBodyHeight+1+i)) + "\n")
+		}
+		return b.String()
+	}
+
+	opened := screen()
+	require.NotContains(t, opened, "Source", "the citation row holds the body's scroll at first")
+	require.Contains(t, opened, "Cited")
+	require.Contains(t, opened, "lines 10-11")
+
+	// ↑ and PgUp scroll the body up: the Source heading and the head of the
+	// block come into view although the Cited cursor did not move.
+	for i := 0; i < 20; i++ {
+		require.True(t, key(hotkeyPanelPageUp))
+	}
+	require.Equal(t, 0, panel.cursor, "↑ scrolls the body instead of moving the Cited cursor")
+	up := screen()
+	require.Contains(t, up, "Source  lines 10-11")
+	require.Contains(t, up, "8      indented body of line 08 with a run of words")
+	require.NotContains(t, up, "↑ ", "the body is at its first row: nothing is left above it")
+}
+
+// recallDirtySourceFixture is one cited entry whose snapshot lines carry the
+// control bytes a file of any kind can hold — an ANSI colour sequence and an
+// erase-to-end-of-row, a carriage return, tabs, a NUL and a BEL, and one
+// tab-heavy line wider than the pane only after its tabs are drawn — plus one
+// uncited entry whose Excerpt carries the same kind of bytes.
+func recallDirtySourceFixture() *memory.MemoryRecall {
+	lines := []memory.RecallSnapshotLine{
+		{Number: 1, Text: "\x1b[31mred alert\x1b[0m tail\x1b[Kcut"},
+		{Number: 2, Text: "carriage\rreturn"},
+		{Number: 3, Text: "tab\there\tand\tmore"},
+		{Number: 4, Text: "nul\x00byte and \x07 bell"},
+		{Number: 5, Text: "col1\tcol2\tcol3\tcol4\tcol5\tcol6\tcol7\tcol8\tcol9"},
+		{Number: 6, Text: "    four space indent"},
+	}
+	return &memory.MemoryRecall{
+		Recalled: []memory.RecalledEntry{{
+			ID: "r1", Scope: memory.RecallScopeProject, Path: "MEMORY.md",
+			Kind: memory.RecallKindFile, Source: memory.RecallSourceRead, Tokens: 410,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T12:01:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+			Snapshot:  &memory.RecallSnapshot{StartLine: 1, Lines: lines},
+		}, {
+			ID: "r2", Scope: memory.RecallScopeProject, Path: "notes/dirty-note.md",
+			Kind: memory.RecallKindNote, Source: memory.RecallSourceRead, Tokens: 64,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T12:02:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+			Excerpt:   "\x1b[31mexcerpt red alert\x1b[0m tail\x1b[Kcut",
+		}},
+		Cited: []memory.CitationRecord{{
+			RecalledID: "r1", Path: "MEMORY.md", LineStart: 2, LineEnd: 5,
+			Note: "citation note", At: "2026-12-27T12:21:00Z",
+			SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+			Window: &memory.CitationWindow{StartLine: 2, EndLine: 5, Lines: lines[1:5]},
+		}},
+		Counts:   memory.RecallCounts{Recalled: 2, Cited: 1, CitedPercent: 50},
+		Sessions: []memory.SessionRef{{ID: "s-main", Role: memory.RecallRoleMain}},
+	}
+}
+
+// TestMemoryRecallSourceTextStripsControlBytesBeforeMeasuring pins the cleaning
+// order: a source line's control bytes are gone before the pane measures and
+// folds it, so no sequence of the file's reaches the terminal, no tab is
+// counted as free width, and the text the reader sees is the text that was
+// folded.
+func TestMemoryRecallSourceTextStripsControlBytesBeforeMeasuring(t *testing.T) {
+	const width, rows = 120, 40
+	bodyWidth := (width - viewportRightPadding - panelColumnGap) / 2
+	sideOffset := bodyWidth + panelColumnGap
+	sideWidth := width - viewportRightPadding - sideOffset
+
+	panel := recallPanelFor(recallDirtySourceFixture(), 0)
+	p := buildUIPanel(panel, "", width)
+	require.NotNil(t, p.side)
+	layout := p.layout(width-viewportRightPadding, rows, 0, false)
+	right := recallSourceRightCells(recallPlainLines(layout), sideOffset, sideWidth)
+	joined := strings.Join(right, "\n")
+
+	// No sequence of the file's survives into the rows the panel lays out —
+	// neither the colour it asked for nor an erase-to-end-of-row. The raw rows
+	// carry the panel's own SGR, so look for the file's own two sequences.
+	raw := strings.Join(layout.lines, "\n")
+	require.NotContains(t, raw, "\x1b[31m", "the file's own colour must not reach the terminal")
+	require.NotContains(t, raw, "\x1b[K", "the file's own erase-to-end-of-row must not reach the terminal")
+	require.Contains(t, joined, "1  red alert tailcut", "the line's text is kept, its escape sequences are not")
+	// The other control bytes are gone too, and the text around them is whole.
+	require.NotContains(t, joined, "\r")
+	require.NotContains(t, joined, "\x00")
+	require.NotContains(t, joined, "\x07")
+	require.Contains(t, joined, "2  carriagereturn")
+	require.Contains(t, joined, "4  nulbyte and  bell")
+
+	// A tab is width the reader sees: the tab-heavy line folds onto rows that
+	// fit the pane and keeps its last column instead of being cut off at the
+	// terminal's edge.
+	require.Contains(t, joined, "tab     here    and     more", "tabs expand at the tab stop of the text's own column")
+	require.Contains(t, joined, "col9", "the tab-heavy line folds instead of losing its tail")
+	for _, line := range right {
+		require.LessOrEqual(t, displayLineWidth(line), sideWidth, "source row %q overflows the pane", line)
+	}
+
+	// Ordinary indentation is not a control: the file's four spaces stay.
+	require.Contains(t, joined, "6      four space indent")
+
+	// An uncited entry's excerpt is the same kind of file text on the same
+	// panel, and it is cleaned the same way before it is measured.
+	uncited := -1
+	for i, entry := range newMemoryRecallPanelState(recallDirtySourceFixture()).entries {
+		if entry.Excerpt != "" {
+			uncited = i
+		}
+	}
+	require.NotEqual(t, -1, uncited, "the fixture keeps one uncited entry to show an excerpt")
+	excerpt := buildUIPanel(recallPanelFor(recallDirtySourceFixture(), uncited), "", width).layout(width-viewportRightPadding, rows, 0, false)
+	require.NotContains(t, strings.Join(excerpt.lines, "\n"), "\x1b[31m", "the excerpt's own colour must not reach the terminal")
+	require.NotContains(t, strings.Join(excerpt.lines, "\n"), "\x1b[K", "the excerpt's own erase-to-end-of-row must not reach the terminal")
+	require.Contains(t, strings.Join(recallPlainLines(excerpt), "\n"), "excerpt red alert tailcut")
 }
