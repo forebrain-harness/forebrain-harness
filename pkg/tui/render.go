@@ -8716,11 +8716,14 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 		return headLines + room + 1
 	}
 	if rows <= 0 {
+		// The whole body is laid out, so the window's room is the whole body:
+		// tailStart already counts the blank row between the body and the
+		// tail, and the tail's hits must land on the lines the tail drew.
 		out.lines = append(out.lines, body...)
 		out.lines = append(out.lines, "")
 		out.lines = append(out.lines, tailLines...)
 		out.lines = append(out.lines, hint...)
-		out.hits = panelHitsAt(p.hits, rowStart, headLines, 0, tailRowStart, tailStart(len(body)+1))
+		out.hits = panelHitsAt(p.hits, rowStart, headLines, 0, tailRowStart, tailStart(len(body)))
 		return out
 	}
 

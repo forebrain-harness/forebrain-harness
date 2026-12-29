@@ -2178,6 +2178,113 @@ func TestPanelLayoutHidesBodyHitsLeftBelowTheWindow(t *testing.T) {
 		"every body row the window shows is clickable, and no row the scroll hid is")
 }
 
+// TestPanelLayoutRowsZeroPlacesTailHitsOnTheTail pins the unpinned layout's
+// (rows <= 0) hit map: the whole body is laid out, then the blank row, the
+// fixed tail and the hint, so the tail's hit lands on the row the tail drew
+// and never on the hint under it.
+func TestPanelLayoutRowsZeroPlacesTailHitsOnTheTail(t *testing.T) {
+	b := newPanelBuilder()
+	for _, name := range []string{"row-a", "row-b", "row-c"} {
+		b.selectable(name == "row-a", "", name)
+		b.hit(0, 4096, name)
+	}
+	b.tailLine(panelLine{lead: panelIndent, text: "Actions", style: &panelAccentStyle})
+	b.tailSelectable(false, "New note")
+	b.tailHit(0, 4096, "new")
+	b.hint("esc to close")
+	p := b.panel()
+
+	layout := p.layout(60, 0, 0, false)
+	plain := stripANSIAll(layout.lines)
+	// The blank row, the three body rows, the blank row before the tail, the
+	// tail's two rows and the hint.
+	require.Len(t, plain, 8)
+	require.Equal(t, "  Actions", plain[5], "the tail starts under the blank row that follows the body")
+	require.Equal(t, "  New note", plain[6])
+	require.Equal(t, "  esc to close", plain[7])
+
+	lines := map[string]int{}
+	for _, hit := range layout.hits {
+		require.GreaterOrEqual(t, hit.line, 0)
+		require.Less(t, hit.line, len(plain),
+			"the hit %q lands on line %d, past the panel's %d lines", hit.action, hit.line, len(plain))
+		lines[hit.action] = hit.line
+	}
+	require.Len(t, lines, 4, "every body row and the tail row keep their hit: %+v", layout.hits)
+	require.Equal(t, 1, lines["row-a"])
+	require.Equal(t, 2, lines["row-b"])
+	require.Equal(t, 3, lines["row-c"])
+	require.Equal(t, 6, lines["new"], "the tail hit stays on the tail row it was marked on")
+}
+
+// TestPanelLayoutRowsZeroKeepsEveryBodyHit pins the other edge of the same
+// branch: with no window every body row is drawn whole, so every body hit
+// survives — a row that folded over several lines keeps the line its first
+// text line is drawn on, and the tail's hit stays below all of them.
+func TestPanelLayoutRowsZeroKeepsEveryBodyHit(t *testing.T) {
+	b := newPanelBuilder()
+	b.selectable(true, "", "row-a")
+	b.hit(0, 4096, "row-a")
+	b.selectable(false, "", strings.Repeat("fold ", 30))
+	b.hit(0, 4096, "folded")
+	b.selectable(false, "", "row-c")
+	b.hit(0, 4096, "row-c")
+	b.tailSelectable(false, "New note")
+	b.tailHit(0, 4096, "new")
+	b.hint("esc to close")
+	p := b.panel()
+
+	layout := p.layout(40, 0, 0, false)
+	plain := stripANSIAll(layout.lines)
+	lines := map[string]int{}
+	for _, hit := range layout.hits {
+		require.GreaterOrEqual(t, hit.line, 0)
+		require.Less(t, hit.line, len(plain),
+			"the hit %q lands on line %d, past the panel's %d lines", hit.action, hit.line, len(plain))
+		lines[hit.action] = hit.line
+	}
+	require.Len(t, lines, 4, "every body row and the tail row keep their hit: %+v", layout.hits)
+	require.Equal(t, 1, lines["row-a"])
+	require.Contains(t, plain[lines["folded"]], "fold", "the folded row's hit sits on its first line")
+	require.NotContains(t, plain[lines["folded"]-1], "fold", "and on the first of its lines, not a later one")
+	require.Greater(t, lines["row-c"], lines["folded"]+1, "the row after the folded one keeps its own line")
+	require.Equal(t, len(plain)-2, lines["new"], "the tail hit lands on the tail row, one above the hint")
+	require.Contains(t, plain[lines["new"]], "New note")
+}
+
+// TestPanelSideBySideRowsZeroKeepsTailHitsOnTheTail pins the same branch of
+// the two-pane layout (memory recall's Cited and Source): it already puts the
+// tail's hit on the tail row, and the unpinned layout's fix must not move it.
+func TestPanelSideBySideRowsZeroKeepsTailHitsOnTheTail(t *testing.T) {
+	b := newPanelBuilder()
+	pickerHead(b, "Cited")
+	b.selectable(true, "", "row-a")
+	b.hit(0, 4096, "row-a")
+	b.selectable(false, "", "row-b")
+	b.hit(0, 4096, "row-b")
+	b.sideText(panelIndent, "Source", &panelAccentStyle)
+	b.sideText(panelIndent, "line one", nil)
+	b.tailSelectable(false, "New note")
+	b.tailHit(0, 4096, "new")
+	b.hint("esc to close")
+	p := b.panel()
+
+	layout := p.layout(80, 0, 0, false)
+	plain := stripANSIAll(layout.lines)
+	lines := map[string]int{}
+	for _, hit := range layout.hits {
+		require.GreaterOrEqual(t, hit.line, 0)
+		require.Less(t, hit.line, len(plain),
+			"the hit %q lands on line %d, past the panel's %d lines", hit.action, hit.line, len(plain))
+		lines[hit.action] = hit.line
+	}
+	require.Len(t, lines, 3, "both body rows and the tail row keep their hit: %+v", layout.hits)
+	require.Equal(t, 2, lines["row-a"])
+	require.Equal(t, 3, lines["row-b"])
+	require.Equal(t, len(plain)-2, lines["new"], "the tail hit lands on the tail row, one above the hint")
+	require.Contains(t, plain[lines["new"]], "New note")
+}
+
 // recallScrollOverflow is a recall view with n recalled memories whose list
 // rows each stay one line wide at the test's width.
 func recallScrollOverflow(n int) *memory.MemoryRecall {
