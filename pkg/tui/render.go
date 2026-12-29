@@ -8901,14 +8901,22 @@ func joinPanelColumns(leftWindow, rightWindow []string, leftWidth int) []string 
 
 // panelHitsAt places the panel's hits in the laid-out panel's own lines: the
 // body row a hit is on becomes the line that row starts at, and a hit the
-// scroll took out of view is dropped. A hit past the last body row is on the
-// fixed tail — tailRowStart holds each tail row's offset inside the tail's
-// own lines and tailStart the line the tail begins at — and is always
-// placed, the tail never scrolling out of view.
+// window does not show is dropped — one the scroll left above it (start <
+// top) and one left below it (start >= top+room). The lines under the window
+// belong to the scroll note, the fixed tail and the hint: a body row past the
+// window's last line must leave no hit on them. room is the window's height so
+// far as the layout told it here: the tail starts on the line right after the
+// room body lines and the scroll note row, so room is tailStart - headLines -
+// 1 (an unpinned layout passes the whole body as its room, where no row lies
+// below the window). A hit past the last body row is on the fixed tail —
+// tailRowStart holds each tail row's offset inside the tail's own lines and
+// tailStart the line the tail begins at — and is always placed, the tail
+// never scrolling out of view.
 func panelHitsAt(hits []panelHit, rowStart []int, headLines, top int, tailRowStart []int, tailStart int) []panelHit {
 	if len(hits) == 0 {
 		return nil
 	}
+	room := tailStart - headLines - 1
 	out := make([]panelHit, 0, len(hits))
 	for _, hit := range hits {
 		if hit.line < 0 {
@@ -8925,7 +8933,7 @@ func panelHitsAt(hits []panelHit, rowStart []int, headLines, top int, tailRowSta
 			continue
 		}
 		start := rowStart[hit.line]
-		if start < top {
+		if start < top || start >= top+room {
 			continue
 		}
 		placed := hit

@@ -27,6 +27,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
@@ -2071,6 +2072,184 @@ func TestWrapPanelWordsFoldsAtSpacesAndBreaksOnlyLongTokens(t *testing.T) {
 			t.Fatalf("wrapPanelWords(%q, %d) = %q, want %q", tc.text, tc.width, got, tc.want)
 		}
 	}
+}
+
+// TestPanelHitsAtDropsRowsOutsideTheWindow pins the window's two edges: a row
+// scrolled out above the window keeps no hit, a row left below it keeps none
+// either (its line would land on the scroll note or the tail), and a row
+// inside the window keeps the action it was marked with.
+func TestPanelHitsAtDropsRowsOutsideTheWindow(t *testing.T) {
+	// Five body rows, one line each; the fixed tail holds one row.
+	rowStart := []int{0, 1, 2, 3, 4}
+	hits := []panelHit{
+		{line: 0, col: 0, width: 10, action: "row-0"},
+		{line: 1, col: 0, width: 10, action: "row-1"},
+		{line: 2, col: 0, width: 10, action: "row-2"},
+		{line: 3, col: 0, width: 10, action: "row-3"},
+		{line: 4, col: 0, width: 10, action: "row-4"},
+		{line: 5, col: 0, width: 10, action: "tail-0"},
+	}
+	// Two head lines and a window showing body rows 1 and 2 (top=1, room=2,
+	// so the tail starts at line 2+2+1=5): the scroll note sits on line 4 and
+	// the tail on line 5.
+	require.Equal(t, []panelHit{
+		{line: 2, col: 0, width: 10, action: "row-1"},
+		{line: 3, col: 0, width: 10, action: "row-2"},
+		{line: 5, col: 0, width: 10, action: "tail-0"},
+	}, panelHitsAt(hits, rowStart, 2, 1, []int{0}, 5),
+		"only the rows the window shows keep their hit, and the tail hit stays on the tail")
+}
+
+// TestPanelHitsAtDropsAFoldedRowByItsFirstLine pins the lower edge on the
+// first line of a row: a folded row is reached by its first line, so a row
+// whose first line is the first line past the window keeps no hit even while
+// some of its folded lines still sit inside the window.
+func TestPanelHitsAtDropsAFoldedRowByItsFirstLine(t *testing.T) {
+	// Row 0 folds over lines 0..2, row 1 starts on line 3 and folds over two
+	// lines (3..4), row 2 starts on line 5, and row 3 starts on line 9, past
+	// the window.
+	rowStart := []int{0, 3, 5, 9}
+	hits := []panelHit{
+		{line: 0, col: 0, width: 4, action: "row-0"},
+		{line: 1, col: 0, width: 4, action: "row-1"},
+		{line: 2, col: 0, width: 4, action: "row-2"},
+		{line: 3, col: 0, width: 4, action: "row-3"},
+	}
+	// One head line, top=3, three body lines on screen (tail starts at
+	// 1+3+1=5): row 0 is above the window, rows 1 and 2 are inside it, and
+	// row 3 is left below it.
+	require.Equal(t, []panelHit{
+		{line: 1, col: 0, width: 4, action: "row-1"},
+		{line: 3, col: 0, width: 4, action: "row-2"},
+	}, panelHitsAt(hits, rowStart, 1, 3, nil, 5))
+	// The same body one line further down (top=4): row 1's first line is now
+	// above the window, so the row keeps no hit even though its second line is
+	// on screen; row 2 starts inside the window and stays.
+	require.Equal(t, []panelHit{
+		{line: 2, col: 0, width: 4, action: "row-2"},
+	}, panelHitsAt(hits, rowStart, 1, 4, nil, 5))
+}
+
+// TestPanelLayoutHidesBodyHitsLeftBelowTheWindow lays a scrolling panel with a
+// fixed tail out at a middle scroll: every hit lands on the line its own row
+// is drawn on — no body hit reaches the scroll note, the tail or the hint —
+// and every row the window shows carries one.
+func TestPanelLayoutHidesBodyHitsLeftBelowTheWindow(t *testing.T) {
+	b := newPanelBuilder()
+	for i := 0; i < 20; i++ {
+		action := "row-" + string(rune('a'+i))
+		b.selectable(i == 0, "", action)
+		b.hit(0, 4096, action)
+	}
+	b.tailLine(panelLine{lead: panelIndent, text: "Actions", style: &panelAccentStyle})
+	b.tailSelectable(false, "New note")
+	b.tailHit(0, 4096, "new")
+	b.hint("esc to close")
+	p := b.panel()
+
+	const width, rows, top = 60, 12, 5
+	layout := p.layout(width, rows, top, false)
+	require.Len(t, layout.lines, rows)
+	plain := stripANSIAll(layout.lines)
+	require.Contains(t, plain[len(plain)-1], "esc to close")
+
+	bodyLines := 0
+	for _, line := range plain {
+		if strings.Contains(line, "row-") {
+			bodyLines++
+		}
+	}
+	require.Positive(t, bodyLines)
+
+	bodyHits := 0
+	for _, hit := range layout.hits {
+		require.GreaterOrEqual(t, hit.line, 0)
+		require.Less(t, hit.line, len(layout.lines),
+			"the hit %q lands on line %d, past the panel's %d lines", hit.action, hit.line, len(layout.lines))
+		if hit.action == "new" {
+			require.Contains(t, plain[hit.line], "New note", "the tail hit stays on the tail row it was marked on")
+			continue
+		}
+		bodyHits++
+		require.Contains(t, plain[hit.line], hit.action,
+			"the hit %q sits on line %d, which draws %q", hit.action, hit.line, plain[hit.line])
+	}
+	require.Equal(t, bodyLines, bodyHits,
+		"every body row the window shows is clickable, and no row the scroll hid is")
+}
+
+// recallScrollOverflow is a recall view with n recalled memories whose list
+// rows each stay one line wide at the test's width.
+func recallScrollOverflow(n int) *memory.MemoryRecall {
+	recalled := make([]memory.RecalledEntry, 0, n)
+	for i := 0; i < n; i++ {
+		recalled = append(recalled, memory.RecalledEntry{
+			ID: fmt.Sprintf("r%d", i), Scope: memory.RecallScopeProject,
+			Path:      fmt.Sprintf("notes/2026-12-27T09-00-%02d-note-%02d.md", i, i),
+			Kind:      memory.RecallKindNote,
+			Source:    memory.RecallSourceRead,
+			Tokens:    100 + i,
+			FirstSeen: memory.RecallFirstSeen{At: "2026-12-27T09:52:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+		})
+	}
+	return &memory.MemoryRecall{Recalled: recalled, Counts: memory.RecallCounts{Recalled: n}}
+}
+
+// TestMemoryRecallScrollNoteAndHintCarryNoClick opens the real recall overlay
+// on a list long enough to scroll and lets it settle in the middle: clicking
+// the row the scroll note is drawn on or the hint row reports no action —
+// neither is a recalled entry — while a row the window shows still opens the
+// entry drawn there.
+func TestMemoryRecallScrollNoteAndHintCarryNoClick(t *testing.T) {
+	const width, height = 120, 40
+	r := newPlanDrawerScreen(t, width, height)
+	panel := recallPanelFor(recallScrollOverflow(30), -1)
+	r.SetOverlayPanel(buildUIPanel(panel, "", r.layoutTermWidth()), false, true)
+	r.overlayScrollOffset = 5
+	repaintPeerPanelScreen(r)
+
+	rows := slashPanelHeight(height) - 1
+	layout := buildUIPanel(panel, "", width).layout(width-viewportRightPadding, rows, 5, false)
+	plain := stripANSIAll(layout.lines)
+	noteLine := -1
+	for i, line := range plain {
+		if strings.Contains(line, " more") {
+			noteLine = i
+		}
+	}
+	require.NotEqual(t, -1, noteLine, "a scrolled recall list draws its scroll note")
+	hintLine := len(plain) - 1
+	require.Contains(t, plain[hintLine], "esc to close")
+	require.NotEqual(t, noteLine, hintLine)
+
+	screen := r.liveScreenLocked()
+	require.Empty(t, screen.overlayHitAt(noteLine, 0), "the scroll note is not a recalled entry")
+	require.Empty(t, screen.overlayHitAt(hintLine, 0), "the hint is not a recalled entry")
+
+	// A click on either row reaches no entry either.
+	for _, line := range []int{noteLine, hintLine} {
+		row := r.vpBodyHeight + 1 + line
+		r.ViewportSelectStart(2, row)
+		click := r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: 2, mouseRow: row})
+		require.Equal(t, "", click.panelAction, "line %d (%q) must fire no recall entry", line, plain[line])
+	}
+
+	// The rows the window does show stay clickable: a list row's hit opens
+	// the entry the paint drew there.
+	shown := -1
+	for _, hit := range screen.overlayHits {
+		if !strings.HasPrefix(hit.action, memoryRecallEntryAction) {
+			continue
+		}
+		if hit.line < 2 || hit.line >= noteLine {
+			continue
+		}
+		require.Equal(t, hit.action, screen.overlayHitAt(hit.line, hit.col),
+			"the row on line %d still fires the entry it draws", hit.line)
+		shown = hit.line
+		break
+	}
+	require.NotEqual(t, -1, shown, "a row inside the window is still clickable")
 }
 
 // setForcedTermSize pins the terminal size tests render at; (0, 0) clears it.
