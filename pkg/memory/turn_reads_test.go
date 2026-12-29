@@ -54,7 +54,7 @@ func TestTurnMemoryReadsFromSearchAndFileTools(t *testing.T) {
 		[]llm.Message{toolResult(t, "c1", string(searchResult))},
 	)
 	paths := collector.TurnMemoryReads(ctx, "s-main", projectKey, msgs)
-	if len(paths) != 2 || paths[0] != "extensions/ad_hoc/notes/n1.md" || paths[1] != "MEMORY.md" {
+	if len(paths) != 2 || paths[0] != "extensions/ad_hoc/notes/n1.md" || paths[1] != "global/MEMORY.md" {
 		t.Fatalf("search paths = %v, want both matched files in hit order", paths)
 	}
 
@@ -129,5 +129,68 @@ func TestTurnMemoryReadsDedupesAndSkipsNonReads(t *testing.T) {
 	)
 	if paths := collector.TurnMemoryReads(ctx, "s-main", projectKey, msgs); len(paths) != 0 {
 		t.Fatalf("a file outside the memory roots is not a memory read: %v", paths)
+	}
+}
+
+// TestTurnMemoryReadsGlobalPathsCarryPrefix pins the model-visible spelling:
+// a global entry keeps the "global/" prefix the memories_* tools and the
+// instruction address it by, a project entry stays memories-root-relative, and
+// the order is the order the reads appeared in.
+func TestTurnMemoryReadsGlobalPathsCarryPrefix(t *testing.T) {
+	ctx, _, collector, projectKey := newRecallFixture(t)
+	globalCore, err := json.Marshal(ReadResponse{Path: "global/MEMORY.md", StartLineNumber: 1, Content: "global rule\nsecond line"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectNote, err := json.Marshal(ReadResponse{Path: "extensions/ad_hoc/notes/n1.md", StartLineNumber: 1, Content: "project note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	globalNote, err := json.Marshal(ReadResponse{Path: "global/extensions/ad_hoc/notes/g1.md", StartLineNumber: 1, Content: "global note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := turnMsgs(
+		[]llm.Message{
+			assistantWithCall(t, "memories_read", `{"path":"global/MEMORY.md"}`, "c1"),
+			assistantWithCall(t, "memories_read", `{"path":"extensions/ad_hoc/notes/n1.md"}`, "c2"),
+			assistantWithCall(t, "memories_read", `{"path":"global/extensions/ad_hoc/notes/g1.md"}`, "c3"),
+		},
+		[]llm.Message{toolResult(t, "c1", string(globalCore)), toolResult(t, "c2", string(projectNote)), toolResult(t, "c3", string(globalNote))},
+	)
+	paths := collector.TurnMemoryReads(ctx, "s-main", projectKey, msgs)
+	want := []string{"global/MEMORY.md", "extensions/ad_hoc/notes/n1.md", "global/extensions/ad_hoc/notes/g1.md"}
+	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] || paths[2] != want[2] {
+		t.Fatalf("paths = %v, want %v", paths, want)
+	}
+}
+
+// TestTurnMemoryReadsDedupesPerScopeNotPerPath pins both halves of the dedupe
+// key: reading the same file twice still yields one entry, while a global
+// MEMORY.md and a project MEMORY.md are two different files and both stay.
+func TestTurnMemoryReadsDedupesPerScopeNotPerPath(t *testing.T) {
+	ctx, _, collector, projectKey := newRecallFixture(t)
+	globalCore, err := json.Marshal(ReadResponse{Path: "global/MEMORY.md", StartLineNumber: 1, Content: "global rule"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectCore, err := json.Marshal(ReadResponse{Path: "MEMORY.md", StartLineNumber: 1, Content: "project rule"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := turnMsgs(
+		[]llm.Message{
+			assistantWithCall(t, "memories_read", `{"path":"global/MEMORY.md"}`, "c1"),
+			assistantWithCall(t, "memories_read", `{"path":"global/MEMORY.md"}`, "c2"),
+			assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, "c3"),
+		},
+		[]llm.Message{toolResult(t, "c1", string(globalCore)), toolResult(t, "c2", string(globalCore)), toolResult(t, "c3", string(projectCore))},
+	)
+	paths := collector.TurnMemoryReads(ctx, "s-main", projectKey, msgs)
+	if len(paths) != 2 || paths[0] != "global/MEMORY.md" || paths[1] != "MEMORY.md" {
+		t.Fatalf("paths = %v, want the global and project MEMORY.md once each", paths)
+	}
+	if paths := collector.TurnMemoryReads(ctx, "s-main", projectKey, nil); paths != nil {
+		t.Fatalf("nil messages = %v, want nil", paths)
 	}
 }
