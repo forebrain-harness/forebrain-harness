@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
@@ -1018,5 +1019,68 @@ func TestReadReportsTheOmittedLineRange(t *testing.T) {
 	}
 	if !window.Truncated || window.Content != "realfileline_1\nrealfileline_2\n" || window.OmittedFromLine != 0 {
 		t.Fatalf("line-window read = %#v", window)
+	}
+}
+
+// A match may only report the terms the line it returns really carries.
+//
+// The index recalls a line; the line is what the reader is shown, and a
+// surface marks MatchedTerms in it. When the index describes a version of the
+// file that is no longer on disk, the term it reports is not in the text at
+// all: the line comes back as an answer to a word nobody can find in it.
+func TestSearchMatchClaimsOnlyTermsTheLineCarries(t *testing.T) {
+	// A signal is a claim about a line: it reports two terms, and the live
+	// line carries one of them.
+	live := "the carried word stands alone\n"
+	signals := fileSignals{
+		1: &lineSignal{terms: map[int][]string{0: {"stale"}, 1: {"carried"}}, score: -3},
+	}
+	matches := searchFile("rollout_summaries/note.md", live, []string{"stale", "carried"}, signals)
+	if len(matches) != 1 {
+		t.Fatalf("matches=%d, want the one line that carries a term: %+v", len(matches), matches)
+	}
+	match := matches[0]
+	if got := match.MatchedTerms; len(got) != 1 || got[0] != "carried" {
+		t.Fatalf("matched terms = %q, want only the word the line carries", got)
+	}
+	if got := match.MatchedQueries; len(got) != 1 || got[0] != "carried" {
+		t.Fatalf("matched queries = %q, want only the query the line answers", got)
+	}
+	ghost := fileSignals{1: &lineSignal{terms: map[int][]string{0: {"stale"}}, score: -3}}
+	if got := searchFile("rollout_summaries/note.md", live, []string{"stale"}, ghost); len(got) != 0 {
+		t.Fatalf("matches=%+v, want none: the line carries no term the signal reports", got)
+	}
+	// The term has to be a whole word of the line, not a piece of one: a line
+	// that writes read_file does not answer a request for read, and a match
+	// claiming it would name a word no surface can mark there.
+	compound := "read_file only\n"
+	substring := fileSignals{1: &lineSignal{terms: map[int][]string{0: {"read"}}, score: -3}}
+	if got := searchFile("rollout_summaries/note.md", compound, []string{"read"}, substring); len(got) != 0 {
+		t.Fatalf("matches=%+v, want none: read is a piece of read_file, not a word of the line", got)
+	}
+
+	// The same defect through the real index: a file rewritten to the same
+	// length inside the same second leaves rows for the version it used to be.
+	b := indexedBackend(t, map[string]string{"MEMORY.md": padded("stale alpha token\n")})
+	path := filepath.Join(b.Root, "MEMORY.md")
+	before := time.Unix(1_700_000_000, 100_000_000)
+	if err := os.Chtimes(path, before, before); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(searchAll(t, b, "stale").Matches); got != 1 {
+		t.Fatalf("matches=%d, want the line before the rewrite", got)
+	}
+	if err := os.WriteFile(path, []byte(padded("fresh omega token\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Unix(1_700_000_000, 900_000_000)
+	if err := os.Chtimes(path, after, after); err != nil {
+		t.Fatal(err)
+	}
+	for _, match := range searchAll(t, b, "stale").Matches {
+		if len(MatchRanges(match.Content, match.MatchedTerms)) == 0 {
+			t.Fatalf("match at line %d claims terms %q the text it returns does not carry: %q",
+				match.MatchLineNumber, match.MatchedTerms, match.Content)
+		}
 	}
 }

@@ -501,6 +501,87 @@ func TestSearchRebuildsRowsFromAnOlderTermsRevision(t *testing.T) {
 	}
 }
 
+// A file rewritten to the same length inside the same second keeps its size
+// and its second, and only the finer clock tells the two versions apart.
+//
+// Measured in seconds, the index took the file for unchanged and went on
+// answering for the version that was gone: the line came back under the word
+// it no longer said, and the word it now says recalled nothing. Both mtimes
+// are pinned, so the rewrite lands inside one second on every run instead of
+// depending on how fast the test runs.
+func TestSearchRebuildsAFileRewrittenToTheSameSizeInTheSameSecond(t *testing.T) {
+	b := indexedBackend(t, map[string]string{"MEMORY.md": padded("stale alpha token\n")})
+	path := filepath.Join(b.Root, "MEMORY.md")
+	before := time.Unix(1_700_000_000, 100_000_000)
+	if err := os.Chtimes(path, before, before); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(searchAll(t, b, "stale").Matches); got != 1 {
+		t.Fatalf("matches=%d, want the line before the rewrite", got)
+	}
+	if err := os.WriteFile(path, []byte(padded("fresh omega token\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Unix(1_700_000_000, 900_000_000)
+	if err := os.Chtimes(path, after, after); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ModTime().Unix() != before.Unix() {
+		t.Fatalf("the fixture left the second: modTime=%v, want the second of %v", info.ModTime(), before)
+	}
+	response := searchAll(t, b, "fresh")
+	if len(response.Matches) != 1 {
+		t.Fatalf("matches=%d, want the rewritten line recalled by the word it now says", len(response.Matches))
+	}
+	match := response.Matches[0]
+	if match.MatchLineNumber != 1 || len(match.MatchedTerms) != 1 || match.MatchedTerms[0] != "fresh" {
+		t.Fatalf("match = %+v, want line 1 recalled by fresh", match)
+	}
+	if got := len(searchAll(t, b, "stale").Matches); got != 0 {
+		t.Fatalf("matches=%d, want the word the line no longer says to recall nothing", got)
+	}
+}
+
+// A row written before the index kept nanoseconds carries the file's whole
+// second in mtime_unix. Whole seconds equal no file's nanoseconds, so the next
+// search re-indexes that file once and records the value it now compares by —
+// the store migrates itself, with no schema change and no migration step.
+func TestSearchRebuildsARowStoredWithSecondPrecision(t *testing.T) {
+	db := testSearchIndexDB(t)
+	root := filepath.Join(t.TempDir(), "memories")
+	if err := os.MkdirAll(filepath.Join(root, "rollout_summaries"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "rollout_summaries", "paths.md")
+	if err := os.WriteFile(path, []byte(padded("cwd: /srv/chatibs_claw_client\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	modTime := time.Unix(1_700_000_000, 500_000_000)
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatal(err)
+	}
+	b := New(root).WithSearchIndex(db)
+	searchAll(t, b, "chatibs_claw_client")
+
+	// Put the row back the way an older version left it: the whole second.
+	if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db),
+		`UPDATE fb_memory_index_files SET mtime_unix = ? WHERE path = 'rollout_summaries/paths.md'`), modTime.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	searchAll(t, b, "chatibs_claw_client")
+	var stored int64
+	if err := db.QueryRow(`SELECT mtime_unix FROM fb_memory_index_files WHERE path = 'rollout_summaries/paths.md'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != modTime.UnixNano() {
+		t.Fatalf("mtime_unix = %d, want the nanoseconds %d: a row carrying whole seconds was not rebuilt", stored, modTime.UnixNano())
+	}
+}
+
 // Rows cut with the dictionaries are rebuilt by a process that has none.
 //
 // The two modes spell a Chinese term differently — a word against the pairs of
