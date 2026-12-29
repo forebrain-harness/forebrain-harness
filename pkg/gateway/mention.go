@@ -83,8 +83,8 @@ func (s *Server) handleMentionAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req mentionAcceptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid body", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+		writeJSONBodyError(w, err, "invalid body")
 		return
 	}
 	root, rootErr := s.filesRoot(r.Context(), req.SessionID, req.ProjectID)

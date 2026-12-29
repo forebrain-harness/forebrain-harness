@@ -2,10 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -158,8 +156,8 @@ func (s *Server) handleLSPRecommendationsReset(w http.ResponseWriter, r *http.Re
 	var in struct {
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &in); err != nil {
+		writeJSONBodyError(w, err, "bad request")
 		return
 	}
 	ctl, ok := s.lspControlFor(r, in.SessionID)
@@ -187,8 +185,8 @@ func (s *Server) handleLSPRecommendationDecision(w http.ResponseWriter, r *http.
 		Choice    string `json:"choice"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "invalid choice", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &in); err != nil {
+		writeJSONBodyError(w, err, "invalid choice")
 		return
 	}
 	choice := event.LSPRecommendationChoice(strings.TrimSpace(in.Choice))
@@ -223,8 +221,8 @@ func (s *Server) lspServerActionInput(w http.ResponseWriter, r *http.Request) (s
 		ID        string `json:"id"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &in); err != nil {
+		writeJSONBodyError(w, err, "bad request")
 		return "", nil, false
 	}
 	id := strings.TrimSpace(in.ID)
@@ -377,8 +375,8 @@ func (s *Server) handleProjectLSPConsent(w http.ResponseWriter, r *http.Request)
 		// them.
 		Fingerprints []consentFingerprint `json:"fingerprints"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	launch, err := process.ProjectLaunchContext(s.Home, p)

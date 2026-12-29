@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -184,8 +183,8 @@ func (s *Server) handleActionsAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var form state.AskForm
-	if err := json.NewDecoder(r.Body).Decode(&form); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &form); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	if strings.TrimSpace(form.SessionID) == "" {
@@ -226,8 +225,8 @@ func (s *Server) handleActionsAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ans state.AskAnswer
-	if err := json.NewDecoder(r.Body).Decode(&ans); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &ans); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	raw, err := json.Marshal(ans)
@@ -286,18 +285,9 @@ func (s *Server) handleActionsApprove(w http.ResponseWriter, r *http.Request) {
 			Effort   string `json:"effort,omitempty"`
 		} `json:"hand_off_model,omitempty"`
 	}
-	decoder := json.NewDecoder(r.Body)
-	decodeErr := decoder.Decode(&body)
-	if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
-		http.Error(w, decodeErr.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body, jsonBodyAllowEmpty()); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
-	}
-	if decodeErr == nil {
-		var trailing json.RawMessage
-		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-			http.Error(w, "approval request must contain exactly one JSON value", http.StatusBadRequest)
-			return
-		}
 	}
 	decision := strings.ToLower(strings.TrimSpace(body.Decision))
 	if decision == "" {
@@ -612,8 +602,8 @@ func (s *Server) handleActionPlanReview(w http.ResponseWriter, r *http.Request) 
 		// the first review runs this one, in its own conversation.
 		Again bool `json:"again,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	act, err := s.Actions.Get(r.Context(), id)
@@ -826,7 +816,7 @@ func (s *Server) handleActionsDeny(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeJSONBody(w, r, jsonBodyLimitDefault, &body)
 	err := s.resolveGatewayApproval(r.Context(), id, turn.ApprovalReply{Choice: "deny", Reason: body.Reason})
 	if err != nil {
 		if errors.Is(err, turn.ErrApprovalConflict) {
@@ -1231,8 +1221,8 @@ func (s *Server) handleApprovalDefaultPut(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Preset string `json:"preset"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4096, &req); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	preset, ok := safety.ApprovalPresetByID(req.Preset)
@@ -1286,8 +1276,8 @@ func (s *Server) handleBatchSandboxDefaultPut(w http.ResponseWriter, r *http.Req
 	var req struct {
 		SandboxDefault *bool `json:"sandbox_default"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4096, &req); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	if req.SandboxDefault == nil {
@@ -1333,8 +1323,8 @@ func (s *Server) handleSessionPreset(w http.ResponseWriter, r *http.Request) {
 		SessionID string `json:"session_id"`
 		Preset    string `json:"preset"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4096, &req); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	sid := strings.TrimSpace(req.SessionID)
@@ -1514,8 +1504,8 @@ func (s *Server) handleProjectPermissionUpdate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var u safety.PermissionUpdate
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&u); err != nil {
-		http.Error(w, "json", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &u); err != nil {
+		writeJSONBodyError(w, err, "json")
 		return
 	}
 	switch u.Type {

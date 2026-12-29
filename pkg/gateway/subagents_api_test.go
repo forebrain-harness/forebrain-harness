@@ -1393,3 +1393,25 @@ func TestSharedSubagentTypeDefaultRows(t *testing.T) {
 	_, ok = f.config(t).Agents.SubagentModels["explore"]
 	require.False(t, ok)
 }
+
+// TestDecodeSubagentBodyRefusesOversizeAndTrailingDocument: the subagent write
+// body is read through the shared budget and answered in this family's own
+// shape, so an oversize body is 413 and a second document is 400 trailing JSON
+// content instead of the first one being stored.
+func TestDecodeSubagentBodyRefusesOversizeAndTrailingDocument(t *testing.T) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	oversize := `{"name":"` + strings.Repeat("a", 2<<20) + `"}`
+	err := decodeSubagentBody(httptest.NewRequest(http.MethodPost, "/api/agents/subagents/x", strings.NewReader(oversize)), &in)
+	api, ok := err.(*subagentAPIError)
+	require.True(t, ok, "err = %v", err)
+	require.Equal(t, http.StatusRequestEntityTooLarge, api.Status)
+	require.Equal(t, "request body too large", api.Msg)
+
+	err = decodeSubagentBody(httptest.NewRequest(http.MethodPost, "/api/agents/subagents/x", strings.NewReader(`{"name":"a"}{"name":"b"}`)), &in)
+	api, ok = err.(*subagentAPIError)
+	require.True(t, ok, "err = %v", err)
+	require.Equal(t, http.StatusBadRequest, api.Status)
+	require.Equal(t, "trailing JSON content", api.Msg)
+}

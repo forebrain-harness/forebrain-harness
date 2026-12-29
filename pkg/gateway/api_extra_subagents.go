@@ -185,8 +185,8 @@ func (s *Server) handleSubagentInput(w http.ResponseWriter, r *http.Request) {
 	}
 	var req subagentInputRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -365,8 +365,8 @@ func (s *Server) handleSubagentQueuedInput(w http.ResponseWriter, r *http.Reques
 	}
 	var req runInputRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -644,8 +644,8 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 	}
 	var req rewindRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -745,8 +745,8 @@ func (s *Server) handleSessionFileChangesRevert(w http.ResponseWriter, r *http.R
 		Path string `json:"path"`
 	}
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}

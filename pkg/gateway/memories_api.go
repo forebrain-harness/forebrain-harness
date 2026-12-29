@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -41,15 +40,8 @@ func (s *Server) handleMemoriesSettings(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		var req memoriesSettingsRequest
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var trailing any
-		if err := decoder.Decode(&trailing); err != io.EOF {
-			http.Error(w, "trailing JSON content", http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &req, jsonBodyStrict()); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		// A conversation's mode is the switch's value, so a request naming a
@@ -179,24 +171,8 @@ func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 	// refused as too large instead of being read as a malformed document, and
 	// an empty body keeps picking the default scope. One JSON document and
 	// nothing after it, the rule the settings and memory-file endpoints keep.
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-	decoder.DisallowUnknownFields()
-	var tooLarge *http.MaxBytesError
-	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body, jsonBodyStrict(), jsonBodyAllowEmpty()); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	scope := strings.TrimSpace(body.Scope)
@@ -488,25 +464,8 @@ func (s *Server) handleMemoriesFileWrite(w http.ResponseWriter, r *http.Request)
 	// checked below, on the decoded length, with the answer it has always
 	// given.
 	limit := int64(6*memory.MemoryFileMaxBytes + (1 << 16))
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	var tooLarge *http.MaxBytesError
-	if err := decoder.Decode(&body); err != nil {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// One JSON document and nothing after it, the rule the settings endpoint
-	// keeps: trailing content is refused instead of silently dropped.
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, limit, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	if len(body.Content) > memory.MemoryFileMaxBytes {
@@ -543,25 +502,8 @@ func (s *Server) handleMemoriesFilesDelete(w http.ResponseWriter, r *http.Reques
 	// batch: the ceiling this handler has always read with, now enforced on
 	// the reader so a body past it is answered as too large instead of as
 	// truncated JSON.
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
-	var tooLarge *http.MaxBytesError
-	if err := decoder.Decode(&body); err != nil {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// One JSON document and nothing after it, the rule every write endpoint
-	// keeps: trailing content is refused instead of silently dropped.
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	if len(body.Paths) == 0 {

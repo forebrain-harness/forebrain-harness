@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -92,7 +91,7 @@ func (s *Server) handleChatSessionCreate(w http.ResponseWriter, r *http.Request)
 		ProjectID string `json:"project_id"`
 		Folder    string `json:"folder"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	_ = decodeJSONBody(w, r, jsonBodyLimitDefault, &body)
 	// The session-purpose whitelist stays here, at the API edge; the store
 	// writes whatever it is handed.
 	source := strings.TrimSpace(body.Source)
@@ -247,8 +246,8 @@ func (s *Server) handleChatSessionTitle(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, "json", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "json")
 		return
 	}
 	if s.Core != nil {
@@ -699,8 +698,8 @@ func (s *Server) handleChatSessionModelPut(w http.ResponseWriter, r *http.Reques
 		Model    string  `json:"model"`
 		Effort   *string `json:"effort"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	runner := s.runnerFor(r.Context(), sid)

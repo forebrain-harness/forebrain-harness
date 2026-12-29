@@ -10,7 +10,6 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -165,8 +164,8 @@ func (s *Server) handleProjectDirCreate(w http.ResponseWriter, r *http.Request) 
 		Parent string `json:"parent"`
 		Name   string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
-		http.Error(w, "json", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "json")
 		return
 	}
 	name := strings.TrimSpace(body.Name)

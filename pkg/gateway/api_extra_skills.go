@@ -86,8 +86,8 @@ func (s *Server) handleSkillsCreateWith(launch safety.ProjectContext, w http.Res
 		Name    string `json:"name"`
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	svc, err := s.skillLifecycleService(launch)
@@ -125,8 +125,8 @@ func (s *Server) handleSkillsUpdateWith(launch safety.ProjectContext, w http.Res
 	var body struct {
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	svc, err := s.skillLifecycleService(launch)
@@ -200,8 +200,8 @@ func (s *Server) handleSkillsToggleWith(launch safety.ProjectContext, projectID 
 	var body struct {
 		EnabledPaths []string `json:"enabled_paths"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	svc, err := s.skillLifecycleService(launch)
@@ -248,8 +248,8 @@ func (s *Server) handleSkillsInstallWith(launch safety.ProjectContext, w http.Re
 		Name      string `json:"name"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	req := skill.InstallRequest{

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -256,8 +255,8 @@ func (s *Server) handleMCPOAuthPKCEStart(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		ServerName string `json:"server_name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	srv, err := s.findMCPServerMerged(body.ServerName)
@@ -311,8 +310,8 @@ func (s *Server) handleMCPOAuthPKCEFinish(w http.ResponseWriter, r *http.Request
 		State      string `json:"state"`
 		Code       string `json:"code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	ent, ok := s.mcpPKCETake(strings.TrimSpace(body.State))
@@ -636,8 +635,8 @@ func (s *Server) handleProjectMCPConsent(w http.ResponseWriter, r *http.Request)
 		// recorded only against entries that still match them.
 		Fingerprints []consentFingerprint `json:"fingerprints"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	launch, err := process.ProjectLaunchContext(s.Home, p)
@@ -708,8 +707,8 @@ func (s *Server) handleMCPServerToggle(w http.ResponseWriter, r *http.Request, d
 		Name      string `json:"name"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &in); err != nil {
+		writeJSONBodyError(w, err, "bad request")
 		return
 	}
 	name := strings.TrimSpace(in.Name)
@@ -831,8 +830,8 @@ func (s *Server) handleProjectServersConsent(w http.ResponseWriter, r *http.Requ
 		// kinds of the same answer were recorded.
 		AlwaysAllow bool `json:"always_allow"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	launch, err := process.ProjectLaunchContext(s.Home, p)
@@ -888,8 +887,8 @@ func (s *Server) handleProjectServersAutoAllow(w http.ResponseWriter, r *http.Re
 	var body struct {
 		On bool `json:"on"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	launch, err := process.ProjectLaunchContext(s.Home, p)

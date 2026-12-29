@@ -39,8 +39,8 @@ func (s *Server) handleWorkerInternalEvent(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var ev callback
-	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &ev); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -193,8 +193,8 @@ func (s *Server) handleConfigFile(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			YAML string `json:"yaml"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		if syntax := configFileSyntaxError(req.YAML); syntax != nil {
@@ -297,8 +297,8 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 		writeListPage(w, "rows", page, len(matched), servedPage, q, nil)
 	case http.MethodPut:
 		var section map[string]map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&section); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &section); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		// Read the whole submission the way the engine will read it back
@@ -657,8 +657,8 @@ func (s *Server) handleHooks(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Hooks config.HooksSettings `json:"hooks"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		if err := config.ValidateHooksSettings(req.Hooks); err != nil {
@@ -702,8 +702,8 @@ func (s *Server) handleCronSettings(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			RetentionDays *int `json:"retention_days"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, 4096, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		if err := config.ValidateCronSection(config.CronSection{RetentionDays: req.RetentionDays}); err != nil {
@@ -846,8 +846,8 @@ func (s *Server) handleCronJobs(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req cronJobRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		in := req.input()
@@ -886,8 +886,8 @@ func (s *Server) handleCronJob(w http.ResponseWriter, r *http.Request) {
 		writeAgentsJSON(w, job)
 	case http.MethodPut:
 		var req cronJobRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		in := req.input()
@@ -1019,8 +1019,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			Prompt      string `json:"prompt"`
 			Paused      bool   `json:"paused"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		if strings.TrimSpace(req.SessionID) != "" && !requireOwned(req.SessionID) {
@@ -1623,8 +1623,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		Values  map[string]json.RawMessage `json:"values"`
 		Secrets map[string]string          `json:"secrets"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeSettingsJSON(w, http.StatusBadRequest, settingsPatchError{Message: "请求格式不正确"})
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+		status, message, _ := jsonBodyStatus(err, "请求格式不正确")
+		writeSettingsJSON(w, status, settingsPatchError{Message: message})
 		return
 	}
 	wrote := map[string]any{"saved": true, "applies": "next_turn"}

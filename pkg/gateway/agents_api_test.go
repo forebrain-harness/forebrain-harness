@@ -695,3 +695,26 @@ func TestPrimaryAgentCreateAdoptsItsWrite(t *testing.T) {
 	_, found := lists["e2e-probe"]
 	require.True(t, found, "the created agent is missing from the running configuration")
 }
+
+// TestDecodePrimaryAgentBodyRefusesOversizeAndTrailingDocument: the primary
+// agent write body is read through the shared budget, so a body past it is 413
+// and a second document is 400 trailing JSON content instead of the first one
+// being applied.
+func TestDecodePrimaryAgentBodyRefusesOversizeAndTrailingDocument(t *testing.T) {
+	var req primaryAgentWriteRequest
+	rec := httptest.NewRecorder()
+	oversize := `{"id":"` + strings.Repeat("a", 1<<17) + `"}`
+	if decodePrimaryAgentBody(rec, httptest.NewRequest(http.MethodPost, "/api/agents/primary", strings.NewReader(oversize)), &req) {
+		t.Fatal("an oversize body decoded")
+	}
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	require.Equal(t, "request body too large", strings.TrimSpace(rec.Body.String()))
+
+	rec = httptest.NewRecorder()
+	trailing := httptest.NewRequest(http.MethodPost, "/api/agents/primary", strings.NewReader(`{"id":"a"}{"id":"b"}`))
+	if decodePrimaryAgentBody(rec, trailing, &req) {
+		t.Fatal("a trailing document decoded")
+	}
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "trailing JSON content", strings.TrimSpace(rec.Body.String()))
+}

@@ -2,10 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -139,7 +137,11 @@ type mcpServerWrite struct {
 // decodeMCPServerWrite reads one entry from a request body.
 func decodeMCPServerWrite(r *http.Request) (mcpServerWrite, error) {
 	var in mcpServerWrite
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+	if err := decodeJSONBody(nil, r, jsonBodyLimitDefault, &in); err != nil {
+		status, message, classified := jsonBodyStatus(err, "")
+		if classified {
+			return mcpServerWrite{}, &mcpAPIError{Status: status, Msg: message}
+		}
 		return mcpServerWrite{}, mcpBadRequest("the request body is not an MCP server entry: %v", err)
 	}
 	return in, nil

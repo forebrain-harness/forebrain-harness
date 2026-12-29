@@ -5293,8 +5293,8 @@ func TestCronSettingsPutBoundsRequestBody(t *testing.T) {
 	s.Env.ConfigPath = path
 
 	rec := cronRequest(t, s, http.MethodPut, "/api/cron-settings", strings.Repeat("x", 8192), s.handleCronSettings)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("oversized body = %d %s, want 400", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body = %d %s, want 413", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "too large") {
 		t.Fatalf("refusal should name the body limit: %s", rec.Body.String())

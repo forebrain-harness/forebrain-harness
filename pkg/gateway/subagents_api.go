@@ -21,10 +21,8 @@
 package gateway
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -673,7 +671,11 @@ func (s *Server) subagentConfigFor(r *http.Request) (*config.Root, string, error
 
 // decodeSubagentBody reads one request body into out.
 func decodeSubagentBody(r *http.Request, out any) error {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(out); err != nil {
+	if err := decodeJSONBody(nil, r, jsonBodyLimitDefault, out); err != nil {
+		status, message, classified := jsonBodyStatus(err, "")
+		if classified {
+			return &subagentAPIError{Status: status, Msg: message}
+		}
 		return subagentBadRequest("the request body is not a subagent entry: %v", err)
 	}
 	return nil

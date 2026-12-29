@@ -160,8 +160,8 @@ func (s *Server) handleSkillWorkshopFeedbackWith(launch safety.ProjectContext, w
 		RunID    string `json:"run_id"`
 		Feedback string `json:"feedback"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid body", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "invalid body")
 		return
 	}
 	runID := strings.TrimSpace(body.RunID)

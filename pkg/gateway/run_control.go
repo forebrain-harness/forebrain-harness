@@ -160,8 +160,8 @@ func (s *Server) handleRunInput(w http.ResponseWriter, r *http.Request) {
 	}
 	var req runInputRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -213,8 +213,8 @@ func (s *Server) handleRunQueuedInput(w http.ResponseWriter, r *http.Request) {
 	}
 	var req runInputRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -644,8 +644,12 @@ func (s *Server) handleInternalRunOp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req internalRunOpRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, "internal run-op body: "+err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &req); err != nil {
+		status, message, classified := jsonBodyStatus(err, "")
+		if !classified {
+			message = "internal run-op body: " + message
+		}
+		http.Error(w, message, status)
 		return
 	}
 	op, ok := internalRunOps[strings.TrimSpace(req.Op)]

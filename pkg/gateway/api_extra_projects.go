@@ -304,8 +304,8 @@ func (s *Server) handleProjectsCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body projectPayload
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	root, err := state.ValidateProjectRoot(s.Home, body.Root)
@@ -395,8 +395,8 @@ func (s *Server) handleProjectOne(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(row)
 	case http.MethodPatch:
 		var body projectPayload
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 		in := state.UpdateProjectInput{}
@@ -465,7 +465,7 @@ func (s *Server) handleProjectPin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Pinned bool `json:"pinned"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body)
+	_ = decodeJSONBody(w, r, jsonBodyLimitSmall, &body)
 	if err := store.SetPinned(r.Context(), strings.TrimSpace(ParamsFromContext(r.Context()).ByName("id")), body.Pinned); err != nil {
 		http.Error(w, "project not found", http.StatusNotFound)
 		return
@@ -711,7 +711,7 @@ func (s *Server) handleProjectSessionsCreate(w http.ResponseWriter, r *http.Requ
 		// Origin says which door the task came in by (api | web), default api.
 		Origin string `json:"origin"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body)
+	_ = decodeJSONBody(w, r, jsonBodyLimitSmall, &body)
 	// No title leaves the session unnamed, so its first message names it.
 	title := strings.TrimSpace(body.Title)
 	taskID := strings.TrimSpace(body.TaskID)
@@ -979,8 +979,8 @@ func (s *Server) handleCronPreview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Schedule string `json:"schedule"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4096, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	raw := strings.TrimSpace(body.Schedule)

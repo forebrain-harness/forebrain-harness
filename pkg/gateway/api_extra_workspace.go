@@ -469,8 +469,8 @@ func (s *Server) handlePermissionEvaluate(w http.ResponseWriter, r *http.Request
 		Input     string `json:"input"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, "json", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &body); err != nil {
+		writeJSONBodyError(w, err, "json")
 		return
 	}
 	if strings.TrimSpace(body.ToolName) == "" {
@@ -541,8 +541,8 @@ func (s *Server) handlePermissionUpdate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var u safety.PermissionUpdate
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&u); err != nil {
-		http.Error(w, "json", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, &u); err != nil {
+		writeJSONBodyError(w, err, "json")
 		return
 	}
 	if u.Type == "" {

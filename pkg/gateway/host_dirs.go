@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -194,8 +193,8 @@ func (s *Server) handleHostDirCreate(w http.ResponseWriter, r *http.Request) {
 		Parent string `json:"parent"`
 		Name   string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
-		http.Error(w, "json", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+		writeJSONBodyError(w, err, "json")
 		return
 	}
 	name := strings.TrimSpace(body.Name)
@@ -273,8 +272,8 @@ func (s *Server) handleHostTrust(w http.ResponseWriter, r *http.Request) {
 			Path    string `json:"path"`
 			Trusted bool   `json:"trusted"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
-			http.Error(w, "json", http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &body); err != nil {
+			writeJSONBodyError(w, err, "json")
 			return
 		}
 		path := strings.TrimSpace(body.Path)

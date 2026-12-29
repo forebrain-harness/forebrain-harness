@@ -187,3 +187,86 @@ func TestHostTrustReadsAndWritesThreeStates(t *testing.T) {
 		t.Fatalf("re-trust after untrust: %v", body)
 	}
 }
+
+// hostRaw sends a request whose body is exactly raw, so a handler that drops a
+// second document or mis-reads an oversized one is seen doing it.
+func hostRaw(t *testing.T, s *Server, method, target, raw string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.ServeHTTPForTest(rec, req)
+	return rec
+}
+
+// TestHostDirCreateRefusesTrailingJSONBody: one request carries one document. A
+// second one after it is refused instead of dropped, and the folder is not
+// created for a request whose effect the caller cannot know.
+func TestHostDirCreateRefusesTrailingJSONBody(t *testing.T) {
+	browse := canonical(t, t.TempDir())
+	home := canonical(t, t.TempDir())
+	s, _ := newHostTestServer(t, home)
+
+	doc, err := json.Marshal(map[string]any{"parent": browse, "name": "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := hostRaw(t, s, http.MethodPost, "/api/host/dirs", string(doc)+`{"name":"d"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("trailing document: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "trailing JSON content" {
+		t.Fatalf("body = %q, want %q", got, "trailing JSON content")
+	}
+	if _, err := os.Stat(filepath.Join(browse, "c")); !os.IsNotExist(err) {
+		t.Fatalf("the refusal still created the folder: %v", err)
+	}
+}
+
+// TestHostDirCreateRefusesOversizeBody: the read budget is 64 KiB. A body past
+// it is answered as too large instead of being read as a document that ended
+// where the budget did.
+func TestHostDirCreateRefusesOversizeBody(t *testing.T) {
+	browse := canonical(t, t.TempDir())
+	home := canonical(t, t.TempDir())
+	s, _ := newHostTestServer(t, home)
+
+	doc, err := json.Marshal(map[string]any{"parent": browse, "name": "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := hostRaw(t, s, http.MethodPost, "/api/host/dirs", string(doc)+strings.Repeat(" ", 1<<16))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize body: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "request body too large" {
+		t.Fatalf("body = %q, want %q", got, "request body too large")
+	}
+	if _, err := os.Stat(filepath.Join(browse, "c")); !os.IsNotExist(err) {
+		t.Fatalf("the refusal still created the folder: %v", err)
+	}
+}
+
+// TestHostTrustRefusesTrailingJSONBody: the same rule where the body decides a
+// trust level — the second document is refused, and the level is not changed.
+func TestHostTrustRefusesTrailingJSONBody(t *testing.T) {
+	home := canonical(t, t.TempDir())
+	dir := canonical(t, t.TempDir())
+	s, _ := newHostTestServer(t, home)
+
+	doc, err := json.Marshal(map[string]any{"path": dir, "trusted": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := hostRaw(t, s, http.MethodPost, "/api/host/trust", string(doc)+`{"trusted":false}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("trailing document: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "trailing JSON content" {
+		t.Fatalf("body = %q, want %q", got, "trailing JSON content")
+	}
+	_, body := hostJSON(t, s, http.MethodGet, "/api/host/trust?path="+dir, nil)
+	if body["level"] != "unknown" {
+		t.Fatalf("the refusal changed the trust level: %v", body)
+	}
+}

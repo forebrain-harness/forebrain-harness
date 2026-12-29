@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -91,8 +90,8 @@ func (s *Server) handlePrimaryAgentSwitch(w http.ResponseWriter, r *http.Request
 	var req struct {
 		AgentID string `json:"agent_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, &req); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	resolver, err := s.primaryAgentResolver()
@@ -555,15 +554,8 @@ func (req *primaryAgentWriteRequest) carriesSubagentBody() bool {
 }
 
 func decodePrimaryAgentBody(w http.ResponseWriter, r *http.Request, req *primaryAgentWriteRequest) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return false
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, jsonBodyLimitSmall, req, jsonBodyStrict()); err != nil {
+		writeJSONBodyError(w, err, "")
 		return false
 	}
 	return true
