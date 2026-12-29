@@ -133,7 +133,13 @@ function onDocPointerDown(event: PointerEvent): void {
   if (open.value && rootRef.value && !rootRef.value.contains(event.target as Node)) close(false)
 }
 
-watch(() => props.sessionId, () => {
+watch(() => props.sessionId, (sid, oldSid) => {
+  // Another conversation is another reading: the open popover closes and the
+  // last one's answer goes, so none of it can show under the new session id.
+  if (sid !== oldSid) {
+    close(false)
+    recall.value = null
+  }
   void load()
 }, { immediate: true })
 

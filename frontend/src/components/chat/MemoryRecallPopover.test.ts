@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 // @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
 import { readFileSync } from 'node:fs'
 // @ts-expect-error this package has no @types/node; Vitest runs the file in Node.
@@ -477,5 +478,99 @@ describe('MemoryRecallPopover', () => {
         expect(tIn(locale, key), `${locale} ${key}`).not.toBe(key)
       }
     }
+  })
+
+  it('keeps the open entry and the chosen citation when a refresh renumbers the set', async () => {
+    const wrapper = panel(recall([summaryCitation(), lostCitation()]))
+    await wrapper.findAll('[data-testid="memory-recall-entry"]')[0]!.trigger('click')
+    expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('memory_summary.md')
+    await wrapper.findAll('[data-testid="memory-recall-citation"]')[1]!.trigger('click')
+    expect(wrapper.findAll('[data-testid="memory-recall-citation"]')[1]!.classes()).toContain('on')
+
+    // A refresh brings a global entry in ahead of it: every positional id
+    // shifts by one and memory_summary.md's id becomes r3.
+    const shifted: MemoryRecall = {
+      recalled: [
+        { ...note(), id: 'r1', scope: 'global', path: 'global-first.md' },
+        { ...summary(), id: 'r3' },
+      ],
+      cited: [summaryCitation(), lostCitation()].map((record) => ({ ...record, recalledId: 'r3' })),
+      counts: { recalled: 2, cited: 1, citedPercent: 50 },
+      sessions: recall().sessions,
+    }
+    await wrapper.setProps({ recall: shifted })
+    // Still memory_summary.md — not the entry the old position points at now
+    // — and the second citation is still the one on show.
+    expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('memory_summary.md')
+    const cites = wrapper.findAll('[data-testid="memory-recall-citation"]')
+    expect(cites).toHaveLength(2)
+    expect(cites[1]!.classes()).toContain('on')
+    expect(wrapper.find('[data-testid="memory-recall-no-location"]').exists()).toBe(true)
+
+    // A reading with fewer citations keeps the selection inside the list.
+    await wrapper.setProps({
+      recall: { ...shifted, cited: [{ ...summaryCitation(), recalledId: 'r3' }] },
+    })
+    expect(wrapper.findAll('[data-testid="memory-recall-citation"]')[0]!.classes()).toContain('on')
+    expect(wrapper.find('[data-testid="memory-recall-no-location"]').exists()).toBe(false)
+  })
+
+  it('falls back to the list when a refresh drops the entry on show', async () => {
+    const wrapper = panel()
+    await wrapper.findAll('[data-testid="memory-recall-entry"]')[0]!.trigger('click')
+    expect(wrapper.find('[data-testid="memory-recall-detail"]').exists()).toBe(true)
+
+    const dropped: MemoryRecall = {
+      recalled: [note()],
+      cited: [],
+      counts: { recalled: 1, cited: 0, citedPercent: 0 },
+      sessions: [],
+    }
+    await wrapper.setProps({ recall: dropped })
+    expect(wrapper.find('[data-testid="memory-recall-detail"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="memory-recall-entry"]')).toHaveLength(1)
+
+    // A later reading that recalls the same path does not reopen it by surprise.
+    await wrapper.setProps({ recall: recall() })
+    expect(wrapper.find('[data-testid="memory-recall-detail"]').exists()).toBe(false)
+  })
+
+  it('resets the list scroll on opening a file, restores it on Back, and puts the source at its head per citation', async () => {
+    const second: CitationRecord = {
+      ...summaryCitation(),
+      lineStart: 4,
+      lineEnd: 4,
+      note: 'Signature failures are terminal.',
+      at: '2026-12-27T10:10:00Z',
+      sessionId: 'sub-1',
+      agent: 'subagent',
+      window: { startLine: 4, endLine: 4, lines: [{ number: 4, text: '- Signature failures are terminal.' }] },
+    }
+    const wrapper = panel(recall([summaryCitation(), second]))
+    const body = () => wrapper.get('.memrec-body').element as HTMLElement
+    const source = () => wrapper.get('.memrec-src-lines').element as HTMLElement
+
+    // Scrolled down the list, opening a file starts at its top.
+    body().scrollTop = 600
+    await wrapper.findAll('[data-testid="memory-recall-entry"]')[0]!.trigger('click')
+    await nextTick()
+    expect(body().scrollTop).toBe(0)
+
+    // Scrolled down the source box, the next citation starts at the head of
+    // its window — by click and by arrow key alike.
+    source().scrollTop = 120
+    await wrapper.findAll('[data-testid="memory-recall-citation"]')[1]!.trigger('click')
+    await nextTick()
+    expect(source().scrollTop).toBe(0)
+    source().scrollTop = 120
+    await wrapper.get('[data-testid="memory-recall-popover"]').trigger('keydown', { key: 'ArrowLeft' })
+    await nextTick()
+    expect(source().scrollTop).toBe(0)
+
+    // Going back returns the list to where it was left.
+    body().scrollTop = 40
+    await wrapper.get('[data-testid="memory-recall-back"]').trigger('click')
+    await nextTick()
+    expect(body().scrollTop).toBe(600)
   })
 })

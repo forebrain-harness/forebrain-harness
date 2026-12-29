@@ -194,4 +194,87 @@ describe('MemoryRecallChip', () => {
     expect(code.emitted('manage-memory')).toHaveLength(1)
     expect(code.emitted('project-memory')).toBeUndefined()
   })
+
+  it('keeps the open entry when a refresh inserts an entry ahead of it', async () => {
+    type Entry = MemoryRecall['recalled'][number]
+    const entry = (id: string, scope: Entry['scope'], path: string, excerpt: string): Entry => ({
+      id,
+      scope,
+      path,
+      kind: 'note',
+      source: 'read',
+      firstSeen: { at: '2026-12-27T09:49:00Z', sessionId: 's1', agent: 'main' },
+      tokens: 12,
+      excerpt,
+    })
+    const withEntries = (entries: Entry[]): MemoryRecall => ({
+      recalled: entries,
+      cited: [],
+      counts: { recalled: entries.length, cited: 0, citedPercent: 0 },
+      sessions: [{ id: 's1', role: 'main' }],
+    })
+    const a = entry('r1', 'project', 'notes/a.md', 'a excerpt')
+    const b = entry('r2', 'project', 'notes/b.md', 'b excerpt')
+    const first = withEntries([a, b])
+    // 'global' < 'project': the new global entry sorts ahead of both, and the
+    // collector renumbers its positional ids after it.
+    const shifted = withEntries([
+      entry('r1', 'global', 'notes/g.md', 'g excerpt'),
+      { ...a, id: 'r2' },
+      { ...b, id: 'r3' },
+    ])
+    const dropped = withEntries([{ ...a, id: 'r1' }])
+
+    let answerNext: ((value: MemoryRecall) => void) | null = null
+    vi.spyOn(forebrainApi, 'chatSessionMemories')
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => new Promise<MemoryRecall>((resolve) => { answerNext = resolve }))
+      .mockImplementationOnce(() => new Promise<MemoryRecall>((resolve) => { answerNext = resolve }))
+    const wrapper = chip()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="memory-recall-chip"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memory-recall-entry"][data-entry-id="r2"]').trigger('click')
+    expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('notes/b.md')
+
+    answerNext!(shifted)
+    await flushPromises()
+    // The old r2 is notes/a.md now; the detail still shows the file that was open.
+    expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('notes/b.md')
+    expect(wrapper.get('[data-testid="memory-recall-excerpt"]').text()).toContain('b excerpt')
+
+    // Reopening reads again; a reading that no longer recalls the file goes
+    // back to the list instead.
+    await wrapper.get('[data-testid="memory-recall-chip"]').trigger('click')
+    await wrapper.get('[data-testid="memory-recall-chip"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memory-recall-entry"][data-entry-id="r3"]').trigger('click')
+    expect(wrapper.get('[data-testid="memory-recall-path"]').text()).toBe('notes/b.md')
+    answerNext!(dropped)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memory-recall-detail"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="memory-recall-entry"]')).toHaveLength(1)
+  })
+
+  it('closes the popover and drops the old reading when the conversation changes', async () => {
+    const first = recall()
+    const second = recall({ recalled: 4, cited: 0, citedPercent: 0 })
+    const read = vi.spyOn(forebrainApi, 'chatSessionMemories').mockImplementation(
+      async (sessionId: string) => (sessionId === 's2' ? second : first),
+    )
+    const wrapper = chip({ sessionId: 's1' })
+    await flushPromises()
+    await wrapper.get('[data-testid="memory-recall-chip"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memory-recall-popover"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('3/6')
+
+    await wrapper.setProps({ sessionId: 's2' })
+    // The old conversation's popover is gone before the new read lands.
+    expect(wrapper.find('[data-testid="memory-recall-popover"]').exists()).toBe(false)
+    await flushPromises()
+    expect(read).toHaveBeenLastCalledWith('s2')
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('0/4')
+  })
 })

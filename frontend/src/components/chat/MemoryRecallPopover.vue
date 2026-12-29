@@ -41,7 +41,7 @@
       <div class="memrec-track" aria-hidden="true"><i :style="{ width: `${counts.citedPercent}%` }" /></div>
     </div>
 
-    <div class="memrec-body">
+    <div ref="bodyRef" class="memrec-body">
       <!-- One entry's own page: what it is, where the citation pointed, and
            every record that named it. -->
       <div v-if="active" class="memrec-doc" data-testid="memory-recall-detail">
@@ -65,7 +65,7 @@
                 rangeLabel(sourceWindow.startLine, sourceWindow.endLine)
               }}</span>
             </div>
-            <div v-if="sourceWindow" class="memrec-src-lines">
+            <div v-if="sourceWindow" ref="srcLinesRef" class="memrec-src-lines">
               <div
                 v-for="line in sourceWindow.lines"
                 :key="line.number"
@@ -94,7 +94,7 @@
               :class="{ on: index === activeCitation }"
               :aria-pressed="index === activeCitation"
               data-testid="memory-recall-citation"
-              @click="activeCitation = index"
+              @click="selectCitation(index)"
             >
               <p class="memrec-meta">
                 <span v-if="hasRange(record)">{{ rangeLabel(record.lineStart, record.lineEnd) }}</span>
@@ -189,7 +189,7 @@
  * pages that do that work (Web: the project and global memory pages; VS Code:
  * the settings tab's Memories page).
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronLeft, X } from 'lucide-vue-next'
 
 import type { CitationRecord, MemoryRecall, RecalledEntry } from '@/lib/api'
@@ -244,9 +244,19 @@ const groups = computed<Array<{ key: string; label: I18nKey; entries: RecalledEn
   },
 ])
 
-const activeId = ref<string | null>(null)
+/**
+ * The collector numbers recalled entries by position (r1..rN, ordered by
+ * scope then path), so a refresh that brings an earlier entry in shifts every
+ * later number. The open entry is therefore held by what it is — its scope
+ * and its path — never by that position number.
+ */
+function entryKey(entry: RecalledEntry): string {
+  return `${entry.scope}|${entry.path}`
+}
+
+const activeKey = ref<string | null>(null)
 const active = computed<RecalledEntry | null>(
-  () => props.recall.recalled.find((entry) => entry.id === activeId.value) ?? null,
+  () => props.recall.recalled.find((entry) => entryKey(entry) === activeKey.value) ?? null,
 )
 const activeCitations = computed<CitationRecord[]>(() => (active.value ? citationsOf(props.recall, active.value) : []))
 const activeCitation = ref(0)
@@ -255,8 +265,26 @@ const sourceWindow = computed(() =>
   active.value && activeRecord.value ? citationSource(active.value, activeRecord.value) : null,
 )
 
-watch(active, () => {
+/** The scrolling list and the scrolling source box inside a document: opening
+ *  a file starts at the top, going back returns the list to where it was, and
+ *  stepping citations puts the source back at the head of its window. */
+const bodyRef = ref<HTMLElement | null>(null)
+const srcLinesRef = ref<HTMLElement | null>(null)
+let savedListScrollTop = 0
+
+// Another entry is another document: its first citation is the one on show.
+watch(activeKey, () => {
   activeCitation.value = 0
+})
+// The same entry can come back with fewer citations: keep the chosen one
+// while it still exists and fall back to the first when it does not.
+watch(activeCitations, (citations) => {
+  if (activeCitation.value >= citations.length) activeCitation.value = 0
+})
+// An entry that left the recalled set leaves no selection behind, so a later
+// set carrying the same file does not reopen it by surprise.
+watch(active, (entry) => {
+  if (!entry && activeKey.value !== null) activeKey.value = null
 })
 
 const citationsHeading = computed(() => {
@@ -265,13 +293,27 @@ const citationsHeading = computed(() => {
 })
 
 function openEntry(entry: RecalledEntry): void {
-  activeId.value = entry.id
-  activeCitation.value = 0
+  savedListScrollTop = bodyRef.value?.scrollTop ?? 0
+  activeKey.value = entryKey(entry)
+  void nextTick(() => {
+    if (bodyRef.value) bodyRef.value.scrollTop = 0
+  })
 }
 
 function leaveEntry(): void {
-  activeId.value = null
-  activeCitation.value = 0
+  activeKey.value = null
+  void nextTick(() => {
+    if (bodyRef.value) bodyRef.value.scrollTop = savedListScrollTop
+  })
+}
+
+/** One citation on show: a click and an arrow key land in the same place —
+ *  the source box starts at the head of its window. */
+function selectCitation(index: number): void {
+  activeCitation.value = index
+  void nextTick(() => {
+    if (srcLinesRef.value) srcLinesRef.value.scrollTop = 0
+  })
 }
 
 /** Left/right move between the citations a cited entry carries, keeping the
@@ -279,7 +321,7 @@ function leaveEntry(): void {
 function stepCitation(delta: number): void {
   const total = activeCitations.value.length
   if (!active.value || total < 2) return
-  activeCitation.value = ((activeCitation.value + delta) % total + total) % total
+  selectCitation(((activeCitation.value + delta) % total + total) % total)
 }
 
 function scopeLabel(entry: RecalledEntry): string {
