@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent } from 'vue'
 
 import tip from '@/directives/tip'
-import { forebrainApi, type MemoryFileRecord } from '@/lib/api'
+import { forebrainApi, type MemoryFileContent, type MemoryFileRecord } from '@/lib/api'
 import { setLocale } from '@/locales'
+import { InlineTeleport } from '@/test-utils/portal'
 import MemoryFilesPanel from './MemoryFilesPanel.vue'
 
 /**
@@ -28,6 +30,27 @@ function file(overrides: Partial<MemoryFileRecord> = {}): MemoryFileRecord {
   }
 }
 
+// The editor is stubbed with a component that owns the two props this file
+// hands over (the text and the dirty flag), so the panel's own open/save
+// bookkeeping is what the editor tests see; typing a new value reports it
+// dirty exactly as FileEditor's v-model and dirty emit do.
+const EditorStub = defineComponent({
+  name: 'FileEditor',
+  props: ['path', 'modelValue', 'height'],
+  emits: ['update:modelValue', 'dirty'],
+  template: `<textarea data-testid="editor-text" :value="modelValue" @input="$emit('update:modelValue', $event.target.value); $emit('dirty', true)" />`,
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (cause: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 async function mountPanel(overrides: Record<string, unknown> = {}): Promise<VueWrapper> {
   const wrapper = mount(MemoryFilesPanel, {
     props: {
@@ -39,7 +62,7 @@ async function mountPanel(overrides: Record<string, unknown> = {}): Promise<VueW
       selected: new Set<string>(),
       ...overrides,
     },
-    global: { directives: { tip } },
+    global: { directives: { tip }, stubs: { teleport: InlineTeleport, FileEditor: EditorStub } },
   })
   mounted.push(wrapper)
   await flushPromises()
@@ -160,5 +183,181 @@ describe('MemoryFilesPanel', () => {
     expect(forebrainApi.memoryFilesDelete).toHaveBeenCalledWith('global', ['notes/habit.md'], undefined)
     expect(wrapper.emitted('notice')).toEqual([['已删除 notes/habit.md']])
     expect(wrapper.emitted('reload')).toHaveLength(1)
+  })
+
+  it('keeps the file opened last on screen when an earlier read answers late', async () => {
+    const readA = deferred<MemoryFileContent>()
+    const readB = deferred<MemoryFileContent>()
+    vi.mocked(forebrainApi.memoryFileRead).mockImplementation((_scope, path) =>
+      path === 'a.md' ? readA.promise : readB.promise,
+    )
+    const write = vi.spyOn(forebrainApi, 'memoryFileWrite').mockResolvedValue({ ok: true, path: '' })
+
+    const wrapper = await mountPanel({ rows: [file({ path: 'a.md' }), file({ path: 'b.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('.forebrain-modal-close').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="memories-edit-b.md"]').trigger('click')
+    await flushPromises()
+    readB.resolve({ path: 'b.md', content: 'B body\n', core: false })
+    await flushPromises()
+    // The first read lands after b.md is open: it must not replace B's bytes.
+    readA.resolve({ path: 'a.md', content: 'A body\n', core: false })
+    await flushPromises()
+
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('b.md')
+    expect((wrapper.find('[data-testid="editor-text"]').element as HTMLTextAreaElement).value).toBe('B body\n')
+
+    // What is saved is b.md and B's text, never the late answer's.
+    await wrapper.find('[data-testid="editor-text"]').setValue('B body edited')
+    await wrapper.find('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenCalledWith('global', 'b.md', 'B body edited', undefined)
+  })
+
+  it('drops a late failed read instead of showing its error over the file opened after it', async () => {
+    const readA = deferred<MemoryFileContent>()
+    vi.mocked(forebrainApi.memoryFileRead).mockImplementation((_scope, path) =>
+      path === 'a.md' ? readA.promise : Promise.resolve({ path: 'b.md', content: 'B body\n', core: false }),
+    )
+
+    const wrapper = await mountPanel({ rows: [file({ path: 'a.md' }), file({ path: 'b.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('.forebrain-modal-close').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="memories-edit-b.md"]').trigger('click')
+    await flushPromises()
+
+    readA.reject(new Error('read timed out'))
+    await flushPromises()
+
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('b.md')
+    expect((wrapper.find('[data-testid="editor-text"]').element as HTMLTextAreaElement).value).toBe('B body\n')
+    expect(wrapper.find('[data-testid="memories-editor"]').text()).not.toContain('read timed out')
+  })
+
+  it('holds the editor open while a save is in flight and closes it once the save lands', async () => {
+    const write = deferred<{ ok: boolean; path: string }>()
+    vi.spyOn(forebrainApi, 'memoryFileWrite').mockReturnValue(write.promise)
+
+    const wrapper = await mountPanel({ rows: [file({ path: 'a.md' }), file({ path: 'b.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="editor-text"]').setValue('A body edited')
+    await wrapper.find('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+
+    // The save is in flight: neither the modal's close nor another row's edit moves the editor.
+    await wrapper.find('.forebrain-modal-close').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="memories-edit-b.md"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(true)
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('a.md')
+    expect((wrapper.find('[data-testid="editor-text"]').element as HTMLTextAreaElement).value).toBe('A body edited')
+    expect(vi.mocked(forebrainApi.memoryFileRead)).toHaveBeenCalledTimes(1)
+    const cancel = wrapper.findAll('[data-testid="memories-editor"] button').find((button) => button.text() === '取消')
+    expect(cancel?.attributes('disabled')).toBeDefined()
+
+    write.resolve({ ok: true, path: 'a.md' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+    expect(wrapper.emitted('notice')).toEqual([['已保存 a.md']])
+    expect(wrapper.emitted('reload')).toHaveLength(1)
+  })
+
+  it('keeps the editor open with the draft when a save fails', async () => {
+    vi.spyOn(forebrainApi, 'memoryFileWrite').mockRejectedValue(new Error('disk full'))
+
+    const wrapper = await mountPanel({ rows: [file({ path: 'a.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="editor-text"]').setValue('A body edited')
+    await wrapper.find('[data-testid="memories-editor-save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('a.md')
+    expect((wrapper.find('[data-testid="editor-text"]').element as HTMLTextAreaElement).value).toBe('A body edited')
+    expect(wrapper.find('[data-testid="memories-editor"]').text()).toContain('disk full')
+    expect(wrapper.emitted('reload')).toBeUndefined()
+  })
+
+  it('holds the editor open while a delete is in flight and closes it once the delete lands', async () => {
+    const removal = deferred<{ ok: boolean; deleted: number; results: Array<{ path: string; ok: boolean }> }>()
+    vi.spyOn(forebrainApi, 'memoryFilesDelete').mockReturnValue(removal.promise)
+
+    const wrapper = await mountPanel({ rows: [file({ path: 'a.md' }), file({ path: 'b.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('a.md')
+    await wrapper.find('[data-testid="memories-editor-delete"]').trigger('click')
+    await flushPromises()
+
+    // The delete is in flight: neither the modal's close nor another row's edit moves the editor.
+    await wrapper.find('.forebrain-modal-close').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="memories-edit-b.md"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(true)
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('a.md')
+    expect(vi.mocked(forebrainApi.memoryFileRead)).toHaveBeenCalledTimes(1)
+
+    removal.resolve({ ok: true, deleted: 1, results: [{ path: 'a.md', ok: true }] })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+    expect(wrapper.emitted('notice')).toEqual([['已删除 a.md']])
+    expect(wrapper.emitted('reload')).toHaveLength(1)
+  })
+
+  it('keeps the editor open with its error when a delete fails', async () => {
+    vi.spyOn(forebrainApi, 'memoryFilesDelete').mockRejectedValue(new Error('delete failed'))
+
+    const wrapper = await mountPanel({ rows: [file({ path: 'a.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="memories-editor-delete"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.forebrain-modal-title').text()).toBe('a.md')
+    expect(wrapper.find('[data-testid="memories-editor"]').text()).toContain('delete failed')
+    expect(wrapper.emitted('reload')).toBeUndefined()
+  })
+
+  it('closes the editor and drops its pending read when the scope or project changes', async () => {
+    const readA = deferred<MemoryFileContent>()
+    vi.mocked(forebrainApi.memoryFileRead).mockImplementation(() => readA.promise)
+
+    const wrapper = await mountPanel({ scope: 'project', projectId: 'prj_A', rows: [file({ path: 'a.md' })] })
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(true)
+
+    await wrapper.setProps({ projectId: 'prj_B' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+
+    // The read for the old project lands late: it must not fill a draft for the new one.
+    readA.resolve({ path: 'a.md', content: 'A body\n', core: false })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+
+    const readB = deferred<MemoryFileContent>()
+    vi.mocked(forebrainApi.memoryFileRead).mockImplementation(() => readB.promise)
+    await wrapper.find('[data-testid="memories-edit-a.md"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(true)
+
+    await wrapper.setProps({ scope: 'global', projectId: undefined })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
+    readB.resolve({ path: 'a.md', content: 'B body\n', core: false })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="memories-editor"]').exists()).toBe(false)
   })
 })

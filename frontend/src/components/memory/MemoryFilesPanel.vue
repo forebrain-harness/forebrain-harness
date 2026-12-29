@@ -88,7 +88,7 @@
             {{ editing?.core ? t('memories.emptyContent') : t('memories.deleteFile') }}
           </Button>
           <span class="flex-1" />
-          <Button type="button" class="forebrain-btn forebrain-btn-ghost h-auto text-xs" @click="closeEditor">{{ t('common.cancel') }}</Button>
+          <Button type="button" class="forebrain-btn forebrain-btn-ghost h-auto text-xs" :disabled="saving" @click="closeEditor">{{ t('common.cancel') }}</Button>
           <Button type="button" class="forebrain-btn forebrain-btn-primary h-auto text-xs" :disabled="saving || !dirty" data-testid="memories-editor-save" @click="saveEditor">
             {{ saving ? t('common.loading') : t('common.save') }}
           </Button>
@@ -99,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Checkbox } from '@repo/shadcn-vue/components/ui/checkbox'
 import { Pencil, Trash2 } from 'lucide-vue-next'
@@ -223,36 +223,69 @@ function toggleAll(checked: boolean): void {
   emit('update:selected', checked ? new Set(props.rows.map((file) => file.path)) : new Set<string>())
 }
 
+// Which open is the live one: a read that answers after another file was
+// opened, after a close, or after a scope switch belongs to nobody and is
+// dropped instead of landing in this editor's draft.
+let openSeq = 0
+
+/** True while an answer still belongs to the file the editor has open. */
+function editorAnswerIsLive(seq: number, scope: 'global' | 'project', projectId: string | undefined, path: string): boolean {
+  return seq === openSeq && props.scope === scope && props.projectId === projectId && editing.value?.path === path
+}
+
+// Another scope or another project is another set of files: the open file and
+// any read still in flight for the old one go with it, so a draft is never
+// saved under a scope it was not read from.
+watch([() => props.scope, () => props.projectId], () => {
+  openSeq += 1
+  if (saving.value) return
+  editing.value = null
+})
+
 async function openEditor(file: MemoryFileRecord) {
+  if (saving.value) return
+  const seq = ++openSeq
+  const { scope, projectId } = props
+  const path = file.path
   editing.value = file
   draft.value = ''
   editorError.value = ''
   dirty.value = false
   loadingEditor.value = true
   try {
-    const data = await forebrainApi.memoryFileRead(props.scope, file.path, props.projectId)
+    const data = await forebrainApi.memoryFileRead(scope, path, projectId)
+    if (!editorAnswerIsLive(seq, scope, projectId, path)) return
     draft.value = data.content
   } catch (e: unknown) {
+    if (!editorAnswerIsLive(seq, scope, projectId, path)) return
     editorError.value = getErrorMessage(e)
   } finally {
-    loadingEditor.value = false
-    editorKey.value += 1
+    if (editorAnswerIsLive(seq, scope, projectId, path)) {
+      loadingEditor.value = false
+      editorKey.value += 1
+    }
   }
 }
 
+/** The modal's own close paths (X, Esc, a mask press): a save or delete in
+ *  flight keeps the panel up; a finished save or delete drops its own editor
+ *  by assigning editing directly. */
 function closeEditor() {
+  if (saving.value) return
   editing.value = null
 }
 
 async function saveEditor() {
   const file = editing.value
   if (!file) return
+  const { scope, projectId } = props
   saving.value = true
   editorError.value = ''
   try {
-    await forebrainApi.memoryFileWrite(props.scope, file.path, draft.value, props.projectId)
+    await forebrainApi.memoryFileWrite(scope, file.path, draft.value, projectId)
     emit('notice', t('memories.savedFile', { path: file.path }))
-    closeEditor()
+    // The saving guard refuses the modal's own close; this finished save drops its own editor.
+    editing.value = null
     emit('reload')
   } catch (e: unknown) {
     editorError.value = getErrorMessage(e)
@@ -281,7 +314,8 @@ async function deleteFromEditor() {
           : t('memories.deletedFile', { path: file.path }),
       )
     }
-    closeEditor()
+    // The saving guard refuses the modal's own close; this finished delete drops its own editor.
+    editing.value = null
     emit('reload')
   } catch (e: unknown) {
     editorError.value = getErrorMessage(e)
