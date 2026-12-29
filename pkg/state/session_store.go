@@ -504,6 +504,26 @@ SELECT CASE WHEN EXISTS(
 		WHERE session_id=$1 AND role='tool'
 		ORDER BY id DESC LIMIT 1`,
 	}
+	// recallMessagesSelectSQL is the narrowed transcript read the memory-recall
+	// collector makes: only the rows that can carry recall evidence (an
+	// assistant row's tool calls and memory citation, a tool row's result) and
+	// only the four columns it reads. Every other role — the user's words, the
+	// system prompt, a reasoning row — and every other column, including the
+	// run join, is left in the database. The role filter is safe because
+	// fb_messages.role is a CHECK-constrained vocabulary of lower-case words,
+	// and it matches what the collector does with a row: the other roles
+	// contribute nothing to it.
+	recallMessagesSelectSQL = dbx.SQL{
+		SQLite: `SELECT role, content, parts, created_at FROM fb_messages
+		WHERE session_id=? AND visibility='visible' AND role IN ('assistant','tool')
+		ORDER BY id`,
+		MySQL: `SELECT role, content, parts, created_at FROM fb_messages
+		WHERE session_id=? AND visibility='visible' AND role IN ('assistant','tool')
+		ORDER BY id`,
+		Postgres: `SELECT role, content, parts, created_at FROM fb_messages
+		WHERE session_id=$1 AND visibility='visible' AND role IN ('assistant','tool')
+		ORDER BY id`,
+	}
 )
 
 // sessionModelStampFor is sessionModelStampSQL with the dialect's placeholder
@@ -2594,6 +2614,47 @@ func (s *SessionStore) ListAllMessages(ctx context.Context, sessionID string, li
 		out = append(out, messageFromStored(row))
 	}
 	return out, nil
+}
+
+// RecallMessage is one transcript row the memory-recall collector reads: an
+// assistant row (its tool calls and memory citation) or a tool result row (the
+// text a call returned). The collector reads no other role and no other
+// column, so neither is fetched.
+type RecallMessage struct {
+	Role      string
+	Content   string
+	PartsJSON string
+	CreatedAt int64
+}
+
+// ListRecallMessages returns one session's visible assistant and tool rows in
+// chronological order, narrowed to the columns the memory-recall collector
+// reads. It replaces a whole-transcript read for that caller: the user's and
+// the system's rows carry no recall evidence, and a row's run timing, usage,
+// display metadata and model are never consulted, so the collector no longer
+// pays for reading, scanning and holding them.
+func (s *SessionStore) ListRecallMessages(ctx context.Context, sessionID string) ([]RecallMessage, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if err := s.requireOwned(ctx, s.db, sessionID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, recallMessagesSelectSQL.For(dbx.DialectOf(s.db)), sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RecallMessage, 0, 32)
+	for rows.Next() {
+		var row RecallMessage
+		if err := rows.Scan(&row.Role, &row.Content, &row.PartsJSON, &row.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 // ListMessagesBefore returns up to limit visible rows strictly older than

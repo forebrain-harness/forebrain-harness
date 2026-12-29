@@ -1827,3 +1827,176 @@ func TestMemoryRecallLooksLikeGrepCommand(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryRecallCollectorReadsNarrowRows pins the collector's transcript
+// read: it asks the store for the assistant and tool rows it uses, never the
+// whole transcript, and parses each row once instead of decoding every row of
+// every session on every Collect.
+func TestMemoryRecallCollectorReadsNarrowRows(t *testing.T) {
+	src, err := os.ReadFile("recall.go") // go test runs in pkg/memory
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)
+	if n := strings.Count(body, "c.store.ListAllMessages("); n != 0 {
+		t.Fatalf("collector still reads the whole transcript: %d ListAllMessages call sites, want the narrow ListRecallMessages read", n)
+	}
+	if n := strings.Count(body, "c.store.ListRecallMessages("); n != 1 {
+		t.Fatalf("ListRecallMessages call sites = %d, want the one narrow transcript read", n)
+	}
+	if n := strings.Count(body, "state.ParseMessage("); n != 1 {
+		t.Fatalf("state.ParseMessage call sites = %d, want 1: a transcript row is parsed once, not once per pass", n)
+	}
+}
+
+// TestMemoryRecallCollectorSharesOneWorkingDirCache pins the working-directory
+// cache's lifetime: one cache per Collect, seeded with the walking session's
+// own directory, so the root's directory is not read from the store twice.
+func TestMemoryRecallCollectorSharesOneWorkingDirCache(t *testing.T) {
+	src, err := os.ReadFile("recall.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)
+	if strings.Contains(body, "cwds := map[string]*sessionDir{}") {
+		t.Fatal("the collector still builds a per-session working-directory cache; one Collect keeps one cache for the whole walk")
+	}
+	if n := strings.Count(body, "cwds := map[string]*sessionDir{sessionID: {loaded: true"); n != 1 {
+		t.Fatalf("Collect-level working-directory cache = %d, want one cache seeded with the root session's directory", n)
+	}
+	if n := strings.Count(body, "collectSession(ctx context.Context, node sessionNode, projectKey string, cwds map[string]*sessionDir)"); n != 1 {
+		t.Fatalf("collectSession taking the shared cache = %d, want 1", n)
+	}
+}
+
+// TestMemoryRecallTreeResolvesEachSessionsOwnWorkingDir is the behavioural
+// half of the shared working-directory cache: every session in the walk
+// resolves a relative file tool path against its own persisted directory. The
+// subagent works inside the project's memory root, so its relative read names
+// a memory file; the walking session works in the project directory, so its
+// own relative read names nothing recalled.
+func TestMemoryRecallTreeResolvesEachSessionsOwnWorkingDir(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryRoot := recallScopeRoot(t, collector.roots, projectKey, false)
+	if err := os.MkdirAll(filepath.Join(memoryRoot, "extensions/ad_hoc/notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memoryRoot, "extensions/ad_hoc/notes/scout.md"), []byte("note one\nnote two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureAt(ctx, "s-sub", "memory scout", state.SessionBirth{Cwd: memoryRoot}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetParentSessionID(ctx, "s-sub", "s-main"); err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-sub", assistantWithCall(t, "read_file", `{"file_path":"extensions/ad_hoc/notes/scout.md"}`, "sub-1"))
+	appendStoredMessage(t, store, "s-sub", toolResult(t, "sub-1", "1| note one\n2| note two"))
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", `{"file_path":"MEMORY.md"}`, "main-1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "main-1", "1| workspace line"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the subagent's own directory to be the only one that resolves: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Path != "extensions/ad_hoc/notes/scout.md" || entry.Kind != RecallKindNote || entry.Source != RecallSourceRead {
+		t.Fatalf("recalled entry wrong: %+v", entry)
+	}
+	if entry.FirstSeen.SessionID != "s-sub" || entry.FirstSeen.Agent != RecallAgentSubagent {
+		t.Fatalf("the subagent's own working directory must resolve its read: %+v", entry.FirstSeen)
+	}
+	if len(recall.Sessions) != 2 || recall.Sessions[0].ID != "s-main" || recall.Sessions[1].ID != "s-sub" {
+		t.Fatalf("sessions = %+v, want main then the subagent", recall.Sessions)
+	}
+}
+
+// TestMemoryRecallNarrowRowsKeepEveryRecallSignal is the equivalence guard
+// for the narrowed transcript read: the collector skips the rows it does not
+// need — the user's words, the system prompt, a reasoning block, a compaction
+// marker, a withdrawn result — without losing one signal it does need: a
+// memory read, a file read, a citation, and the last non-empty result a call
+// id ever returned.
+func TestMemoryRecallNarrowRowsKeepEveryRecallSignal(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryRoot := recallScopeRoot(t, collector.roots, projectKey, false)
+	insertRaw := func(role, visibility, content, parts string, at int64) {
+		t.Helper()
+		if _, err := store.DB().Exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-main',?,?,?,?,?)`, role, visibility, content, parts, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Rows no recall evidence lives in.
+	appendStoredMessage(t, store, "s-main", llm.UserMessage(llm.Text("remember MEMORY.md rule one")))
+	insertRaw("system", "visible", "system prompt about MEMORY.md", "[]", 10)
+	insertRaw("reasoning", "visible", "thinking about MEMORY.md", "[]", 11)
+	insertRaw("user", "visible", "", `[{"type":"compaction","id":"c1","encrypted_content":"sealed"}]`, 12)
+
+	// A memories_read pair: the result's own path and start line anchor it.
+	readResult, err := json.Marshal(map[string]any{"path": "MEMORY.md", "start_line_number": 1, "content": "rule one\nrule two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, "read-1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "read-1", string(readResult)))
+
+	// One call id answered twice: the later non-empty result is the one the
+	// model saw, and an empty result written after it never blanks it.
+	noteArgs := `{"file_path":` + strconv.Quote(filepath.ToSlash(memoryRoot+"/extensions/ad_hoc/notes/kept.md")) + `}`
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", noteArgs, "file-1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "file-1", "1| first note"))
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", noteArgs, "file-1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "file-1", "1| later note"))
+	insertRaw("tool", "visible", "", state.MessagePartsJSON(llm.ToolResultMessage("file-1"), ""), 900)
+
+	// A withdrawn tool result never reached the model.
+	ghostArgs := `{"file_path":` + strconv.Quote(filepath.ToSlash(memoryRoot+"/extensions/ad_hoc/notes/ghost.md")) + `}`
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", ghostArgs, "ghost-1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "ghost-1", "1| ghost note"))
+	if _, err := store.DB().Exec(`UPDATE fb_messages SET visibility='withdrawn' WHERE role='tool' AND parts LIKE '%ghost-1%'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// The model's citation of the memory it read.
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "MEMORY.md", 1, 1, "used the rule"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 2 {
+		t.Fatalf("recalled = %d, want the memory read and the note read: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	byPath := map[string]RecalledEntry{}
+	for _, entry := range recall.Recalled {
+		byPath[entry.Path] = entry
+	}
+	summary, ok := byPath["MEMORY.md"]
+	if !ok || summary.Source != RecallSourceRead || summary.Snapshot == nil || len(summary.Snapshot.Lines) != 2 {
+		t.Fatalf("the memories_read entry is wrong: %+v", summary)
+	}
+	if summary.Snapshot.Lines[0].Number != 1 || summary.Snapshot.Lines[0].Text != "rule one" || summary.Snapshot.Lines[1].Text != "rule two" {
+		t.Fatalf("the memories_read snapshot is wrong: %+v", summary.Snapshot)
+	}
+	note, ok := byPath["extensions/ad_hoc/notes/kept.md"]
+	if !ok || note.Source != RecallSourceRead || note.Kind != RecallKindNote {
+		t.Fatalf("the read_file entry is wrong: %+v", note)
+	}
+	if note.Snapshot == nil || len(note.Snapshot.Lines) != 1 || note.Snapshot.Lines[0].Text != " later note" {
+		t.Fatalf("the last non-empty tool result must be the one recalled: %+v", note.Snapshot)
+	}
+	if _, leaked := byPath["extensions/ad_hoc/notes/ghost.md"]; leaked {
+		t.Fatalf("a withdrawn tool result was recalled: %+v", recall.Recalled)
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available || recall.Cited[0].Path != "MEMORY.md" || recall.Cited[0].LineStart != 1 {
+		t.Fatalf("cited = %+v, want the one available citation of MEMORY.md line 1", recall.Cited)
+	}
+	want := RecallCounts{Recalled: 2, Cited: 1, CitedPercent: 50}
+	if recall.Counts != want {
+		t.Fatalf("counts = %+v, want %+v", recall.Counts, want)
+	}
+}

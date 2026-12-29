@@ -489,10 +489,15 @@ func (c *RecallCollector) Collect(ctx context.Context, sessionID string) (*Memor
 		return nil, err
 	}
 
+	// One working-directory cache for the whole walk: every session resolves
+	// its relative file paths against its own persisted directory, and the
+	// root's is already in hand from the project key read above.
+	cwds := map[string]*sessionDir{sessionID: {loaded: true, dir: strings.TrimSpace(cwd)}}
+
 	merged := make(map[string]*recalledSeed)
 	var citations []citationSeed
 	for _, node := range tree {
-		records, sessionCitations, err := c.collectSession(ctx, node, projectKey)
+		records, sessionCitations, err := c.collectSession(ctx, node, projectKey, cwds)
 		if err != nil {
 			return nil, err
 		}
@@ -661,36 +666,56 @@ func sortedRecalled(merged map[string]*recalledSeed) []RecalledEntry {
 }
 
 // collectSession gathers one session's contributions: its manifest rows and
-// its persisted messages.
-func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, projectKey string) ([]recalledSeed, []citationSeed, error) {
+// its persisted messages. cwds is the whole walk's working-directory cache, so
+// a session's own directory is read from the store once per Collect.
+func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, projectKey string, cwds map[string]*sessionDir) ([]recalledSeed, []citationSeed, error) {
 	records, err := c.collectManifests(ctx, node, projectKey)
 	if err != nil {
 		return nil, nil, err
 	}
-	messages, err := c.store.ListAllMessages(ctx, node.id, 0)
+	rows, err := c.store.ListRecallMessages(ctx, node.id)
 	if err != nil {
 		return nil, nil, err
 	}
-	var citations []citationSeed
-	results := toolResultsOf(messages)
-	cwds := map[string]*sessionDir{}
-	for _, msg := range messages {
-		agent := RecallAgentSubagent
-		if node.role == RecallRoleMain {
-			agent = RecallAgentMain
-		}
-		parsed, ok := state.ParseMessage(msg.Role, msg.Content, msg.PartsJSON)
+	agent := agentOfRole(node.role)
+	// One parse per row: a tool result is normally a later row than the call
+	// that asked for it, so the results are gathered first and the assistant
+	// rows wait in their parsed form for them.
+	results := make(map[string]string, len(rows)/2)
+	assistants := make([]recalledAssistant, 0, len(rows)/2)
+	for _, row := range rows {
+		parsed, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(parsed.Role) == llm.RoleAssistant {
-			citations = append(citations, citationsOfMessage(parsed, msg.CreatedAt, node, agent)...)
-			for _, call := range parsed.ToolCalls {
-				records = append(records, c.recordOfToolCall(ctx, node, projectKey, agent, call, results[call.ID], msg.CreatedAt, cwds)...)
+		switch strings.TrimSpace(parsed.Role) {
+		case llm.RoleTool:
+			if strings.TrimSpace(parsed.ToolCallID) == "" {
+				continue
 			}
+			if text := parsed.TextContent(); text != "" {
+				results[parsed.ToolCallID] = text
+			}
+		case llm.RoleAssistant:
+			assistants = append(assistants, recalledAssistant{message: parsed, at: row.CreatedAt})
+		}
+	}
+	var citations []citationSeed
+	for _, assistant := range assistants {
+		citations = append(citations, citationsOfMessage(assistant.message, assistant.at, node, agent)...)
+		for _, call := range assistant.message.ToolCalls {
+			records = append(records, c.recordOfToolCall(ctx, node, projectKey, agent, call, results[call.ID], assistant.at, cwds)...)
 		}
 	}
 	return records, citations, nil
+}
+
+// recalledAssistant is one assistant row kept between the collector's two
+// passes: the parsed message (its tool calls and memory citation) and the
+// instant the row was written.
+type recalledAssistant struct {
+	message llm.Message
+	at      int64
 }
 
 // collectManifests reads the session's frozen instruction manifests and turns
@@ -768,25 +793,6 @@ func boundedSnapshot(snapshot *RecallSnapshot) *RecallSnapshot {
 		lines = append(lines, line.Text)
 	}
 	return snapshotFromLines(snapshot.Lines[0].Number, lines)
-}
-
-// toolResultsOf maps tool_call_id → result text for one session's transcript.
-func toolResultsOf(messages []state.Message) map[string]string {
-	results := make(map[string]string)
-	for _, msg := range messages {
-		if strings.TrimSpace(msg.Role) != llm.RoleTool {
-			continue
-		}
-		parsed, ok := state.ParseMessage(msg.Role, msg.Content, msg.PartsJSON)
-		if !ok || strings.TrimSpace(parsed.ToolCallID) == "" {
-			continue
-		}
-		text := parsed.TextContent()
-		if text != "" {
-			results[parsed.ToolCallID] = text
-		}
-	}
-	return results
 }
 
 // recordOfToolCall turns one persisted tool call into recall records. Only
@@ -1005,7 +1011,8 @@ func shellGrepOutput(result string) (string, bool) {
 }
 
 // sessionDir memoizes one session's persisted working directory for one
-// collection pass, so a transcript with many file reads asks the store once.
+// Collect pass — the whole session tree shares the map — so a transcript with
+// many file reads, and a tree with many sessions, asks the store once.
 type sessionDir struct {
 	loaded bool
 	dir    string

@@ -3841,3 +3841,50 @@ func TestListResumeSessionsPageEscapesLikeAndMatchesBatchStatus(t *testing.T) {
 		t.Fatalf("status search without ExecutionStatus = %+v (err=%v), want none", byTitleOnly, err)
 	}
 }
+
+// TestListRecallMessagesNarrowsToAssistantAndToolRows pins the narrowed
+// transcript read the memory-recall collector makes: the visible assistant and
+// tool rows only, in transcript order, carrying the four columns the collector
+// reads — and the same ownership refusal the full transcript read gives.
+func TestListRecallMessagesNarrowsToAssistantAndToolRows(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "main")
+	if err := store.Ensure(ctx, "s-recall", "recall rows"); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','user','visible','ask about the rule','[]',10)`)
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','system','visible','system prompt','[]',11)`)
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','reasoning','visible','thinking','[]',12)`)
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','assistant','visible','calling','[{"type":"text","text":"calling"}]',20)`)
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','tool','visible','1| rule one','[]',21)`)
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','assistant','withdrawn','taken back','[]',22)`)
+	exec(`INSERT INTO fb_messages(session_id, role, visibility, content, parts, created_at) VALUES('s-recall','tool','repaired','repaired text','[]',23)`)
+
+	rows, err := store.ListRecallMessages(ctx, "s-recall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want the visible assistant and tool rows only: %+v", len(rows), rows)
+	}
+	if rows[0].Role != "assistant" || rows[0].Content != "calling" || rows[0].PartsJSON != `[{"type":"text","text":"calling"}]` || rows[0].CreatedAt != 20 {
+		t.Fatalf("row 0 = %+v, want the assistant row in transcript order", rows[0])
+	}
+	if rows[1].Role != "tool" || rows[1].Content != "1| rule one" || rows[1].PartsJSON != "[]" || rows[1].CreatedAt != 21 {
+		t.Fatalf("row 1 = %+v, want the tool row in transcript order", rows[1])
+	}
+
+	if rows, err := store.ListRecallMessages(ctx, "ghost"); err != nil || len(rows) != 0 {
+		t.Fatalf("ghost rows = %+v err=%v, want none", rows, err)
+	}
+	if _, err := NewSessionStore(db, "stranger").ListRecallMessages(ctx, "s-recall"); !errors.Is(err, ErrSessionNotOwned) {
+		t.Fatalf("another agent's read err = %v, want ErrSessionNotOwned", err)
+	}
+}

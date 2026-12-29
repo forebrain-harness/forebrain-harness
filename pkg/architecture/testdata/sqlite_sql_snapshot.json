@@ -227,6 +227,7 @@
   "SELECT resume_owner FROM fb_run_waits WHERE run_id=? AND action_id=?",
   "SELECT resume_owner, resume_phase FROM fb_run_waits WHERE run_id=? AND action_id=?",
   "SELECT resume_phase FROM fb_run_waits WHERE run_id=? AND action_id=?",
+  "SELECT role, content, parts, created_at FROM fb_messages\n\t\tWHERE session_id=? AND visibility='visible' AND role IN ('assistant','tool')\n\t\tORDER BY id",
   "SELECT s.id FROM fb_sessions s\n\t\t WHERE s.agent_id = ?\n\t\t   AND EXISTS (SELECT 1 FROM fb_messages m WHERE m.session_id = s.id AND m.visibility = 'visible')\n\t\t ORDER BY s.updated_at DESC, s.id DESC\n\t\t LIMIT 1",
   "SELECT s.id, COALESCE(s.parent_id,''), COALESCE(s.directory,''), COALESCE(s.title,''), COALESCE(s.task_type,'interactive'), COALESCE(s.time_created,0), COALESCE(s.time_updated,0) FROM session s WHERE s.time_deleted IS NULL AND NOT EXISTS (SELECT 1 FROM session_purge p WHERE p.session_id = s.id) ORDER BY s.time_created, s.id",
   "SELECT s.source,\n\t\t\tEXISTS (SELECT 1 FROM fb_messages m WHERE m.session_id = s.id AND m.role != 'user')\n\t\tFROM fb_sessions s WHERE s.id = ?",
