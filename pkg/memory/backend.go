@@ -156,6 +156,15 @@ type ReadResponse struct {
 	StartLineNumber int    `json:"start_line_number"`
 	Content         string `json:"content"`
 	Truncated       bool   `json:"truncated"`
+
+	// OmittedFromLine and OmittedToLine are the absolute file line numbers of
+	// the whole lines a token-budget cut left out of Content. Both are 0 when
+	// Content holds no cut; when it holds one, every visible run keeps its own
+	// absolute numbers — the head from StartLineNumber through
+	// OmittedFromLine-1, the tail from OmittedToLine+1 — and the marker line
+	// between them names no file line.
+	OmittedFromLine int `json:"omitted_from_line,omitempty"`
+	OmittedToLine   int `json:"omitted_to_line,omitempty"`
 }
 
 type SearchRequest struct {
@@ -458,8 +467,15 @@ func (b Backend) read(request ReadRequest) (ReadResponse, error) {
 	if maxTokens == 0 {
 		maxTokens = DefaultReadMaxTokens
 	}
-	truncatedText := MiddleTokens(selected, maxTokens)
-	return ReadResponse{Path: request.Path, StartLineNumber: request.LineOffset, Content: truncatedText, Truncated: end < len(content) || truncatedText != selected}, nil
+	cut := cutReadLines(selected, request.LineOffset, maxTokens)
+	return ReadResponse{
+		Path:            request.Path,
+		StartLineNumber: cut.StartLine,
+		Content:         cut.Content,
+		Truncated:       end < len(content) || cut.Content != selected,
+		OmittedFromLine: cut.OmittedFrom,
+		OmittedToLine:   cut.OmittedTo,
+	}, nil
 }
 
 // Search routes to the primary root or, for a "global"-prefixed path or an

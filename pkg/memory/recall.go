@@ -836,13 +836,15 @@ func (c *RecallCollector) seed(node sessionNode, agent string, scope ScopeKind, 
 	}
 }
 
-// recordMemoryRead folds a memories_read result: the response's own path and
-// start line anchor the content the model saw.
+// recordMemoryRead folds a memories_read result: the response's own path, start
+// line and omitted range anchor the content the model saw.
 func (c *RecallCollector) recordMemoryRead(node sessionNode, projectKey string, agent, args, result string, at int64) []recalledSeed {
 	var response struct {
 		Path            string `json:"path"`
 		StartLineNumber int    `json:"start_line_number"`
 		Content         string `json:"content"`
+		OmittedFromLine int    `json:"omitted_from_line"`
+		OmittedToLine   int    `json:"omitted_to_line"`
 	}
 	if err := json.Unmarshal([]byte(result), &response); err != nil || response.Content == "" {
 		return nil
@@ -857,8 +859,45 @@ func (c *RecallCollector) recordMemoryRead(node sessionNode, projectKey string, 
 	if !ok {
 		return nil
 	}
-	lines := strings.Split(response.Content, "\n")
-	return []recalledSeed{c.seed(node, agent, scope, path, RecallSourceRead, at, lines, response.StartLineNumber)}
+	numbered := readSnapshotLines(response.Content, response.StartLineNumber, response.OmittedFromLine, response.OmittedToLine)
+	if len(numbered) == 0 {
+		return nil
+	}
+	seed := c.seed(node, agent, scope, path, RecallSourceRead, at, snapshotLinesOf(numbered), numbered[0].Number)
+	// The response's own numbers are the only absolute line numbers the model
+	// saw: a budget cut jumps over the lines it hid, so the snapshot follows
+	// the response instead of a running counter that would renumber the tail.
+	seed.entry.Snapshot = snapshotFromNumbered(numbered)
+	return []recalledSeed{seed}
+}
+
+// readSnapshotLines maps a memories_read response back onto the absolute file
+// line numbers the response reports: the visible head runs from the response's
+// start line, the cut marker line stands for no file line at all, and the
+// visible tail resumes one line after the range the cut hid. Where the marker
+// sits is the head's length, which the reported numbers give even when the
+// head is empty and the content opens on the marker. Lines are split with the
+// file's own line semantics, so a trailing newline ends the last line instead
+// of inventing an empty one.
+func readSnapshotLines(content string, startLine, omittedFrom, omittedTo int) []RecallSnapshotLine {
+	lines := textLines(content)
+	if len(lines) == 0 {
+		return nil
+	}
+	cut := omittedFrom > 0 && omittedTo >= omittedFrom
+	marker := max(0, omittedFrom-startLine)
+	number := startLine
+	out := make([]RecallSnapshotLine, 0, len(lines))
+	for index, text := range lines {
+		if cut && index == marker {
+			number = omittedTo + 1
+			cut = false
+			continue
+		}
+		out = append(out, RecallSnapshotLine{Number: number, Text: text})
+		number++
+	}
+	return out
 }
 
 // recordMemorySearch folds a memories_search result: one seed per shown match

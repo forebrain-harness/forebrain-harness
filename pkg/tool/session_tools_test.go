@@ -1959,8 +1959,8 @@ func TestMemoriesReadCapsOneCallAtToolReadMaxTokens(t *testing.T) {
 	if !whole.Truncated {
 		t.Fatal("a file past the per-call cap must come back truncated")
 	}
-	if !strings.Contains(whole.Content, "tokens truncated") {
-		t.Fatalf("the cap must mark the cut: %q", whole.Content)
+	if !strings.Contains(whole.Content, "…lines 14-17 omitted…") {
+		t.Fatalf("the cap must mark the cut with the lines it left out: %q", whole.Content)
 	}
 	if got := (len(whole.Content) + 3) / 4; got > memory.ToolReadMaxTokens+64 {
 		t.Fatalf("one read returned %d tokens, cap %d", got, memory.ToolReadMaxTokens)

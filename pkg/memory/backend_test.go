@@ -965,3 +965,58 @@ func TestEmptyListAndSearchEncodeAsEmptyArrays(t *testing.T) {
 		t.Fatalf("empty search encoded = %s, want matches as []", encodedSearch)
 	}
 }
+
+// TestReadReportsTheOmittedLineRange holds the response's own account of a
+// cut: the omitted range names the whole lines the budget hid, a read with no
+// cut carries no range at all, and a line-window cut that hid nothing reports
+// truncation without inventing one.
+func TestReadReportsTheOmittedLineRange(t *testing.T) {
+	root := t.TempDir()
+	fileLines := make([]string, 0, 400)
+	for i := 1; i <= 400; i++ {
+		fileLines = append(fileLines, fmt.Sprintf("realfileline_%d", i))
+	}
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte(strings.Join(fileLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := New(root)
+	cut, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1, MaxTokens: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cut.OmittedFromLine != 76 || cut.OmittedToLine != 330 {
+		t.Fatalf("omitted range = %d-%d, want 76-330", cut.OmittedFromLine, cut.OmittedToLine)
+	}
+	encoded, err := json.Marshal(cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"omitted_from_line":76,"omitted_to_line":330`) {
+		t.Fatalf("wire payload = %s", encoded)
+	}
+	full, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1, MaxTokens: 100000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Truncated || full.OmittedFromLine != 0 || full.OmittedToLine != 0 {
+		t.Fatalf("full = %#v", full)
+	}
+	if full.Content != strings.Join(fileLines, "\n")+"\n" {
+		t.Fatalf("an uncut read must return the file byte for byte: %q", full.Content)
+	}
+	encoded, err = json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "omitted") {
+		t.Fatalf("an uncut read named an omitted range: %s", encoded)
+	}
+	two := 2
+	window, err := backend.Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1, MaxLines: &two})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !window.Truncated || window.Content != "realfileline_1\nrealfileline_2\n" || window.OmittedFromLine != 0 {
+		t.Fatalf("line-window read = %#v", window)
+	}
+}
