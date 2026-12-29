@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1407,15 +1408,20 @@ func TestStage1OutputsAndConsolidationAreTenantScoped(t *testing.T) {
 
 // TestThreadMemoryModeIsTenantScoped stops one agent from toggling memory on
 // another agent's conversation, which would enlist it into that agent's
-// pipeline.
+// pipeline. Every switch on it is refused as not-found — a conversation
+// another agent owns answers the same as one that does not exist — and its
+// mode stays as it was.
 func TestThreadMemoryModeIsTenantScoped(t *testing.T) {
 	acme, globex := twoTenantStores(t)
 	ctx := context.Background()
 	now := time.Now().Unix()
 	insertMemoryThreadForAgent(t, acme, "acme", "acme-thread", ThreadMemoryDisabled, SessionSourceTUI, now-100)
 
-	if err := globex.SetThreadMemoryMode(ctx, "acme-thread", ThreadMemoryEnabled); err != nil {
-		t.Fatal(err)
+	if err := globex.SetThreadMemoryMode(ctx, "acme-thread", ThreadMemoryEnabled); !errors.Is(err, ErrThreadNotFound) {
+		t.Fatalf("another tenant's conversation answered %v, want %v", err, ErrThreadNotFound)
+	}
+	if err := globex.SetThreadMemoryMode(ctx, "acme-thread", ThreadMemoryDisabled); !errors.Is(err, ErrThreadNotFound) {
+		t.Fatalf("another tenant's conversation answered %v for the disabling switch, want %v", err, ErrThreadNotFound)
 	}
 	var mode string
 	if err := acme.DB.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(acme.DB), `SELECT memory_mode FROM fb_sessions WHERE id=?`), "acme-thread").Scan(&mode); err != nil {

@@ -386,18 +386,34 @@ func ValidThreadMemoryMode(mode string) bool {
 // memory may be drawn from (owner 2026-10-26, plan 205 §0.2).
 var ErrBatchProjectUsesNoMemory = errors.New("后台跑批项目不使用记忆")
 
+// ErrThreadNotFound refuses a memory-mode change for a thread id no
+// conversation of this store's primary agent answers to. The text is
+// user-facing, like the batch rule's: the surfaces that offer the
+// single-session toggle print it as it stands. A conversation another agent
+// owns answers the same as one that does not exist, which is the tenant
+// isolation every statement in this file keeps.
+var ErrThreadNotFound = errors.New("会话不存在")
+
 // sessionProjectTypeBatch mirrors state.ProjectTypeBatch. This package does not
 // import state, so the one value it must recognise is repeated here.
 const sessionProjectTypeBatch = "batch"
 
 // SetThreadMemoryMode flips one conversation's memory switch.
 //
-// A batch project's conversation is the one case this refuses: it is born
-// disabled (the birth INSERT in pkg/state resolves the project type it is filed
-// under), and this is the only path that could turn it back on — which would
-// hand the extraction and phase-2 queries a batch transcript to remember. The
-// switch that disables memory on such a conversation is allowed, since a caller
-// storing the value the session already has is not a widening.
+// Two cases this refuses. A thread id no conversation of this store's primary
+// agent answers to is ErrThreadNotFound: an UPDATE that matched no row is not a
+// switch that landed, and a caller told otherwise reports a change it never
+// stored. The existence check is this SELECT rather than the UPDATE's
+// RowsAffected, which counts changed rows on MySQL: storing the value a
+// conversation already has answers 0 there, and an existing conversation would
+// read as missing.
+//
+// A batch project's conversation is the other: it is born disabled (the birth
+// INSERT in pkg/state resolves the project type it is filed under), and this is
+// the only path that could turn it back on — which would hand the extraction
+// and phase-2 queries a batch transcript to remember. The switch that disables
+// memory on such a conversation is allowed, since a caller storing the value
+// the session already has is not a widening.
 func (s *Store) SetThreadMemoryMode(ctx context.Context, threadID, mode string) error {
 	if s == nil || s.DB == nil {
 		return nil
@@ -414,15 +430,14 @@ func (s *Store) SetThreadMemoryMode(ctx context.Context, threadID, mode string) 
 	if err != nil {
 		return err
 	}
-	if mode == ThreadMemoryEnabled {
-		var projectType string
-		switch err := s.DB.QueryRowContext(ctx, memThreadProjectTypeSQL.For(dbx.DialectOf(s.DB)), threadID, agentID).Scan(&projectType); {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return err
-		case projectType == sessionProjectTypeBatch:
-			return ErrBatchProjectUsesNoMemory
-		}
+	var projectType string
+	switch err := s.DB.QueryRowContext(ctx, memThreadProjectTypeSQL.For(dbx.DialectOf(s.DB)), threadID, agentID).Scan(&projectType); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrThreadNotFound
+	case err != nil:
+		return err
+	case mode == ThreadMemoryEnabled && projectType == sessionProjectTypeBatch:
+		return ErrBatchProjectUsesNoMemory
 	}
 	_, err = dbx.Exec(ctx, s.DB, memThreadModeSQL.For(dbx.DialectOf(s.DB)), mode, threadID, agentID)
 	return err

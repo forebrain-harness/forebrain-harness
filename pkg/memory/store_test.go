@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -321,5 +322,75 @@ func TestResetLeavesThreadsIntact(t *testing.T) {
 	}
 	if title != "Preserved title" || parent != "parent" || window != "window" || mode != threadMemoryPolluted || source != SessionSourceTUI || cwd != "/preserved" || branch != "feature/reset" {
 		t.Fatalf("reset changed session metadata: title=%q parent=%q window=%q mode=%q source=%q cwd=%q branch=%q", title, parent, window, mode, source, cwd, branch)
+	}
+}
+
+// TestSetThreadMemoryModeStoresTheSwitch pins what the settings surface rests
+// on: the switch lands on the conversation the store's own agent owns, and
+// storing the value a conversation already has stays a success, so repeating a
+// save is never answered with a refusal.
+func TestSetThreadMemoryModeStoresTheSwitch(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+	insertMemoryThread(t, store, "thread-mode", ThreadMemoryDisabled, SessionSourceTUI, now)
+	mode := func() string {
+		t.Helper()
+		var stored string
+		if err := store.DB.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(store.DB), `SELECT memory_mode FROM fb_sessions WHERE id=?`), "thread-mode").Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	if err := store.SetThreadMemoryMode(ctx, "thread-mode", ThreadMemoryEnabled); err != nil {
+		t.Fatalf("switching a conversation on: %v", err)
+	}
+	if got := mode(); got != ThreadMemoryEnabled {
+		t.Fatalf("memory_mode=%q, want %q", got, ThreadMemoryEnabled)
+	}
+	if err := store.SetThreadMemoryMode(ctx, "thread-mode", ThreadMemoryEnabled); err != nil {
+		t.Fatalf("storing the value the conversation already has: %v", err)
+	}
+	if err := store.SetThreadMemoryMode(ctx, "thread-mode", ThreadMemoryDisabled); err != nil {
+		t.Fatalf("switching a conversation off: %v", err)
+	}
+	if got := mode(); got != ThreadMemoryDisabled {
+		t.Fatalf("memory_mode=%q, want %q", got, ThreadMemoryDisabled)
+	}
+}
+
+// TestSetThreadMemoryModeRefusesThreadsThisAgentDoesNotOwn pins the refusal the
+// settings surface answers an unknown conversation with: a thread id no row of
+// this agent's answers to is ErrThreadNotFound for either switch, another
+// agent's conversation included, and the rows stay as they were.
+func TestSetThreadMemoryModeRefusesThreadsThisAgentDoesNotOwn(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+	insertMemoryThread(t, store, "thread-mode", ThreadMemoryDisabled, SessionSourceTUI, now)
+	other := NewStore(store.DB, "other-agent")
+	for _, tc := range []struct {
+		name  string
+		store *Store
+		id    string
+		mode  string
+	}{
+		{name: "no such conversation", store: store, id: "missing-thread", mode: ThreadMemoryEnabled},
+		{name: "no such conversation, disabling switch", store: store, id: "missing-thread", mode: ThreadMemoryDisabled},
+		{name: "another agent's conversation", store: other, id: "thread-mode", mode: ThreadMemoryEnabled},
+		{name: "another agent's conversation, disabling switch", store: other, id: "thread-mode", mode: ThreadMemoryDisabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.store.SetThreadMemoryMode(ctx, tc.id, tc.mode); !errors.Is(err, ErrThreadNotFound) {
+				t.Fatalf("SetThreadMemoryMode(%q, %q)=%v, want %v", tc.id, tc.mode, err, ErrThreadNotFound)
+			}
+		})
+	}
+	var stored string
+	if err := store.DB.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(store.DB), `SELECT memory_mode FROM fb_sessions WHERE id=?`), "thread-mode").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != ThreadMemoryDisabled {
+		t.Fatalf("memory_mode=%q after the refused switches, want %q", stored, ThreadMemoryDisabled)
 	}
 }

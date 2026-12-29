@@ -23,7 +23,19 @@ type memoriesSettingsRequest struct {
 func (s *Server) handleMemoriesSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeMemoriesSettings(w, memory.SettingsFromConfig(s.liveCfg())) // liveCfg: runtime snapshot (plan 217) — must not be persistedConfig
+		if s == nil || s.Env == nil || s.Env.SQL == nil {
+			http.Error(w, "memory settings unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		// The answer reports what is stored — the same value a write answers
+		// with — not the switch the running process still holds: the next
+		// turn's configuration sync adopts a stored change.
+		stored, err := s.persistedConfig(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeMemoriesSettings(w, memory.SettingsFromConfig(&stored))
 	case http.MethodPost:
 		if s == nil || s.Env == nil || s.Env.SQL == nil {
 			http.Error(w, "memory settings unavailable", http.StatusServiceUnavailable)
@@ -41,15 +53,29 @@ func (s *Server) handleMemoriesSettings(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "trailing JSON content", http.StatusBadRequest)
 			return
 		}
-		if req.FeatureEnabled != nil && strings.TrimSpace(req.ThreadID) != "" && (s.MemoryStore == nil || s.MemoryStore.DB == nil) {
+		// A conversation's mode is the switch's value, so a request naming a
+		// conversation carries the switch it means to store: without it there
+		// is nothing to derive, and answering "saved" would be a lie.
+		threadID := strings.TrimSpace(req.ThreadID)
+		if threadID != "" && req.FeatureEnabled == nil {
+			http.Error(w, "feature_enabled is required when thread_id is given", http.StatusBadRequest)
+			return
+		}
+		if threadID != "" && (s.MemoryStore == nil || s.MemoryStore.DB == nil) {
 			http.Error(w, "memory settings unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		// The switch is stored in features.memories (plan 188 W10, one switch
 		// since plan 205): the change lands on the next turn's configuration
-		// sync; nothing reloads here.
+		// sync; nothing reloads here. What the section held before is kept so
+		// a refusal of the conversation half can put it back.
+		var previous *bool
 		if req.FeatureEnabled != nil {
 			if err := s.withConfigSection(r.Context(), "features", func(cfg *appcfg.Root) error {
+				if cfg.Features.Memories != nil {
+					was := *cfg.Features.Memories
+					previous = &was
+				}
 				value := *req.FeatureEnabled
 				cfg.Features.Memories = &value
 				return nil
@@ -58,13 +84,31 @@ func (s *Server) handleMemoriesSettings(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
-		if req.FeatureEnabled != nil && strings.TrimSpace(req.ThreadID) != "" && s.MemoryStore != nil {
+		if threadID != "" {
 			mode := memory.ThreadMemoryDisabled
 			if *req.FeatureEnabled {
 				mode = memory.ThreadMemoryEnabled
 			}
-			if err := s.MemoryStore.SetThreadMemoryMode(r.Context(), req.ThreadID, mode); err != nil {
-				http.Error(w, err.Error(), http.StatusConflict)
+			if err := s.MemoryStore.SetThreadMemoryMode(r.Context(), threadID, mode); err != nil {
+				// The switch and the conversation are written one after the
+				// other, so a refused or failed conversation half puts the
+				// switch back — but only while the switch still holds the
+				// value this request stored: a concurrent save that already
+				// landed a newer value keeps it. Putting it back runs on a
+				// context the caller's cancellation cannot reach, so an
+				// aborted request does not decide whether the switch goes
+				// back.
+				if restoreErr := s.withConfigSection(context.WithoutCancel(r.Context()), "features", func(cfg *appcfg.Root) error {
+					if cfg.Features.Memories != nil && *cfg.Features.Memories == *req.FeatureEnabled {
+						cfg.Features.Memories = previous
+					}
+					return nil
+				}); restoreErr != nil {
+					msg := fmt.Sprintf("%s; the memory switch could not be put back: %s", err.Error(), restoreErr.Error())
+					http.Error(w, msg, http.StatusInternalServerError)
+					return
+				}
+				http.Error(w, err.Error(), threadMemoryModeStatus(err))
 				return
 			}
 		}
@@ -78,6 +122,21 @@ func (s *Server) handleMemoriesSettings(w http.ResponseWriter, r *http.Request) 
 		writeMemoriesSettings(w, memory.SettingsFromConfig(&stored))
 	default:
 		http.Error(w, "method", http.StatusMethodNotAllowed)
+	}
+}
+
+// threadMemoryModeStatus is the answer a refused conversation switch gets: a
+// thread id no conversation answers to is not found, the batch rule is a
+// conflict with what the conversation may do, and anything else is the server's
+// own failure.
+func threadMemoryModeStatus(err error) int {
+	switch {
+	case errors.Is(err, memory.ErrThreadNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, memory.ErrBatchProjectUsesNoMemory):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
 	}
 }
 
