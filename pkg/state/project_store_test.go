@@ -884,3 +884,106 @@ func TestProjectChannelEmptyAccountIsRepeatable(t *testing.T) {
 		}
 	}
 }
+
+// TestProjectCreateRejectsProjectKeyOutsideOneSegment pins the store-side rule
+// on a caller-supplied project key: the key is later joined into
+// memories/projects/<key> and state/memories/<key>, so a dot segment, a path
+// separator or a NUL byte is refused before any row is written.
+func TestProjectCreateRejectsProjectKeyOutsideOneSegment(t *testing.T) {
+	ctx := context.Background()
+	projects, _ := newProjectStoreForTest(t, "main")
+	root := t.TempDir()
+	for _, key := range []string{".", "..", "../..", "../../..", "../a", "a/b", `a\b`, "a\x00b"} {
+		p, err := projects.Create(ctx, CreateProjectInput{Name: "bad-key", Root: root, ProjectKey: key})
+		if err == nil {
+			t.Fatalf("Create with project_key %q succeeded: %+v", key, p)
+		}
+		want := fmt.Sprintf("invalid project_key %q: must be a single path segment", key)
+		if err.Error() != want {
+			t.Fatalf("Create with project_key %q error = %q, want %q", key, err.Error(), want)
+		}
+		rows, listErr := projects.ListProjects(ctx, ListProjectsOptions{}, 50, 0)
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("project_key %q left a row behind: %+v", key, rows)
+		}
+	}
+}
+
+// TestProjectCreateKeepsAMissingProjectKeyEmpty pins the empty-key contract:
+// Create stores the caller's key trimmed and nothing else — it does not derive
+// one from the root — so a project created with no key has no memory scope
+// (the gateway answers 400 for it), while a supplied single-segment key is
+// kept as given.
+func TestProjectCreateKeepsAMissingProjectKeyEmpty(t *testing.T) {
+	ctx := context.Background()
+	projects, _ := newProjectStoreForTest(t, "main")
+	p, err := projects.Create(ctx, CreateProjectInput{Name: "no-key", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ProjectKey != "" {
+		t.Fatalf("ProjectKey = %q, want it left empty", p.ProjectKey)
+	}
+	stored, err := projects.Get(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ProjectKey != "" {
+		t.Fatalf("stored ProjectKey = %q, want it left empty", stored.ProjectKey)
+	}
+
+	blank, err := projects.Create(ctx, CreateProjectInput{Name: "blank", Root: t.TempDir(), ProjectKey: "   "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blank.ProjectKey != "" {
+		t.Fatalf("a blank ProjectKey stored %q, want it trimmed to empty", blank.ProjectKey)
+	}
+
+	explicit, err := projects.Create(ctx, CreateProjectInput{Name: "explicit", Root: t.TempDir(), ProjectKey: "-chosen-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit.ProjectKey != "-chosen-key" {
+		t.Fatalf("an explicit single-segment key stored %q, want it kept", explicit.ProjectKey)
+	}
+}
+
+// TestFindOrCreateByRootRejectsProjectKeyOutsideOneSegment pins the same key
+// rule on the other write path into fb_projects.project_key: a supplied
+// defaults key that names more than one path segment is refused before the
+// insert, while a root that already has a row still answers before defaults
+// are consulted.
+func TestFindOrCreateByRootRejectsProjectKeyOutsideOneSegment(t *testing.T) {
+	ctx := context.Background()
+	projects, _ := newProjectStoreForTest(t, "main")
+	root := t.TempDir()
+	for _, key := range []string{".", "..", "../..", "../a", "a/b", `a\b`, "a\x00b"} {
+		if _, _, err := projects.FindOrCreateByRoot(ctx, root, CreateProjectInput{Name: "bad-key", ProjectKey: key}); err == nil {
+			t.Fatalf("FindOrCreateByRoot with project_key %q succeeded, want refusal", key)
+		} else if want := fmt.Sprintf("invalid project_key %q: must be a single path segment", key); err.Error() != want {
+			t.Fatalf("FindOrCreateByRoot with project_key %q error = %q, want %q", key, err.Error(), want)
+		}
+	}
+	rows, err := projects.ListProjects(ctx, ListProjectsOptions{}, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("a refused key left a row behind: %+v", rows)
+	}
+	created, didCreate, err := projects.FindOrCreateByRoot(ctx, root, CreateProjectInput{Name: "fine"})
+	if err != nil || !didCreate {
+		t.Fatalf("a root with no defaults key: created=%v err=%v", didCreate, err)
+	}
+	if created.ProjectKey != ProjectKeyForRoot(root) {
+		t.Fatalf("FindOrCreateByRoot stored %q, want the root's key %q", created.ProjectKey, ProjectKeyForRoot(root))
+	}
+	again, didCreateAgain, err := projects.FindOrCreateByRoot(ctx, root, CreateProjectInput{ProjectKey: "../.."})
+	if err != nil || didCreateAgain || again.ID != created.ID {
+		t.Fatalf("an existing root must answer before defaults are read: created=%v id=%q err=%v", didCreateAgain, again.ID, err)
+	}
+}

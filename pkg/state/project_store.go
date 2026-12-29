@@ -292,6 +292,23 @@ func denseProjectKey(path string) string {
 	}, filepath.ToSlash(path))
 }
 
+// isProjectKeySegment reports whether key can name one project scope as a
+// single directory segment: a stored project key becomes a folder under the
+// agent workspace's memories/projects/ and state/memories/, so an empty key,
+// "." or "..", a path separator or a NUL byte would name its parent or a
+// directory nobody declared. memory.ProjectScope applies the same rule when it
+// builds a scope; it is restated here because pkg/state cannot import
+// pkg/memory.
+func isProjectKeySegment(key string) bool {
+	if key == "" || key == "." || key == ".." {
+		return false
+	}
+	if strings.ContainsAny(key, `/\`) || strings.ContainsRune(key, '\x00') {
+		return false
+	}
+	return true
+}
+
 // canonicalProjectRoot resolves a caller's root to the single spelling every
 // other part of the process stores and compares it by.
 func canonicalProjectRoot(root string) (string, error) {
@@ -582,7 +599,10 @@ type CreateProjectInput struct {
 
 // Create inserts a project for this agent. A root the agent has already
 // registered is refused with ErrProjectRootTaken, carrying the existing row;
-// one project per (agent, root) is what the unique index declares.
+// one project per (agent, root) is what the unique index declares. A supplied
+// project key that is not one path segment is refused before anything is
+// written; an empty key is stored as given, so the project has no memory
+// scope.
 func (s *ProjectStore) Create(ctx context.Context, in CreateProjectInput) (Project, error) {
 	if s == nil || s.db == nil {
 		return Project{}, fmt.Errorf("project store unavailable")
@@ -598,6 +618,10 @@ func (s *ProjectStore) Create(ctx context.Context, in CreateProjectInput) (Proje
 	if strings.TrimSpace(s.agentID) == "" {
 		return Project{}, fmt.Errorf("project store has no agent")
 	}
+	key := strings.TrimSpace(in.ProjectKey)
+	if key != "" && !isProjectKeySegment(key) {
+		return Project{}, fmt.Errorf("invalid project_key %q: must be a single path segment", key)
+	}
 	projectType, err := ResolveProjectTypeForRoot(in.ProjectType, root)
 	if err != nil {
 		return Project{}, err
@@ -611,7 +635,7 @@ func (s *ProjectStore) Create(ctx context.Context, in CreateProjectInput) (Proje
 		Description:    strings.TrimSpace(in.Description),
 		Instructions:   strings.TrimSpace(in.Instructions),
 		Root:           root,
-		ProjectKey:     strings.TrimSpace(in.ProjectKey),
+		ProjectKey:     key,
 		MemoryScope:    NormalizeProjectMemoryScope(in.MemoryScope),
 		ResourceAccess: in.ResourceAccess,
 		Pinned:         false,
@@ -635,8 +659,9 @@ func (s *ProjectStore) Create(ctx context.Context, in CreateProjectInput) (Proje
 
 // FindOrCreateByRoot returns this agent's project bound to root, creating one
 // from defaults when none exists. root is canonicalized, and a defaults value
-// with no ProjectKey takes the key derived from the root itself. The insert is
-// a no-op when a concurrent writer registered the same root first, so two
+// with no ProjectKey takes the key derived from the root itself; one that names
+// more than a single path segment is refused before the insert. The insert is a
+// no-op when a concurrent writer registered the same root first, so two
 // surfaces opening one directory converge on a single row.
 func (s *ProjectStore) FindOrCreateByRoot(ctx context.Context, root string, defaults CreateProjectInput) (Project, bool, error) {
 	if s == nil || s.db == nil {
@@ -661,6 +686,8 @@ func (s *ProjectStore) FindOrCreateByRoot(ctx context.Context, root string, defa
 	key := strings.TrimSpace(defaults.ProjectKey)
 	if key == "" {
 		key = ProjectKeyForRoot(canonical)
+	} else if !isProjectKeySegment(key) {
+		return Project{}, false, fmt.Errorf("invalid project_key %q: must be a single path segment", key)
 	}
 	projectType, err := ResolveProjectTypeForRoot(defaults.ProjectType, canonical)
 	if err != nil {

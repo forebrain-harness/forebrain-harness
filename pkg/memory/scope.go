@@ -44,20 +44,36 @@ func GlobalScope() Scope { return Scope{Kind: ScopeGlobal} }
 
 // ProjectScope builds the scope of one project from its identity
 // (memories.ProjectKey). It is the only way a project scope should be
-// constructed: ok is false for an empty key, and every caller must turn
-// project-scoped behaviour off in that case rather than substitute a shared
-// scope.
+// constructed: ok is false for a key that does not name exactly one path
+// segment, and every caller must turn project-scoped behaviour off in that
+// case rather than substitute a shared scope.
 //
-// The check lives here because an empty key does not fail loudly downstream —
-// it collapses: the scope directory "projects/" + "" joins to the projects
-// parent directory itself, so an unchecked empty key would quietly write one
-// session's memory on top of the folder that holds every project's.
+// The check lives here because a bad key does not fail loudly downstream — it
+// escapes: the scope directory "projects/" + key is joined and cleaned, so an
+// empty key collapses to the projects parent directory, a key of ".." climbs
+// out to the memories folder, the workspace root or a directory above it, and
+// a key carrying a separator names a folder nobody declared.
 func ProjectScope(key string) (Scope, bool) {
 	key = strings.TrimSpace(key)
-	if key == "" {
+	if !isProjectKeySegment(key) {
 		return Scope{}, false
 	}
 	return Scope{Kind: ScopeProject, Key: key}, true
+}
+
+// isProjectKeySegment reports whether key can serve as the scope's folder
+// name: a non-empty segment that is neither "." nor ".." and holds no path
+// separator or NUL byte. It mirrors the rule pkg/state's ProjectStore applies
+// to a stored project key (pkg/state/project_store.go), which restates it
+// because pkg/state cannot import pkg/memory.
+func isProjectKeySegment(key string) bool {
+	if key == "" || key == "." || key == ".." {
+		return false
+	}
+	if strings.ContainsAny(key, `/\`) || strings.ContainsRune(key, '\x00') {
+		return false
+	}
+	return true
 }
 
 // ProjectScopeForCwd resolves the project scope of a session's working
