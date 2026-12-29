@@ -10579,3 +10579,240 @@ func TestApprovalTitleWithCanonicalPermissionToolName(t *testing.T) {
 		}
 	}
 }
+
+// multilineEditorOpts are the options a /config multiline field opens its
+// editor with: the page's own key words, the "New value" label above the box
+// and the setting's help sentence under it. The tab bar (Chrome) is left nil
+// so the editor draws its own title.
+func multilineEditorOpts() ActionOptions {
+	return ActionOptions{
+		Page:      true,
+		Keys:      configChoiceKeys,
+		Label:     configEditorLabel,
+		Help:      "Instructions for the model.",
+		Multiline: true,
+	}
+}
+
+func multilineEditorLines(n int) string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %02d of the prompt", i+1)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// TestMultilineEditorHeadKeepsTheLinesAboveTheCaret pins the multiline
+// editor's head as a bounded window — the same contract the /memories editor
+// follows (plan 623): the title, one row naming the lines it left out, the two
+// lines nearest the caret, then the label the page draws above the box. The
+// caret's own line stays the field and every line below it stays in the body.
+func TestMultilineEditorHeadKeepsTheLinesAboveTheCaret(t *testing.T) {
+	text := multilineEditorLines(30)
+	value := []rune(text)
+	p := multilineEditorPanel("Prompt", value, len(value), "esc to cancel", multilineEditorOpts())
+
+	require.Len(t, p.head, 5, "the head is the title, the omitted-lines row, the two lines above the caret and the label")
+	require.Equal(t, "Prompt", stripANSI(p.head[0].text))
+	require.Equal(t, "… 27 more lines above", p.head[1].text)
+	require.Same(t, &panelHintStyle, p.head[1].style, "the omitted-lines row reads as a hint, not as content")
+	require.Equal(t, "line 28 of the prompt", p.head[2].text)
+	require.Equal(t, "line 29 of the prompt", p.head[3].text)
+	require.Equal(t, configEditorLabel, p.head[4].text, "the label stays the last head row, as it was")
+
+	require.NotNil(t, p.field, "the caret's own line is the field")
+	require.Equal(t, "line 30 of the prompt", string(p.field.text))
+	require.Equal(t, len("line 30 of the prompt"), p.field.cursor, "the caret keeps its column inside the line it stands on")
+	require.Len(t, p.body, 1, "the help sentence is the only body row here: no line sits below the caret")
+	require.Equal(t, "Instructions for the model.", p.body[0].text)
+	require.Equal(t, "ctrl+enter to save enter for a new line esc to cancel", p.hint)
+}
+
+// TestMultilineEditorHeadBoundaryCases pins the head window at its edges: an
+// empty value, one line, exactly the capped lines above the caret, one line
+// past the cap, the caret at a line's end, the caret in the middle of the text
+// with lines below it, and a long text whose caret stands far below its start
+// with lines below it as well — the window and the body at once.
+func TestMultilineEditorHeadBoundaryCases(t *testing.T) {
+	cases := []struct {
+		name      string
+		value     string
+		cursor    int
+		wantHead  []string
+		wantField string
+		wantBelow []string
+	}{
+		{
+			name:      "empty value",
+			value:     "",
+			cursor:    0,
+			wantHead:  []string{"Prompt", configEditorLabel},
+			wantField: "",
+			wantBelow: nil,
+		},
+		{
+			name:      "single line",
+			value:     "only line",
+			cursor:    len("only line"),
+			wantHead:  []string{"Prompt", configEditorLabel},
+			wantField: "only line",
+			wantBelow: nil,
+		},
+		{
+			name:      "exactly the capped lines above",
+			value:     "one\ntwo\nthree",
+			cursor:    len("one\ntwo\n"),
+			wantHead:  []string{"Prompt", "one", "two", configEditorLabel},
+			wantField: "three",
+			wantBelow: nil,
+		},
+		{
+			name:      "one line past the cap",
+			value:     "one\ntwo\nthree\nfour",
+			cursor:    len("one\ntwo\nthree\n"),
+			wantHead:  []string{"Prompt", "… 1 more line above", "two", "three", configEditorLabel},
+			wantField: "four",
+			wantBelow: nil,
+		},
+		{
+			name:      "caret at the head of the 20th line of a 30 line text",
+			value:     multilineEditorLines(30),
+			cursor:    strings.Index(multilineEditorLines(30), "line 20 of the prompt"),
+			wantHead:  []string{"Prompt", "… 17 more lines above", "line 18 of the prompt", "line 19 of the prompt", configEditorLabel},
+			wantField: "line 20 of the prompt",
+			wantBelow: strings.Split(multilineEditorLines(30), "\n")[20:],
+		},
+		{
+			name:      "caret at the end of the last line",
+			value:     "one\ntwo\nthree",
+			cursor:    len("one\ntwo\nthree"),
+			wantHead:  []string{"Prompt", "one", "two", configEditorLabel},
+			wantField: "three",
+			wantBelow: nil,
+		},
+		{
+			name:      "caret on a middle line",
+			value:     "one\ntwo\nthree\nfour",
+			cursor:    len("one\ntwo"),
+			wantHead:  []string{"Prompt", "one", configEditorLabel},
+			wantField: "two",
+			wantBelow: []string{"three", "four"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value := []rune(tc.value)
+			p := multilineEditorPanel("Prompt", value, tc.cursor, "esc to cancel", multilineEditorOpts())
+
+			require.Len(t, p.head, len(tc.wantHead), "the head is the title, the windowed lines above the caret and the label")
+			for i, want := range tc.wantHead {
+				require.Equal(t, want, p.head[i].text)
+			}
+			require.NotNil(t, p.field)
+			require.Equal(t, tc.wantField, string(p.field.text))
+			require.Equal(t, tc.cursor-multilineLineStart(value, tc.cursor), p.field.cursor)
+			require.Equal(t, tc.value, string(value), "no case cuts the text the editor saves")
+
+			want := append(append([]string{}, tc.wantBelow...), "Instructions for the model.")
+			got := make([]string, 0, len(p.body))
+			for _, line := range p.body {
+				got = append(got, line.text)
+			}
+			require.Equal(t, want, got, "every line below the caret still rides the body")
+		})
+	}
+}
+
+// TestMultilineEditorLayoutKeepsTheCaretAndHintOnScreen pins the panel the
+// editor lays out: with the head windowed, the caret's row and the footer sit
+// inside the room the terminal gives the panel, the panel's height stops
+// growing with the text, and the body's own window counts the lines below the
+// caret that it left out.
+func TestMultilineEditorLayoutKeepsTheCaretAndHintOnScreen(t *testing.T) {
+	const width, rows = 78, 11
+	for _, tc := range []struct {
+		name          string
+		lines         int
+		caretAt       int
+		wantHead      []string
+		wantCaretRow  int
+		wantCaretText string
+		wantLines     int
+		wantBodyFirst string
+		wantBodyLast  string
+		wantNote      string
+	}{
+		{
+			name:    "caret at the end of a 30 line text",
+			lines:   30,
+			caretAt: -1, // the caret stands at the very end of the text
+			wantHead: []string{"Prompt", "… 27 more lines above", "line 28 of the prompt",
+				"line 29 of the prompt", configEditorLabel},
+			wantCaretRow:  7,
+			wantCaretText: "line 30 of the prompt",
+			wantLines:     13,
+		},
+		{
+			name:    "caret at the end of a 200 line text",
+			lines:   200,
+			caretAt: -1,
+			wantHead: []string{"Prompt", "… 197 more lines above", "line 198 of the prompt",
+				"line 199 of the prompt", configEditorLabel},
+			wantCaretRow:  7,
+			wantCaretText: "line 200 of the prompt",
+			wantLines:     13,
+		},
+		{
+			name:     "caret at the start of a 30 line text",
+			lines:    30,
+			caretAt:  0,
+			wantHead: []string{"Prompt", configEditorLabel},
+			// head 2, the blank row, the bar's three rows and the blank row
+			// above the body put the field's text on row 4.
+			wantCaretRow:  4,
+			wantCaretText: "line 01 of the prompt",
+			wantLines:     11,
+			wantBodyFirst: "line 02 of the prompt",
+			wantBodyLast:  "line 03 of the prompt",
+			wantNote:      "↓ 28 more",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := []rune(multilineEditorLines(tc.lines))
+			cursor := len(value)
+			if tc.caretAt >= 0 {
+				cursor = tc.caretAt
+			}
+			p := multilineEditorPanel("Prompt", value, cursor, "esc to cancel", multilineEditorOpts())
+			require.Len(t, p.head, len(tc.wantHead))
+			for i, want := range tc.wantHead {
+				require.Equal(t, want, p.head[i].text)
+			}
+
+			layout := p.layout(width, rows, 0, true)
+			require.Len(t, layout.lines, tc.wantLines, "the panel's height stops growing with the text")
+			require.Equal(t, tc.wantCaretRow, layout.caretRow, "the caret's row sits right under the bounded head")
+			require.Less(t, layout.caretRow, rows, "the caret's row is inside the room the terminal gives the panel")
+
+			plain := stripANSIAll(layout.lines)
+			require.Contains(t, plain[layout.caretRow], tc.wantCaretText)
+			require.Contains(t, plain[len(plain)-1], "ctrl+enter to save", "the footer stays inside the panel")
+			if tc.wantBodyFirst != "" {
+				require.Contains(t, plain[layout.caretRow+3], tc.wantBodyFirst, "the body window opens on the line below the caret")
+				require.Contains(t, plain[len(plain)-3], tc.wantBodyLast, "and shows the body rows the room holds")
+				require.Equal(t, tc.wantNote, strings.TrimSpace(plain[len(plain)-2]), "the note counts the lines still below")
+			}
+		})
+	}
+}
+
+// TestMultilineEditorKeysKeepTheWholeText drives the real editor: ↑↑↑ moves
+// the caret up three lines and Ctrl+Enter saves — the text handed back is the
+// whole text, byte for byte, whatever the head's window left out of view.
+func TestMultilineEditorKeysKeepTheWholeText(t *testing.T) {
+	text := multilineEditorLines(30)
+	res, err := pickerKeys(t, keyUp+keyUp+keyUp+"\n").InputActions("", text, multilineEditorOpts())
+	require.NoError(t, err)
+	require.True(t, res.OK)
+	require.Equal(t, text, res.Text, "the window folds lines out of view, never out of the saved text")
+}

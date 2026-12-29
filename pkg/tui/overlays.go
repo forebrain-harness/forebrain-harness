@@ -6429,11 +6429,22 @@ func multilineLineEnd(value []rune, cursor int) int {
 	return len(value)
 }
 
+// multilineEditorHeadLineCap is how many finished lines above the caret the
+// multiline editor keeps pinned in its head: the ones nearest the caret. The
+// head is not a scrolling window, so the lines beyond the cap are counted on
+// one row instead of pushing the caret's own line off the screen.
+const multilineEditorHeadLineCap = 2
+
 // multilineEditorPanel lays the multiline editor out: the question in the
 // head, the lines above the caret under it, the caret's line as the field, the
 // lines below as the body, and the keys that answer it. It is the same page
 // chrome, help and key wording as the one-line editor, shared with the /config
-// panel's textarea (plan 350).
+// panel's textarea (plan 350). The head is a bounded window — only the
+// multilineEditorHeadLineCap lines nearest the caret stay pinned, under one
+// row naming the lines it left out — so the caret's line keeps its place on
+// screen whatever the text's length. The window is the head's alone: the body
+// keeps every line below the caret for the layout's own scroll window, and the
+// text the editor hands back is never cut.
 func multilineEditorPanel(title string, value []rune, cursor int, esc string, opts ActionOptions) slashPanel {
 	b := newPanelBuilder()
 	if opts.Chrome != nil {
@@ -6443,9 +6454,19 @@ func multilineEditorPanel(title string, value []rune, cursor int, esc string, op
 	}
 	start := multilineLineStart(value, cursor)
 	if start > 0 {
-		// Every finished line above the caret, the newline that closed the
-		// last of them aside.
-		for _, line := range strings.Split(string(value[:start-1]), "\n") {
+		// The finished lines above the caret, the newline that closed the last
+		// of them aside; only those nearest the caret stay pinned.
+		above := strings.Split(string(value[:start-1]), "\n")
+		if len(above) > multilineEditorHeadLineCap {
+			hidden := len(above) - multilineEditorHeadLineCap
+			b.head = append(b.head, panelLine{
+				lead:  panelIndent,
+				text:  fmt.Sprintf("… %d more line%s above", hidden, pluralSuffix(hidden)),
+				style: &panelHintStyle,
+			})
+			above = above[hidden:]
+		}
+		for _, line := range above {
 			b.subtitle(line)
 		}
 	}
