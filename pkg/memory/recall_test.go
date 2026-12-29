@@ -2000,3 +2000,171 @@ func TestMemoryRecallNarrowRowsKeepEveryRecallSignal(t *testing.T) {
 		t.Fatalf("counts = %+v, want %+v", recall.Counts, want)
 	}
 }
+
+// TestMemoryRecallTruncatedReadKeepsSnapshotLineNumbers holds a budget-cut
+// memories_read to the file's own line numbers: the snapshot keeps the visible
+// head and tail under the numbers they really carry, the marker line stands
+// for no file line, a citation into the tail validates against the text the
+// file holds there, and a citation into what the cut hid stays honest.
+func TestMemoryRecallTruncatedReadKeepsSnapshotLineNumbers(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	fileLines := make([]string, 0, 400)
+	for i := 1; i <= 400; i++ {
+		fileLines = append(fileLines, fmt.Sprintf("realfileline_%d", i))
+	}
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte(strings.Join(fileLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response, err := New(root).Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1, MaxTokens: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(encoded)))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "MEMORY.md", 375, 380, "tail"))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "MEMORY.md", 200, 201, "hidden"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %+v", recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Snapshot == nil {
+		t.Fatalf("entry lost its snapshot: %+v", entry)
+	}
+	numbers := make([]int, 0, len(entry.Snapshot.Lines))
+	for _, line := range entry.Snapshot.Lines {
+		numbers = append(numbers, line.Number)
+		if line.Number < 1 || line.Number > len(fileLines) {
+			t.Fatalf("snapshot line %d names no line of the file", line.Number)
+		}
+		if want := fileLines[line.Number-1]; line.Text != want {
+			t.Fatalf("snapshot line %d = %q, the file holds %q there", line.Number, line.Text, want)
+		}
+		if strings.Contains(line.Text, "omitted") {
+			t.Fatalf("the cut marker must not stand for a file line: %+v", line)
+		}
+	}
+	if len(numbers) != 75+70 || numbers[0] != 1 || numbers[74] != 75 || numbers[75] != 331 || numbers[len(numbers)-1] != 400 {
+		t.Fatalf("snapshot numbers = %d lines, ...%v..., want 75 head lines then the tail from 331", len(numbers), numbers[max(0, len(numbers)-6):])
+	}
+	if strings.Contains(entry.Excerpt, "omitted") {
+		t.Fatalf("excerpt quoted the cut marker: %q", entry.Excerpt)
+	}
+	if len(recall.Cited) != 2 {
+		t.Fatalf("cited = %+v", recall.Cited)
+	}
+	for _, record := range recall.Cited {
+		switch record.Note {
+		case "tail":
+			if !record.Available || record.Window == nil || record.Window.StartLine != 375 || record.Window.EndLine != 380 {
+				t.Fatalf("tail citation = %+v", record)
+			}
+			if record.Window.Lines[0].Text != "realfileline_375" || record.Window.Lines[5].Text != "realfileline_380" {
+				t.Fatalf("tail citation window = %+v", record.Window.Lines)
+			}
+		case "hidden":
+			if record.Available || record.Window != nil || record.UnavailableReason == "" {
+				t.Fatalf("a citation into the omitted range must stay honest: %+v", record)
+			}
+		default:
+			t.Fatalf("unexpected citation record: %+v", record)
+		}
+	}
+
+	// A cut whose very first line is over budget leaves no visible head: the
+	// content opens on the marker line, which must still stand for no file
+	// line, so the visible tail keeps the numbers the file really holds.
+	headless := "extensions/ad_hoc/notes/headless.md"
+	headlessLines := []string{strings.Repeat("x", 60), "shortline", "tail2"}
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, headless)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, headless), []byte(strings.Join(headlessLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	headlessRead, err := New(root).Read(ReadRequest{Path: headless, LineOffset: 1, MaxTokens: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headlessRead.Content != "…line 1 omitted…\nshortline\ntail2\n" || headlessRead.StartLineNumber != 2 {
+		t.Fatalf("head-empty read = %#v", headlessRead)
+	}
+	encoded, err = json.Marshal(headlessRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"`+headless+`"}`, "c2"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c2", string(encoded)))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, headless, 2, 2, "headless tail"))
+
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headlessEntry *RecalledEntry
+	var headlessCitation *CitationRecord
+	for i := range recall.Recalled {
+		if recall.Recalled[i].Path == headless {
+			headlessEntry = &recall.Recalled[i]
+		}
+	}
+	for i := range recall.Cited {
+		if recall.Cited[i].Note == "headless tail" {
+			headlessCitation = &recall.Cited[i]
+		}
+	}
+	if headlessEntry == nil || headlessEntry.Snapshot == nil {
+		t.Fatalf("head-empty read lost its snapshot: %+v", recall.Recalled)
+	}
+	snapshot := headlessEntry.Snapshot.Lines
+	if len(snapshot) != 2 || snapshot[0].Number != 2 || snapshot[0].Text != "shortline" ||
+		snapshot[1].Number != 3 || snapshot[1].Text != "tail2" {
+		t.Fatalf("head-empty snapshot = %+v", snapshot)
+	}
+	if headlessCitation == nil || !headlessCitation.Available || headlessCitation.Window == nil ||
+		headlessCitation.Window.Lines[0].Text != "shortline" {
+		t.Fatalf("head-empty tail citation = %+v", headlessCitation)
+	}
+}
+
+// TestMemoryRecallFullReadSnapshotMatchesFileLines holds an uncut read to the
+// file's own lines: a trailing line break ends the last line instead of
+// inventing an empty one after it.
+func TestMemoryRecallFullReadSnapshotMatchesFileLines(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	root := recallScopeRoot(t, collector.roots, projectKey, false)
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response, err := New(root).Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"MEMORY.md"}`, "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", string(encoded)))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 || recall.Recalled[0].Snapshot == nil {
+		t.Fatalf("recalled = %+v", recall.Recalled)
+	}
+	lines := recall.Recalled[0].Snapshot.Lines
+	if len(lines) != 2 || lines[0].Number != 1 || lines[0].Text != "one" || lines[1].Number != 2 || lines[1].Text != "two" {
+		t.Fatalf("snapshot = %+v", lines)
+	}
+}

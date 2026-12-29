@@ -86,7 +86,7 @@ func TestReadUsesOneIndexedLines(t *testing.T) {
 	}
 }
 
-func TestReadTruncatesTheMiddleByApproximateTokenBudget(t *testing.T) {
+func TestReadTruncatesOnLineBoundariesByApproximateTokenBudget(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte("example output"), 0o644); err != nil {
 		t.Fatal(err)
@@ -95,8 +95,40 @@ func TestReadTruncatesTheMiddleByApproximateTokenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Content != "ex…3 tokens truncated…ut" || !response.Truncated {
+	if response.Content != "…line 1 omitted…\n" || !response.Truncated || response.StartLineNumber != 1 {
 		t.Fatalf("response = %#v", response)
+	}
+}
+
+// TestReadTruncatedLinesStayWhole pins the line-aligned cut: every line the
+// model is shown is a whole file line, the marker stands as a line of its own
+// naming the range it hides, and the visible tail resumes at the file line it
+// really is.
+func TestReadTruncatedLinesStayWhole(t *testing.T) {
+	root := t.TempDir()
+	fileLines := make([]string, 0, 400)
+	for i := 1; i <= 400; i++ {
+		fileLines = append(fileLines, fmt.Sprintf("realfileline_%d", i))
+	}
+	if err := os.WriteFile(filepath.Join(root, "MEMORY.md"), []byte(strings.Join(fileLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response, err := New(root).Read(ReadRequest{Path: "MEMORY.md", LineOffset: 1, MaxTokens: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.Truncated || response.StartLineNumber != 1 {
+		t.Fatalf("response = %#v", response)
+	}
+	want := append(append(append([]string{}, fileLines[:75]...), "…lines 76-330 omitted…"), fileLines[330:]...)
+	got := textLines(response.Content)
+	if len(got) != len(want) {
+		t.Fatalf("content has %d lines, want %d: %q", len(got), len(want), response.Content)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("content line %d = %q, want %q", i+1, got[i], want[i])
+		}
 	}
 }
 
