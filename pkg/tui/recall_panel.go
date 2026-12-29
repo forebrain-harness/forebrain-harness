@@ -50,6 +50,24 @@ const recallMaxExcerptLines = memory.RecallExcerptMaxLines
 // above Cited rather than squeezing both into unreadable columns.
 const recallSplitMinContentWidth = 60
 
+// memoryRecallReadingLine is what the overlay says while the first read of the
+// conversation's recall view is still in flight (plan 629): the read runs off
+// the event loop, so the panel is on screen at once naming what it is waiting
+// for instead of freezing the terminal.
+const memoryRecallReadingLine = "Reading memory recall…"
+
+// memoryRecallErrorNotice is the one sentence the overlay adds when the newest
+// read failed: the figures under it are the last read that worked, kept rather
+// than blanked (plan 629). The reason the read failed stays where it was
+// raised; nothing internal reaches the reader.
+const memoryRecallErrorNotice = "Could not read memory recall."
+
+// memoryRecallReadTimeout bounds one read of the conversation's recall view.
+// The collector reads the session tree's persisted rows, so no read runs without
+// a deadline, and the cancel that comes with it is what the loop uses to abandon
+// a read whose overlay closed or whose conversation left.
+var memoryRecallReadTimeout = 3 * time.Second
+
 // memoryRecallPanelState is the overlay's view state: the collector's answer,
 // the list's row order, the entry open on the detail (-1 on the list) and where
 // the reader scrolled that detail's Source block to.
@@ -60,6 +78,10 @@ type memoryRecallPanelState struct {
 	// sourceTop is the Source block's first body row below its heading, -1
 	// while the block still slides to keep the cited lines on screen.
 	sourceTop int
+	// notice is the fixed sentence the overlay adds while the newest read is
+	// the one that failed: what it shows is then the last read that worked.
+	// Empty once a read succeeds.
+	notice string
 }
 
 // newMemoryRecallPanelState orders the collector's entries the way the overlay
@@ -191,6 +213,61 @@ func (st *memoryRecallPanelState) stepCitation(panel *uiPanel, step int) {
 	st.sourceTop = -1
 }
 
+// replace swaps in a newer read of the same conversation's recall view. The
+// entry open on the detail stays open while the new read still lists it — its
+// citation cursor clamped to the citations that beat the old one, the Source
+// block back to following the cited lines — and an entry the new read no longer
+// lists returns the reader to the list with the cursor on the row nearest the
+// one it sat on. The notice a failed read left goes with it: the figures on
+// screen are this read's.
+func (st *memoryRecallPanelState) replace(recall *memory.MemoryRecall, panel *uiPanel) {
+	if st == nil {
+		return
+	}
+	cursor, detail := 0, st.detail
+	if panel != nil {
+		cursor = panel.cursor
+	}
+	openID := ""
+	if detail >= 0 && detail < len(st.entries) {
+		openID = st.entries[detail].ID
+	}
+	next := newMemoryRecallPanelState(recall)
+	st.recall, st.entries, st.detail, st.sourceTop, st.notice = next.recall, next.entries, -1, -1, ""
+	rows := maxInt(0, len(st.entries)-1)
+	if openID != "" {
+		for i, entry := range st.entries {
+			if entry.ID != openID {
+				continue
+			}
+			st.detail = i
+			if panel != nil {
+				panel.cursor = clampInt(cursor, 0, maxInt(0, len(st.citations(i))-1))
+			}
+			return
+		}
+		// The entry the detail showed is gone: the list it belongs to is this
+		// read's, and the cursor lands on the row nearest the one it sat on.
+		if panel != nil {
+			panel.cursor = clampInt(detail, 0, rows)
+		}
+		return
+	}
+	if panel != nil {
+		panel.cursor = clampInt(cursor, 0, rows)
+	}
+}
+
+// fail keeps what the overlay shows and says the read failed: the figures are
+// the last read that worked rather than a blank page (plan 629). A panel whose
+// first read failed has nothing to keep and states the sentence alone.
+func (st *memoryRecallPanelState) fail() {
+	if st == nil {
+		return
+	}
+	st.notice = memoryRecallErrorNotice
+}
+
 // memoryRecallCursor is the panel's cursor clamped onto the rows on screen.
 func memoryRecallCursor(panel *uiPanel, rows int) int {
 	if panel == nil || rows < 1 {
@@ -266,41 +343,177 @@ func applyMemoryRecallClick(panel *uiPanel, action string) {
 	}
 }
 
-// openMemoryRecallPanel opens the read-only recall overlay the footer's
-// `memories M/N` entry names. The view is re-read from the session when it
-// opens, so the panel and the footer state the same rows; a session with
-// nothing recalled opens nothing, because the footer shows no entry and there
-// would be nothing to show. It is composer state like the peers panel: the
-// transcript keeps streaming above it and its keys are the panel's.
-func openMemoryRecallPanel(renderer *Renderer, state *streamState) {
-	if renderer == nil || state == nil || state.panel != nil || interactiveInputPauseDepth.Load() > 0 {
+// memoryRecallReadMsg delivers one bounded read of the conversation's recall
+// view back to the event loop. It travels the session's own UI notification path
+// — the same hop the approval sink takes — so the read itself never runs on the
+// loop and nothing but the loop touches the state it updates. seq is the
+// generation the read was started for: an answer for a generation the loop has
+// moved past is dropped, so a slow read cannot overwrite a newer view.
+type memoryRecallReadMsg struct {
+	seq       int
+	sessionID string
+	recall    *memory.MemoryRecall
+	err       error
+}
+
+// memoryRecallReads is the conversation's side of that read: the generation the
+// loop is waiting for, whether a read is running, whether a request arrived while
+// it ran, and the cancel that abandons it. Only the event loop touches it.
+type memoryRecallReads struct {
+	seq      int
+	inflight bool
+	again    bool
+	cancel   context.CancelFunc
+}
+
+// requestMemoryRecallRead asks for the conversation's recall view to be read
+// again, off the event loop, and for the answer to be applied when it lands. One
+// bounded read at a time: a request that arrives while one runs is remembered
+// and served the moment that one answers, so a burst of triggers never stacks
+// goroutines. A session with no way back into the loop (the tests' fakes) is
+// read here, bounded by the same deadline, and its answer applied at once.
+func requestMemoryRecallRead(renderer *Renderer, state *streamState) {
+	if renderer == nil || state == nil {
 		return
 	}
 	source, ok := state.session.(MemoryRecallSource)
 	if !ok {
 		return
 	}
-	recall, err := source.MemoryRecall(context.Background(), state.sessionID)
-	if err != nil || recall == nil || recall.Counts.Recalled < 1 {
+	reads := &state.memoryRecallRead
+	if reads.inflight {
+		reads.again = true
 		return
 	}
-	// Opening the overlay re-reads the view, so the entry the reader clicked
-	// states the counts the panel is about to show.
-	renderer.SetMemoryRecallCounts(recall.Counts.Cited, recall.Counts.Recalled)
+	reads.seq++
+	seq, sessionID := reads.seq, state.sessionID
+	notifier, ok := state.session.(interface{ NotifyUIMessage(any) })
+	if !ok {
+		recall, err := readMemoryRecall(source, sessionID)
+		handleMemoryRecallRead(renderer, state, memoryRecallReadMsg{seq: seq, sessionID: sessionID, recall: recall, err: err})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), memoryRecallReadTimeout)
+	reads.inflight, reads.again, reads.cancel = true, false, cancel
+	go func() {
+		defer cancel()
+		recall, err := source.MemoryRecall(ctx, strings.TrimSpace(sessionID))
+		notifier.NotifyUIMessage(memoryRecallReadMsg{seq: seq, sessionID: sessionID, recall: recall, err: err})
+	}()
+}
+
+// readMemoryRecall is the one bounded read of the conversation's recall view a
+// caller on the loop may take itself, for the sessions that have no way back
+// into the loop: the same deadline the background read carries.
+func readMemoryRecall(source MemoryRecallSource, sessionID string) (*memory.MemoryRecall, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), memoryRecallReadTimeout)
+	defer cancel()
+	return source.MemoryRecall(ctx, strings.TrimSpace(sessionID))
+}
+
+// abandonMemoryRecallRead stops the read in flight, if one is running, and makes
+// its answer stale: closing the overlay or leaving the conversation must not
+// leave a read that can still paint. The generation moves on, so whatever the
+// abandoned read still returns is dropped.
+func (s *streamState) abandonMemoryRecallRead() {
+	if s == nil || !s.memoryRecallRead.inflight {
+		return
+	}
+	if s.memoryRecallRead.cancel != nil {
+		s.memoryRecallRead.cancel()
+	}
+	s.memoryRecallRead.inflight, s.memoryRecallRead.again, s.memoryRecallRead.cancel = false, false, nil
+	s.memoryRecallRead.seq++
+}
+
+// handleMemoryRecallRead applies one recall read to the loop's state, reporting
+// false for every other message so the loop's other handlers still see it. The
+// footer and an open overlay take their figures from this one answer: a read
+// that failed keeps the figures on screen and has an open overlay say so, a read
+// of another conversation or of a generation the loop has replaced is dropped,
+// and a read that came back with nothing recalled takes the footer entry away
+// and closes an overlay with nothing to show.
+func handleMemoryRecallRead(renderer *Renderer, state *streamState, m any) bool {
+	msg, ok := m.(memoryRecallReadMsg)
+	if !ok {
+		return false
+	}
+	if state == nil {
+		return true
+	}
+	reads := &state.memoryRecallRead
+	if msg.seq != reads.seq {
+		return true
+	}
+	reads.inflight, reads.cancel = false, nil
+	if renderer == nil || msg.sessionID != state.sessionID {
+		return true
+	}
+	panel := state.panel
+	if panel != nil && panel.kind != memoryRecallPanelKind {
+		panel = nil
+	}
+	switch {
+	case msg.err != nil || msg.recall == nil:
+		if panel != nil {
+			panel.memoryRecall.fail()
+			drawUIPanel(renderer, state)
+		}
+	case msg.recall.Counts.Recalled < 1:
+		renderer.SetMemoryRecallCounts(0, 0)
+		if panel != nil {
+			closeUIPanel(renderer, state)
+		}
+		renderComposerWithState(renderer, state)
+	default:
+		renderer.SetMemoryRecallCounts(msg.recall.Counts.Cited, msg.recall.Counts.Recalled)
+		if panel != nil {
+			panel.memoryRecall.replace(msg.recall, panel)
+			drawUIPanel(renderer, state)
+		} else {
+			renderComposerWithState(renderer, state)
+		}
+	}
+	if reads.again {
+		reads.again = false
+		requestMemoryRecallRead(renderer, state)
+	}
+	return true
+}
+
+// openMemoryRecallPanel opens the read-only recall overlay the footer's
+// `memories M/N` entry names. The view is read again for the conversation it
+// opens on, off the event loop (plan 629): the overlay is on screen at once
+// saying it is reading, and the answer fills it in — or says the read failed. A
+// conversation with nothing recalled opens nothing, because the footer shows no
+// entry and there would be nothing to show. It is composer state like the peers
+// panel: the transcript keeps streaming above it and its keys are the panel's.
+func openMemoryRecallPanel(renderer *Renderer, state *streamState) {
+	if renderer == nil || state == nil || state.panel != nil || interactiveInputPauseDepth.Load() > 0 {
+		return
+	}
+	if _, ok := state.session.(MemoryRecallSource); !ok {
+		return
+	}
 	setUIPanelActive(true)
 	state.panel = &uiPanel{
 		kind:         memoryRecallPanelKind,
 		top:          true,
-		memoryRecall: newMemoryRecallPanelState(recall),
+		memoryRecall: newMemoryRecallPanelState(nil),
 	}
+	// On screen first, saying it is reading, then the read: the reader sees the
+	// overlay at once even when the answer takes its time.
 	drawUIPanel(renderer, state)
+	requestMemoryRecallRead(renderer, state)
 }
 
-// refreshMemoryRecallFooter recomputes the footer's memories entry from the
-// session's own recall view. The collector reads this session tree's persisted
-// rows, so it is asked again exactly when those rows can have changed: a
-// session load, and the start and the end of a turn. A read that fails leaves
-// the entry empty rather than showing a count nobody computed.
+// refreshMemoryRecallFooter paints the footer's memories entry from one bounded
+// read of the session's recall view, before the event loop exists: a resumed
+// conversation's first frame states the figures it opened on (plan 585). A read
+// that failed keeps the figures already on screen — an entry that vanished and
+// came back would read as a fact about the conversation rather than a read that
+// did not land — and a session with no recall view has none. Every read the loop
+// makes runs off it, through requestMemoryRecallRead (plan 629).
 func refreshMemoryRecallFooter(renderer *Renderer, session Session, sessionID string) {
 	if renderer == nil || session == nil {
 		return
@@ -310,9 +523,8 @@ func refreshMemoryRecallFooter(renderer *Renderer, session Session, sessionID st
 		renderer.SetMemoryRecallCounts(0, 0)
 		return
 	}
-	recall, err := source.MemoryRecall(context.Background(), strings.TrimSpace(sessionID))
+	recall, err := readMemoryRecall(source, sessionID)
 	if err != nil || recall == nil {
-		renderer.SetMemoryRecallCounts(0, 0)
 		return
 	}
 	renderer.SetMemoryRecallCounts(recall.Counts.Cited, recall.Counts.Recalled)
@@ -329,8 +541,19 @@ func buildMemoryRecallPanel(b *panelBuilder, panel *uiPanel, width int) {
 		state = panel.memoryRecall
 	}
 	if state == nil || state.recall == nil {
+		// This panel's first read is still in flight, or it is the one that
+		// failed: there are no rows yet, and the panel says which of the two it
+		// is rather than drawing nothing.
+		if state != nil && state.notice != "" {
+			b.text(panelIndent, state.notice, &panelHintStyle)
+		} else {
+			b.text(panelIndent, memoryRecallReadingLine, &panelHintStyle)
+		}
 		b.hint("esc to close")
 		return
+	}
+	if state.notice != "" {
+		b.text(panelIndent, state.notice, &panelHintStyle)
 	}
 	if state.detail >= 0 && state.detail < len(state.entries) {
 		buildMemoryRecallDetail(b, panel, state, width)

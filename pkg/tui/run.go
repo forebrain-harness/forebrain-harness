@@ -418,6 +418,9 @@ func Run(ctx context.Context, opts Options) error {
 		if handlePaidTierNotification(renderer, &state, m) {
 			return
 		}
+		if handleMemoryRecallRead(renderer, &state, m) {
+			return
+		}
 		ev := reducer.Reduce(m)
 		shouldRefreshWorking := false
 		rosterChanged := false
@@ -439,6 +442,11 @@ func Run(ctx context.Context, opts Options) error {
 			shouldRefreshWorking = true
 		case RunEndedMsg:
 			state.refreshAgentRoster(&reducer)
+			// A turn is where this conversation tree's recall rows grow: what
+			// the model read and what it cited are persisted by the time it
+			// ends, so the footer's entry and an open recall overlay are read
+			// again from here, off the loop (plan 629).
+			requestMemoryRecallRead(renderer, &state)
 			rosterChanged = true
 		case SubagentSpawnedMsg:
 			state.refreshAgentRoster(&reducer)
@@ -2205,6 +2213,10 @@ type streamState struct {
 	// it always did.
 	flushNotifications func(ctx context.Context)
 	idleNotifications  func() <-chan struct{}
+	// memoryRecallRead is the one bounded read of this conversation's recall
+	// view that may be in flight (plan 629): the footer's entry and an open
+	// recall overlay take their figures from its answer, applied on this loop.
+	memoryRecallRead memoryRecallReads
 }
 
 // stateRoot returns the per-agent state root (the active agent's workspace
@@ -2373,10 +2385,26 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 	// being left. It is cancelled rather than carried along: it would resume a
 	// conversation the reader is no longer looking at.
 	state.leaveAutoContinue()
+	state.abandonMemoryRecallRead()
+	if state.panel != nil && state.panel.kind == memoryRecallPanelKind {
+		// The recall overlay names the conversation being left: it closes with
+		// it, and a read still running for it cannot paint (plan 629).
+		closeUIPanel(renderer, state)
+	}
+	if renderer != nil {
+		// The footer's memories figures are the conversation's own, read from
+		// its session tree: they leave with it, so the one now on screen never
+		// wears the figures of the one before it — not even while its own read
+		// is still running, and not if that read fails (plan 629).
+		renderer.SetMemoryRecallCounts(0, 0)
+	}
 	state.sessionID = next
 	// The event funnel gates painting on the conversation being looked at,
 	// so the switch has to re-point it together with the surface.
 	state.session.SetViewingSession(next)
+	// The conversation's recall view is its own session tree's: the footer's
+	// entry is read again for the one now on screen (plan 629).
+	requestMemoryRecallRead(renderer, state)
 	syncPlanModeIndicator(renderer, state)
 	// The conversation's runtime follows the conversation: it is bound to its
 	// project's runner here, and the status line — failures and progress —
@@ -6545,10 +6573,6 @@ func refreshSessionFooter(renderer *Renderer, session Session, sessionID string)
 		Directory:       footer.Directory,
 		ModelRowID:      row,
 	})
-	// The footer's memories entry is read from this session tree's persisted
-	// rows, so it moves with them: a session load and the two ends of a turn
-	// are exactly when those rows can have changed (plan 585).
-	refreshMemoryRecallFooter(renderer, session, sessionID)
 	if !modelMoved {
 		return
 	}
@@ -7334,6 +7358,11 @@ func closeUIPanel(renderer *Renderer, state *streamState) {
 		if state.panel.cancelLSP != nil {
 			state.panel.cancelLSP()
 		}
+		if state.panel.kind == memoryRecallPanelKind {
+			// The recall overlay's read dies with it: nothing it still returns
+			// may paint into a panel the reader has closed (plan 629).
+			state.abandonMemoryRecallRead()
+		}
 	}
 	state.panel = nil
 	if renderer != nil {
@@ -7568,9 +7597,13 @@ func recallScrollSource(renderer *Renderer, panel *uiPanel, step int) {
 	st := panel.memoryRecall
 	p := buildUIPanel(panel, "", width)
 	layout := p.layout(maxInt(1, width-viewportRightPadding), slashPanelHeight(termHeightOrDefault())-1, 0, false)
-	top := st.sourceTop
-	if top < 0 {
-		top = layout.sideTop
+	// The pane's position is brought into the layout this key is read against
+	// first: a resize moves where the pane can start, and a key moves the window
+	// from where the reader sees it rather than from a row it can no longer
+	// start at (plan 629).
+	top := layout.sideTop
+	if st.sourceTop >= 0 {
+		top = clampInt(st.sourceTop, 0, layout.sideMaxScroll)
 	}
 	st.sourceTop = clampInt(top+step, 0, layout.sideMaxScroll)
 }

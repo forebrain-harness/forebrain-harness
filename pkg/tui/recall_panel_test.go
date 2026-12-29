@@ -8,11 +8,14 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
@@ -1404,4 +1407,580 @@ func TestMemoryRecallSourceTextStripsControlBytesBeforeMeasuring(t *testing.T) {
 	require.NotContains(t, strings.Join(excerpt.lines, "\n"), "\x1b[31m", "the excerpt's own colour must not reach the terminal")
 	require.NotContains(t, strings.Join(excerpt.lines, "\n"), "\x1b[K", "the excerpt's own erase-to-end-of-row must not reach the terminal")
 	require.Contains(t, strings.Join(recallPlainLines(excerpt), "\n"), "excerpt red alert tailcut")
+}
+
+// recallReadSession is a session whose recall read the test drives by hand: it
+// answers with the view it holds, can hold a read on a gate so the test owns the
+// order of "the read began", "the loop kept running" and "the answer landed",
+// and posts every answer back the way the real session does (plan 629). Reads
+// are counted, so a test can pin that one bounded read at a time runs.
+type recallReadSession struct {
+	*fakeSession
+	mu        sync.Mutex
+	recall    *memory.MemoryRecall
+	err       error
+	gate      chan struct{}
+	reads     int
+	active    int
+	maxActive int
+	ctxs      []context.Context
+	started   chan struct{}
+	sent      chan any
+}
+
+func newRecallReadSession(recall *memory.MemoryRecall) *recallReadSession {
+	return &recallReadSession{
+		fakeSession: &fakeSession{},
+		recall:      recall,
+		started:     make(chan struct{}, 64),
+		sent:        make(chan any, 8),
+	}
+}
+
+// MemoryRecall answers with the view the test set, waiting on the gate while one
+// is set or for the read's own context to end, whichever comes first — what the
+// collector does.
+func (s *recallReadSession) MemoryRecall(ctx context.Context, sessionID string) (*memory.MemoryRecall, error) {
+	_ = sessionID
+	s.mu.Lock()
+	s.reads++
+	s.active++
+	if s.active > s.maxActive {
+		s.maxActive = s.active
+	}
+	s.ctxs = append(s.ctxs, ctx)
+	gate, recall, err := s.gate, s.recall, s.err
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.active--
+		s.mu.Unlock()
+	}()
+	if s.started != nil {
+		s.started <- struct{}{}
+	}
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return recall, err
+}
+
+// maxConcurrentReads is the most reads the session ever had running at once: one
+// bounded read at a time means this never leaves 1 (plan 629).
+func (s *recallReadSession) maxConcurrentReads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.maxActive
+}
+
+// NotifyUIMessage is the way back into the event loop a real session gives a
+// read running off it: the answer waits on sent for the test to hand to the loop.
+func (s *recallReadSession) NotifyUIMessage(msg any) {
+	s.sent <- msg
+}
+
+func (s *recallReadSession) setRecall(recall *memory.MemoryRecall) {
+	s.mu.Lock()
+	s.recall = recall
+	s.mu.Unlock()
+}
+
+func (s *recallReadSession) setErr(err error) {
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
+}
+
+func (s *recallReadSession) setGate(gate chan struct{}) {
+	s.mu.Lock()
+	s.gate = gate
+	s.mu.Unlock()
+}
+
+func (s *recallReadSession) readCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+func (s *recallReadSession) contexts() []context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]context.Context(nil), s.ctxs...)
+}
+
+// recallAwaitStart waits for the session to begin one read.
+func recallAwaitStart(t *testing.T, s *recallReadSession) {
+	t.Helper()
+	select {
+	case <-s.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no recall read began")
+	}
+}
+
+// recallOpenWithoutWaiting opens the recall overlay over the footer screen and
+// reports whether the opening returned without waiting for the read: the overlay
+// must be on screen while its read runs (plan 629).
+func recallOpenWithoutWaiting(t *testing.T, r *Renderer, state *streamState) {
+	t.Helper()
+	opened := make(chan struct{})
+	go func() {
+		openMemoryRecallPanel(r, state)
+		close(opened)
+	}()
+	select {
+	case <-opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("opening the recall overlay waited for the collector read")
+	}
+}
+
+// recallGrownFixture is the same conversation one turn later: one more recalled
+// entry and one more citation of r1.
+func recallGrownFixture() *memory.MemoryRecall {
+	recall := recallTestFixture()
+	recall.Recalled = append(recall.Recalled, memory.RecalledEntry{
+		ID: "r5", Scope: memory.RecallScopeProject, Path: "extra.md",
+		Kind: memory.RecallKindFile, Source: memory.RecallSourceRead, Tokens: 99,
+		FirstSeen: memory.RecallFirstSeen{At: "2026-12-28T10:00:00Z", SessionID: "s-main", Agent: memory.RecallAgentMain},
+	})
+	recall.Cited = append(recall.Cited, memory.CitationRecord{
+		RecalledID: "r1", Path: "memory_summary.md", LineStart: 4, LineEnd: 4,
+		Note: "Prefer small, root-cause patches.", At: "2026-12-28T10:00:00Z",
+		SessionID: "s-main", Agent: memory.RecallAgentMain, Available: true,
+		Window: &memory.CitationWindow{StartLine: 4, EndLine: 4, Lines: []memory.RecallSnapshotLine{
+			{Number: 4, Text: "- Prefer small, root-cause patches."},
+		}},
+	})
+	recall.Counts = memory.RecallCounts{Recalled: 5, Cited: 3, CitedPercent: 60}
+	return recall
+}
+
+// recallPaneMaxScroll is the furthest the recall detail's Source pane can scroll
+// at a terminal size, read from the same layout the renderer paints.
+func recallPaneMaxScroll(panel *uiPanel, width, height int) int {
+	p := buildUIPanel(panel, "", width)
+	return p.layout(maxInt(1, width-viewportRightPadding), slashPanelHeight(height)-1, 0, false).sideMaxScroll
+}
+
+// recallOverlayOffset reads the renderer's overlay scroll offset.
+func recallOverlayOffset(r *Renderer) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.overlayScrollOffset
+}
+
+// recallPaintedOverlay reads the rows the overlay currently paints into the
+// viewport's composer area.
+func recallPaintedOverlay(r *Renderer) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, r.vpBodyHeight)
+	for i := 0; i < r.vpBodyHeight; i++ {
+		out = append(out, stripANSI(r.liveScreenLocked().lineAt(r.vpBodyHeight+1+i)))
+	}
+	return out
+}
+
+// TestMemoryRecallOverlayOpensWithoutWaitingForTheRead pins the read moving off
+// the event loop (plan 629 F10): opening the overlay returns at once, the panel
+// is on screen naming what it is waiting for while the collector is still
+// reading, and the read it starts carries a deadline and a cancel.
+func TestMemoryRecallOverlayOpensWithoutWaitingForTheRead(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	session.setGate(gate)
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	recallOpenWithoutWaiting(t, r, state)
+	recallAwaitStart(t, session)
+	require.NotNil(t, state.panel, "the overlay is on screen while its read runs")
+	require.Equal(t, memoryRecallPanelKind, state.panel.kind)
+	require.Nil(t, state.panel.memoryRecall.recall, "the overlay waits for the read rather than holding a view it never read")
+	reading := strings.Join(recallPlainLines(recallPanelLayout(t, state.panel, 120)), "\n")
+	require.Contains(t, reading, "Reading memory recall…", "the overlay says what it is waiting for")
+	require.Equal(t, memoryRecallCounts{}, r.memoryRecall, "nothing reaches the footer before a read answers")
+
+	ctxs := session.contexts()
+	require.Len(t, ctxs, 1)
+	_, hasDeadline := ctxs[0].Deadline()
+	require.True(t, hasDeadline, "the recall read carries a deadline")
+	require.NotNil(t, ctxs[0].Done(), "the recall read carries a cancel")
+	release()
+}
+
+// TestMemoryRecallOverlayCloseCancelsTheReadInFlight pins the overlay's read
+// dying with it (plan 629 F10): closing the panel cancels the read it started
+// instead of leaving the collector running for a panel nobody is looking at.
+func TestMemoryRecallOverlayCloseCancelsTheReadInFlight(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	opened := make(chan struct{})
+	t.Cleanup(func() {
+		release()
+		<-opened
+	})
+	session.setGate(gate)
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	go func() {
+		openMemoryRecallPanel(r, state)
+		close(opened)
+	}()
+	recallAwaitStart(t, session)
+	ctx := session.contexts()[0]
+	require.NoError(t, ctx.Err())
+	closeUIPanel(r, state)
+	require.Nil(t, state.panel)
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing the recall overlay left its read running")
+	}
+}
+
+// TestMemoryRecallFooterFailureKeepsTheEntry pins the footer's own failed read:
+// the entry the reader saw stays, with the figures it had, rather than vanishing
+// as though the conversation had stopped recalling anything (plan 629 F28).
+func TestMemoryRecallFooterFailureKeepsTheEntry(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := &fakeSession{memoryRecall: recallTestFixture()}
+	refreshMemoryRecallFooter(r, session, "s-main")
+	repaintPeerPanelScreen(r)
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+
+	// The read comes back with nothing: the figures stay.
+	session.memoryRecall = nil
+	refreshMemoryRecallFooter(r, session, "s-main")
+	repaintPeerPanelScreen(r)
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall, "a read that brought nothing back keeps the figures on screen")
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+	require.GreaterOrEqual(t, r.vpMemoriesSpan.row, 0, "the entry the reader clicks is still there")
+
+	// The read errors: the figures stay.
+	broken := newRecallReadSession(nil)
+	broken.setErr(errors.New("collector exploded"))
+	refreshMemoryRecallFooter(r, broken, "s-main")
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall, "a read that failed keeps the figures on screen")
+
+	// The read works and the tree grew: the figures follow it.
+	refreshMemoryRecallFooter(r, newRecallReadSession(recallGrownFixture()), "s-main")
+	require.Equal(t, memoryRecallCounts{Cited: 3, Recalled: 5}, r.memoryRecall)
+}
+
+// TestMemoryRecallResizeClampsTheSourcePane pins a resize moving the pane the
+// reader was scrolled into (plan 629 F30): the first key after the size changed
+// moves the window one row from where it is drawn instead of being spent on a
+// row the pane can no longer start at, and the body's scroll stays inside the
+// layout it is painted in.
+func TestMemoryRecallResizeClampsTheSourcePane(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := newPlanDrawerScreen(t, 120, 24)
+	panel := recallPanelFor(recallLongSourceFixture(20, 8, 9), 0)
+	state := &streamState{panel: panel}
+	panel.memoryRecall.open(panel, 0)
+	for i := 0; i < 40; i++ {
+		recallScrollSource(r, panel, 1)
+	}
+	wide := recallPaneMaxScroll(panel, 120, 24)
+	require.Equal(t, wide, panel.memoryRecall.sourceTop, "the pane stops at the last row it can start at")
+
+	// A taller terminal gives the pane more room, so the row it was scrolled to
+	// is past the end of what the pane can start at.
+	setForcedTermSize(120, 40)
+	tall := recallPaneMaxScroll(panel, 120, 40)
+	require.Less(t, tall, wide)
+	recallScrollSource(r, panel, -1)
+	require.Equal(t, maxInt(0, tall-1), panel.memoryRecall.sourceTop, "↑ moves the pane one row from the row it is drawn at")
+
+	// Below the split threshold the Source is the panel's own body: the body
+	// scrolls, and widening back puts the window inside the new layout.
+	setForcedTermSize(60, 24)
+	drawUIPanel(r, state)
+	for i := 0; i < 12; i++ {
+		r.ViewportScrollOverlay(3)
+	}
+	require.Greater(t, recallOverlayOffset(r), 0, "the stacked detail's body scrolls")
+	setForcedTermSize(120, 24)
+	drawUIPanel(r, state)
+	require.Equal(t, 0, recallOverlayOffset(r), "the body's scroll is clamped to the split layout")
+	painted := strings.Join(recallPaintedOverlay(r), "\n")
+	require.Contains(t, painted, "Cited")
+	require.Contains(t, painted, "Source  lines 8-9", "the split detail lays Cited and Source out again")
+}
+
+// TestMemoryRecallSessionSwitchDropsTheFootersFigures pins the footer's figures
+// belonging to the conversation they were read for (plan 629): a switch leaves
+// them behind, so the conversation now on screen never wears the counts of the
+// one the reader left — not while its own read runs, and not if that read fails.
+func TestMemoryRecallSessionSwitchDropsTheFootersFigures(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall, "the fixture opens on s-main's figures")
+	// The conversation switching in has figures of its own, read for its own
+	// session tree: what the footer must not wear meanwhile is anything of the
+	// conversation the reader left.
+	session := newRecallReadSession(recallGrownFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	switched, _, err := switchStreamSession(context.Background(), state, r, NewTracker(), "s-2")
+	require.NoError(t, err)
+	require.True(t, switched)
+	require.Equal(t, "s-2", state.sessionID)
+	require.Equal(t, memoryRecallCounts{}, r.memoryRecall, "the footer shows no figures until this conversation's own read answers")
+	repaintPeerPanelScreen(r)
+	require.Less(t, r.vpMemoriesSpan.row, 0, "no memories entry for a conversation whose read has not answered")
+}
+
+// recallAwaitAnswer takes the next answer the session posted, failing the test
+// when none arrives: a read that never answers is a defect, not a slow test.
+func recallAwaitAnswer(t *testing.T, s *recallReadSession) memoryRecallReadMsg {
+	t.Helper()
+	select {
+	case msg := <-s.sent:
+		read, ok := msg.(memoryRecallReadMsg)
+		require.True(t, ok, "the read posted %T, want a recall read", msg)
+		return read
+	case <-time.After(3 * time.Second):
+		t.Fatal("the recall read never answered")
+		return memoryRecallReadMsg{}
+	}
+}
+
+// TestMemoryRecallOverlayAnswerFillsThePanel pins the answer reaching the loop:
+// the figures a read answers with are the ones the open overlay and the footer
+// both state, and the line that said the read was running goes with it.
+func TestMemoryRecallOverlayAnswerFillsThePanel(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	gate := make(chan struct{})
+	session.setGate(gate)
+	state := &streamState{session: session, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, r, state)
+	recallAwaitStart(t, session)
+
+	close(gate)
+	msg := recallAwaitAnswer(t, session)
+	require.Equal(t, state.memoryRecallRead.seq, msg.seq, "the answer names the generation the loop is waiting for")
+	require.Equal(t, "s-main", msg.sessionID)
+	require.True(t, handleMemoryRecallRead(r, state, msg), "the loop applies the read it asked for")
+	require.NotNil(t, state.panel.memoryRecall.recall)
+	applied := strings.Join(recallPlainLines(recallPanelLayout(t, state.panel, 120)), "\n")
+	require.Contains(t, applied, "2 cited / 4 recalled")
+	require.NotContains(t, applied, "Reading memory recall…")
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall)
+}
+
+// TestMemoryRecallReadTimeoutAndFailureKeepTheFigures pins the two failure
+// shapes: a read that outruns its deadline says so where the panel opened, and a
+// read that fails after one that worked keeps the figures on screen — the panel
+// kept its rows and said so, the footer kept its entry.
+func TestMemoryRecallReadTimeoutAndFailureKeepTheFigures(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	previous := memoryRecallReadTimeout
+	memoryRecallReadTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { memoryRecallReadTimeout = previous })
+
+	// The read never answers before its deadline.
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	stuck := newRecallReadSession(recallTestFixture())
+	stuck.setGate(make(chan struct{}))
+	state := &streamState{session: stuck, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, r, state)
+	msg := recallAwaitAnswer(t, stuck)
+	require.ErrorIs(t, msg.err, context.DeadlineExceeded, "the read's own deadline ends it")
+	require.True(t, handleMemoryRecallRead(r, state, msg))
+	require.NotNil(t, state.panel, "a read that ran out of time leaves the overlay on screen")
+	timedOut := strings.Join(recallPlainLines(recallPanelLayout(t, state.panel, 120)), "\n")
+	require.Contains(t, timedOut, "Could not read memory recall.")
+	require.NotContains(t, timedOut, "Reading memory recall…", "the overlay stops saying it is reading")
+	require.Equal(t, memoryRecallCounts{}, r.memoryRecall)
+
+	// A read that works, then one that fails: the figures stay and the overlay
+	// says the newest read did not land.
+	memoryRecallReadTimeout = previous
+	r = memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	state = &streamState{session: session, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, r, state)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall)
+	session.setErr(errors.New("collector exploded"))
+	requestMemoryRecallRead(r, state)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, 4, state.panel.memoryRecall.recall.Counts.Recalled, "the last read that worked stays on screen")
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall, "the footer keeps the figures a failed read did not replace")
+	failed := strings.Join(recallPlainLines(recallPanelLayout(t, state.panel, 120)), "\n")
+	require.Contains(t, failed, "Could not read memory recall.")
+	require.Contains(t, failed, "2 cited / 4 recalled")
+
+	// The next read that works clears the notice.
+	session.setErr(nil)
+	requestMemoryRecallRead(r, state)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	cleared := strings.Join(recallPlainLines(recallPanelLayout(t, state.panel, 120)), "\n")
+	require.NotContains(t, cleared, "Could not read memory recall.")
+}
+
+// TestMemoryRecallOverlayRefreshWhileOpen pins the open overlay following the
+// conversation it is showing (plan 629 F30): a read that answers while the panel
+// is open replaces its rows and the footer's figures together, the entry open on
+// the detail stays open on its own row, and an entry the new read no longer
+// lists returns the reader to the list inside the rows this read has.
+func TestMemoryRecallOverlayRefreshWhileOpen(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, r, state)
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	panel := state.panel
+	require.NotNil(t, panel)
+	openIndex := -1
+	for i, entry := range panel.memoryRecall.entries {
+		if entry.ID == "r1" {
+			openIndex = i
+		}
+	}
+	require.GreaterOrEqual(t, openIndex, 0)
+	panel.memoryRecall.open(panel, openIndex)
+	panel.cursor = 1
+	panel.memoryRecall.sourceTop = 4
+
+	// The tree grew. One read at a time: a second request while the first runs
+	// starts no second read, and is served as soon as the first answers.
+	session.setRecall(recallGrownFixture())
+	gate := make(chan struct{})
+	session.setGate(gate)
+	reads := session.readCount()
+	requestMemoryRecallRead(r, state)
+	recallAwaitStart(t, session)
+	requestMemoryRecallRead(r, state)
+	close(gate)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, memoryRecallCounts{Cited: 3, Recalled: 5}, r.memoryRecall)
+	require.Equal(t, 5, panel.memoryRecall.recall.Counts.Recalled)
+	rowsGrown := strings.Join(recallPlainLines(recallPanelLayout(t, panel, 120)), "\n")
+	require.Contains(t, rowsGrown, "Cited 3×", "the detail shows the citations this read knows about")
+	require.Equal(t, 1, panel.cursor, "the citation the reader was on stays selected")
+	require.GreaterOrEqual(t, panel.memoryRecall.detail, 0, "the entry open on the detail stays open")
+	require.Equal(t, "r1", panel.memoryRecall.entries[panel.memoryRecall.detail].ID)
+	require.Equal(t, -1, panel.memoryRecall.sourceTop, "the Source block follows the new read's citations")
+	// The request that arrived while the read ran is served now.
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, reads+2, session.readCount())
+	require.Equal(t, 1, session.maxConcurrentReads(), "one bounded read runs at a time")
+
+	// The entry the detail showed is gone: back to the list, inside this read's
+	// rows.
+	shrunk := recallTestFixture()
+	shrunk.Recalled = shrunk.Recalled[1:2]
+	shrunk.Cited = nil
+	shrunk.Counts = memory.RecallCounts{Recalled: 1, Cited: 0}
+	session.setRecall(shrunk)
+	requestMemoryRecallRead(r, state)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, -1, panel.memoryRecall.detail, "an entry the new read no longer lists returns the reader to the list")
+	require.Len(t, panel.memoryRecall.entries, 1)
+	require.Equal(t, 0, panel.cursor, "the cursor lands inside the rows this read has")
+	require.Equal(t, memoryRecallCounts{Cited: 0, Recalled: 1}, r.memoryRecall, "the footer follows the read that replaced the rows")
+}
+
+// TestMemoryRecallCloseAndStaleAnswersAreDropped pins the generation and the
+// cancel (plan 629 F10): an answer for a generation the loop has moved past or
+// for another conversation never paints, a read that brought nothing recalled
+// opens nothing, and an abandoned read never reopens a closed overlay.
+func TestMemoryRecallCloseAndStaleAnswersAreDropped(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	gate := make(chan struct{})
+	session.setGate(gate)
+	state := &streamState{session: session, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, r, state)
+	recallAwaitStart(t, session)
+
+	closeUIPanel(r, state)
+	require.Nil(t, state.panel)
+	close(gate)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)), "the abandoned answer is consumed")
+	require.Nil(t, state.panel, "an abandoned read never reopens the overlay")
+	require.Equal(t, memoryRecallCounts{}, r.memoryRecall)
+
+	// A generation the loop has moved past, and another conversation's answer,
+	// are both dropped rather than painted.
+	clean := memoryRecallFooterScreen(t, 120, 40)
+	clean.SetMemoryRecallCounts(0, 0)
+	live := newRecallReadSession(recallTestFixture())
+	other := &streamState{session: live, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, clean, other)
+	recallAwaitStart(t, live)
+	require.True(t, handleMemoryRecallRead(clean, other, recallAwaitAnswer(t, live)))
+	seq := other.memoryRecallRead.seq
+	require.True(t, handleMemoryRecallRead(clean, other, memoryRecallReadMsg{seq: seq - 1, sessionID: "s-main", recall: recallGrownFixture()}))
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, clean.memoryRecall, "an answer for a generation the loop moved past is dropped")
+	require.Equal(t, 2, other.panel.memoryRecall.recall.Counts.Cited)
+	require.True(t, handleMemoryRecallRead(clean, other, memoryRecallReadMsg{seq: seq, sessionID: "s-other", recall: recallGrownFixture()}))
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, clean.memoryRecall, "an answer for another conversation is dropped")
+	require.Equal(t, 2, other.panel.memoryRecall.recall.Counts.Cited)
+
+	// A conversation with nothing recalled opens nothing: the overlay the click
+	// opened is taken back down, and the footer carries no entry.
+	empty := memoryRecallFooterScreen(t, 120, 40)
+	empty.SetMemoryRecallCounts(2, 4)
+	nothing := newRecallReadSession(&memory.MemoryRecall{})
+	quiet := &streamState{session: nothing, sessionID: "s-main"}
+	recallOpenWithoutWaiting(t, empty, quiet)
+	recallAwaitStart(t, nothing)
+	require.True(t, handleMemoryRecallRead(empty, quiet, recallAwaitAnswer(t, nothing)))
+	require.Nil(t, quiet.panel, "a conversation with nothing recalled opens nothing")
+	require.Equal(t, memoryRecallCounts{}, empty.memoryRecall)
+}
+
+// TestMemoryRecallSessionSwitchThenFailedReadKeepsNoFigures pins the two halves
+// together (plan 629): the figures leave with the conversation, and a read that
+// fails for the one now on screen keeps nothing rather than resurrecting the
+// previous conversation's numbers.
+func TestMemoryRecallSessionSwitchThenFailedReadKeepsNoFigures(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall, "the fixture opens on s-main's figures")
+	session := newRecallReadSession(recallTestFixture())
+	// The conversation switching in fails its read: a collector error is what the
+	// footer's entry must survive as nothing at all.
+	session.setErr(errors.New("collector exploded"))
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	switched, _, err := switchStreamSession(context.Background(), state, r, NewTracker(), "s-2")
+	require.NoError(t, err)
+	require.True(t, switched)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)), "the failed read is consumed")
+	require.Equal(t, memoryRecallCounts{}, r.memoryRecall, "a failed read leaves no figures, and none from the conversation that left")
+	repaintPeerPanelScreen(r)
+	require.Less(t, r.vpMemoriesSpan.row, 0, "no memories entry while this conversation has no figures")
 }
