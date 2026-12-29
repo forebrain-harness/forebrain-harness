@@ -1,8 +1,8 @@
 # Plan 619: 阶段二整合在隔离工作区执行，杜绝重置后的孤儿写回（F12）
 
 - **Generated and delivered by**: qkey/deepseek-flash@max
-- **Review rounds**: 0
-- **Last review conclusion**: none
+- **Review rounds**: 1
+- **Last review conclusion**: APPROVE (round 1 REVISE → 修订 → 闭环评审 APPROVE)
 
 > **Executor instructions**: 逐步执行本计划，每一步的 Verify 都要看到预期结果再进下一步。遇到 `STOP conditions` 任何一条立即停止，在报告里附上命令与完整输出，不得自行发挥、不得顺手改别的文件/别的符号。不要改 `plans/README.md` 与本计划文件（由 reviewer 维护状态）。不要 `git stash` / `git checkout --` / `git worktree` / `git push` / `git merge`。所有补丁都以「EDIT 块」的形式写在 Steps 里，逐块照抄执行（`replay.py` 可机械回放）。
 >
@@ -20,7 +20,7 @@
 - **Risk**: MED（把 `runStage2` 整趟工作区从活根搬到隔离副本 + 新增一条「变更集发布」写路径（新增/修改/删除三类动作）+ 每条失败路径都要清理临时目录；**不改 SQL 字面量、不改 schema、不改 `jobs.go`/`store.go`**；回归面 = `pkg/memory` 全包（含不在 In scope 的 `instruction_test.go` 里 6 条 `runStage2` 用例与 `TestNotesCapturedDuringConsolidationStayPending`）、`pkg/run` 记忆用例、`pkg/gateway`/`pkg/tui` 的 `Memor` 用例）
 - **Depends on**: `plans/611-memory-reset-extraction-watermark.md`
 - **Category**: bug
-- **Planned at**: commit `7d193fea`（dev，2026-12-28；基线树 `/private/tmp/memory-plans-gen/base/for-619`，= w1-src + 611 最终 9 块；该树**未**含 611 Step 4 用脚本再生的 `pkg/architecture/testdata/sqlite_sql_snapshot.json`，见 `## Maintenance notes`）
+- **Planned at**: commit `7d193fea`（dev，2026-12-28；基线树 `/private/tmp/memory-plans-gen/base/for-619`，= w1-src + 611 最终 9 块 + 611 Step 4 再生的 `pkg/architecture/testdata/sqlite_sql_snapshot.json`（298 语句），因此 `TestSQLiteStatementsUnchanged` 必须绿）
 
 ## Owner decisions
 
@@ -350,7 +350,7 @@ import (
 | `pkg/memory` 整包回归 | `go test -tags fts5 ./pkg/memory -count=1` | `ok  github.com/forebrain-harness/forebrain-harness/pkg/memory` |
 | `pkg/run` 记忆相关用例 | `go test -tags fts5 ./pkg/run -count=1 -run 'Mem'` | `ok  github.com/forebrain-harness/forebrain-harness/pkg/run` |
 | `pkg/gateway` 与 `pkg/tui` 的 `Memor` 用例（两条重置入口的调用方） | `go test -tags fts5 ./pkg/gateway ./pkg/tui -count=1 -run 'Memor'` | 两个包都 `ok` |
-| 架构门禁（除 SQL 快照） | `go test -tags fts5 ./pkg/architecture -count=1 -skip '^TestSQLiteStatementsUnchanged$'` | `ok  github.com/forebrain-harness/forebrain-harness/pkg/architecture` |
+| 架构门禁整包（含 SQL 快照门） | `go test -tags fts5 ./pkg/architecture -count=1` | `ok  github.com/forebrain-harness/forebrain-harness/pkg/architecture`（**不带 skip**：`TestSQLiteStatementsUnchanged` 必须随整包一起绿） |
 | gofmt 核对 | 见下方代码块 `gofmt` | 无输出 |
 | vet | `go vet -tags fts5 ./pkg/memory` | 无输出、退出码 0 |
 | 漂移/收尾 | `git status --porcelain -- pkg/memory/pipeline.go pkg/memory/storage.go pkg/memory/pipeline_test.go pkg/memory/storage_test.go` | 只出现这 4 个文件（提交后为空） |
@@ -427,7 +427,7 @@ grep -c 'prepareMemoryWorkspace(ctx, root.MemoryRoot)' pkg/memory/pipeline.go   
 grep -c 'RunMemoryConsolidation(agentCtx, root' pkg/memory/pipeline.go              # 期望 2（主轮 + 修复轮）
 grep -c 'memoryWorkspaceDiff(ctx, root.MemoryRoot)' pkg/memory/pipeline.go          # 期望 1
 grep -c 'validateConsolidationArtifacts(root.MemoryRoot)' pkg/memory/pipeline.go    # 期望 3（快路径 + 主轮 + 修复轮）
-grep -c 'root.MemoryRoot' pkg/memory/pipeline.go                                    # 期望 5
+grep -c 'root.MemoryRoot' pkg/memory/pipeline.go                                    # 期望 14（基线态；落地后收敛到 5，由 Step 4 守）
 grep -c 'isolatedMemoryWorkspace' pkg/memory/storage.go                             # 期望 0（本计划新增）
 grep -c '^func writeFileAtomic' pkg/memory/storage.go                               # 期望 1
 grep -c 'func syncPhase2WorkspaceInputs' pkg/memory/storage.go                      # 期望 1
@@ -1241,10 +1241,11 @@ Replace:
 
 // TestIsolatedWorkspacePublishAppliesOnlyThePassChanges pins the publish
 // contract: only the paths the copy's own baseline reports as changed are
-// written back, no file the pass never touched is deleted or rewritten, the
-// pass's own diff file never lands in the live root, and a file whose bytes
-// already match is left with its modification time alone — which is what keeps
-// a note captured during the pass pending for the next one.
+// written back, no file the pass never touched is deleted or rewritten, a note
+// captured in the live root after the copy was taken is neither removed nor
+// rewritten, the pass's own diff file never lands in the live root, and a file
+// whose bytes already match is left with its modification time alone — which
+// is what keeps a note captured during the pass pending for the next one.
 func TestIsolatedWorkspacePublishAppliesOnlyThePassChanges(t *testing.T) {
 	ctx := context.Background()
 	live := t.TempDir()
@@ -1294,6 +1295,16 @@ func TestIsolatedWorkspacePublishAppliesOnlyThePassChanges(t *testing.T) {
 	if err := prepareMemoryWorkspace(ctx, workspace.dir); err != nil {
 		t.Fatal(err)
 	}
+	// A note a turn captures in the live root while the pass is running: the
+	// copy never saw it, so it appears in no change set — publishing must
+	// leave it alone instead of mirroring the copy's file list onto the live
+	// root.
+	late := filepath.Join(live, AdHocNotesDir, "2026-12-29T00-00-00-late.md")
+	writeFile(late, "# note\n\ncaptured after the copy was taken\n")
+	lateBefore, err := os.Stat(late)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The pass's own edits, all of them inside the copy.
 	writeFile(filepath.Join(workspace.dir, "MEMORY.md"), "# Memory\n\nnew\n")
 	writeFile(filepath.Join(workspace.dir, "notes", "new.md"), "new note\n")
@@ -1332,6 +1343,13 @@ func TestIsolatedWorkspacePublishAppliesOnlyThePassChanges(t *testing.T) {
 	}
 	if !keptAfter.ModTime().Equal(keptBefore.ModTime()) {
 		t.Fatalf("publish rewrote a file the pass never touched: mtime %v -> %v", keptBefore.ModTime(), keptAfter.ModTime())
+	}
+	lateAfter, err := os.Stat(late)
+	if err != nil {
+		t.Fatalf("publish removed a note the pass never saw: %v", err)
+	}
+	if !lateAfter.ModTime().Equal(lateBefore.ModTime()) || readFile(late) != "# note\n\ncaptured after the copy was taken\n" {
+		t.Fatalf("publish rewrote a note the pass never saw: mtime %v -> %v", lateBefore.ModTime(), lateAfter.ModTime())
 	}
 }
 ```
@@ -1681,14 +1699,14 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
 4. `TestConsolidationInvalidArtifactsPublishNothing`（`pipeline_test.go`）——**失败路径（校验失败）**：`brokenConsolidator` 写出不合规 summary（无 `v1` 头）但返回 `nil` → 断言 `runStage2` 非 nil；活根没有 `MEMORY.md`/`memory_summary.md`；副本已删除；作业行不是 `done`。
 5. `TestCancelledConsolidationPublishesNothing`（`pipeline_test.go`）——**失败路径（ctx 取消）**：`gatedConsolidator` 进入后 `cancel()` 再放行（consolidator 照样写完并返回 `nil`）→ 断言 `runStage2` 非 nil；活根没有 `MEMORY.md`/`memory_summary.md`；副本已删除。
 6. `TestConsolidateWorkspaceIntegratesOnlyTheWorkspace`（`pipeline_test.go`，**既有用例更新**）——把「consolidator 拿到的是活根」换成「拿到的是副本，且副本里读得到全局 scope 那条迁移 note（`probe` 读出 `a note the migration wrote`）」，其余断言（未认领原生 rollout、未 prune stage-1 输出、scope 仍被 prepareScopes 播种 `extensions/ad_hoc/instructions.md`）保持不变。
-7. `TestIsolatedWorkspacePublishAppliesOnlyThePassChanges`（`storage_test.go`）——**发布语义单元（边界 + 失败防护）**：活根先放 `MEMORY.md`、`notes/old.md`、`notes/keep.md` 并 `prepareMemoryWorkspace` 立基线；再写一条基线之后的 pending note（`extensions/ad_hoc/notes/...-pending.md`，在副本里是未跟踪文件）；建副本（`newIsolatedMemoryWorkspace`）+ `prepareMemoryWorkspace(workspace.dir)`；在副本里改 `MEMORY.md`、加 `notes/new.md`、删 `notes/old.md`、写 `phase2_workspace_diff.md`；`publish(ctx)` → 断言：`MEMORY.md` 与 `notes/new.md` 的新内容在活根；`notes/old.md` 被删；`phase2_workspace_diff.md` **不在**活根；pending note 仍在且**mtime 未变**（字节相同不重写 —— 这是「pass 期间写下的 note 仍 pending」的承重条件）；`notes/keep.md` 的 mtime 未变（没被碰过的文件一个都不重写）。
+7. `TestIsolatedWorkspacePublishAppliesOnlyThePassChanges`（`storage_test.go`）——**发布语义单元（边界 + 失败防护）**：活根先放 `MEMORY.md`、`notes/old.md`、`notes/keep.md` 并 `prepareMemoryWorkspace` 立基线；再写一条基线之后的 pending note（`extensions/ad_hoc/notes/...-pending.md`，在副本里是未跟踪文件）；建副本（`newIsolatedMemoryWorkspace`）+ `prepareMemoryWorkspace(workspace.dir)`；**副本建好之后**再往活根写一条 pass 根本看不见的 note（`extensions/ad_hoc/notes/2026-12-29T00-00-00-late.md`）；然后在副本里改 `MEMORY.md`、加 `notes/new.md`、删 `notes/old.md`、写 `phase2_workspace_diff.md`；`publish(ctx)` → 断言：`MEMORY.md` 与 `notes/new.md` 的新内容在活根；`notes/old.md` 被删；`phase2_workspace_diff.md` **不在**活根；pending note 仍在且**mtime 未变**（字节相同不重写 —— 这是「pass 期间写下的 note 仍 pending」的承重条件）；`notes/keep.md` 的 mtime 未变（没被碰过的文件一个都不重写）；**那条副本里根本没有的 late note 仍在活根、内容与 mtime 都没变**（钉住「publish 不做镜像删除」，把副本的文件清单盖到活根上就会把它删掉）。
 
 回归包与预期：
 
 - `go test -tags fts5 ./pkg/memory -count=1` → `ok`（含不在 In scope 的 `instruction_test.go` 全部用例：6 条 `runStage2` 用例与 `TestNotesCapturedDuringConsolidationStayPending`）。
 - `go test -tags fts5 ./pkg/run -count=1 -run 'Mem'` → `ok`（`TestConsolidateMemoryWorkspaceMirrorsTheNowContract` 等）。
 - `go test -tags fts5 ./pkg/gateway ./pkg/tui -count=1 -run 'Memor'` → 两个包 `ok`（两条重置入口的调用方用例）。
-- `go test -tags fts5 ./pkg/architecture -count=1 -skip '^TestSQLiteStatementsUnchanged$'` → `ok`（`TestTestFilesCorrespondToProductionFiles`、`TestFileNamesHaveAtMostTwoUnderscores`、分层/fan-out 门禁等）。**注意 `TestSQLiteStatementsUnchanged`**：本计划不改任何 SQL 字面量，该门的状态完全取决于派发 worktree 里 611 Step 4 是否已再生快照；若它失败且缺失的语句全是 611 的记忆 SQL（不含本计划的任何语句），按 `Maintenance notes` 记录并原样上报（`STOP 6`），**不要**自己跑快照再生脚本。
+- `go test -tags fts5 ./pkg/architecture -count=1`（**不带 skip**）→ `ok`（含 `TestSQLiteStatementsUnchanged` 与 `TestTestFilesCorrespondToProductionFiles`、`TestFileNamesHaveAtMostTwoUnderscores`、分层/fan-out 门禁等）。**`TestSQLiteStatementsUnchanged` 必须绿**：本计划不改任何 SQL 字面量，基线树已含 611 Step 4 再生的快照（298 语句）；若它红就是**真漂移**（worktree 的 SQL 基线没对齐），按 `STOP 6` 原样上报，**不要**自己跑快照再生脚本。
 
 ## Done criteria
 
@@ -1697,7 +1715,7 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
 - [ ] `go test -tags fts5 ./pkg/memory -count=1` → `ok`。
 - [ ] `grep -c '^func TestResetDuringConsolidationLeavesTheClearedRootEmpty' pkg/memory/pipeline_test.go` == 1；`grep -c '^func TestConsolidationRunsInACopyAndPublishesAfterwards' pkg/memory/pipeline_test.go` == 1；`grep -c '^func TestConsolidationFailurePublishesNothingIntoTheLiveRoot' pkg/memory/pipeline_test.go` == 1；`grep -c '^func TestConsolidationInvalidArtifactsPublishNothing' pkg/memory/pipeline_test.go` == 1；`grep -c '^func TestCancelledConsolidationPublishesNothing' pkg/memory/pipeline_test.go` == 1；`grep -c '^func TestIsolatedWorkspacePublishAppliesOnlyThePassChanges' pkg/memory/storage_test.go` == 1。
 - [ ] 生产守卫锚点（Step 4 的 grep 块）：`newIsolatedMemoryWorkspace(root.MemoryRoot)` = 1、`defer workspace.discard()` = 1、`workspace.publish(ctx)` = 1、`RunMemoryConsolidation(agentCtx, isolated` = 2、`RunMemoryConsolidation(agentCtx, root` = 0、`SummaryPath(isolated)` = 1、`validateConsolidationArtifacts(workspace.dir)` = 3、`memoryWorkspaceDiff(ctx, workspace.dir)` = 1、`root.MemoryRoot` = 5、`func newIsolatedMemoryWorkspace` = 1、`func copyMemoryRoot` = 1、`dbx.SQL{` 在 `storage.go`/`pipeline.go` 都是 0。
-- [ ] `go test -tags fts5 ./pkg/run -count=1 -run 'Mem'` → `ok`；`go test -tags fts5 ./pkg/gateway ./pkg/tui -count=1 -run 'Memor'` 两个包 `ok`；`go test -tags fts5 ./pkg/architecture -count=1 -skip '^TestSQLiteStatementsUnchanged$'` → `ok`。
+- [ ] `go test -tags fts5 ./pkg/run -count=1 -run 'Mem'` → `ok`；`go test -tags fts5 ./pkg/gateway ./pkg/tui -count=1 -run 'Memor'` 两个包 `ok`；`go test -tags fts5 ./pkg/architecture -count=1`（**不带 skip**，含 `TestSQLiteStatementsUnchanged`）→ `ok`。
 - [ ] `gofmt -l pkg/memory/pipeline.go pkg/memory/storage.go pkg/memory/pipeline_test.go pkg/memory/storage_test.go` 无输出；`go vet -tags fts5 ./pkg/memory` 无输出、退出码 0。
 - [ ] 零 schema 迁移、零新表/新列、零新持久化状态文件（publish 只写既有记忆文件，副本在系统临时目录且 pass 结束即删）。
 - [ ] 提交（若派发简报要求提交）：Conventional Commits、`git commit -s`、footer `Executed-by: <模型显示名>@<effort>`，只含这 4 个文件；未 push、未 merge。
@@ -1709,15 +1727,15 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
 3. 实现过程中需要修改任何 Out of scope 文件才能让测试变绿 —— 尤其 `pkg/memory/jobs.go`（连 `MarkGlobalPhase2Failed` 的 SQL 拼接缺陷都不要在这里修）、`pkg/memory/store.go`、`pkg/memory/workspace.go`（`prepareMemoryWorkspace`/`memoryWorkspaceDiff`/`validateConsolidationArtifacts`/`resetMemoryWorkspaceBaseline`/`runGit` 必须按现状复用）、`pkg/memory/instruction_test.go`、`pkg/run/memory_llm.go`、`pkg/gateway/memories_api.go`、`pkg/tui/chat_slash.go`。**发现必须改它们 → 停下来报告，不要越界**。
 4. 需要状态库结构变更（加表/加列/改列型/升 schema 版本/加迁移）、需要修改任何 SQL 字面量或再生 `sqlite_sql_snapshot.json`，或架构门禁（`TestSQLiteStatementsUnchanged`、`TestStatementsHaveDialectArms`、`TestEveryDBXSQLArmIsFilled`、`TestStateTablesExistInEveryDialectSchema`、`fanOutBudgets`/分层门禁）要求超出本计划契约；**绝不**私自加列/表或再生快照。
 5. 同一处 Verify 修一次后第二次仍失败；或 Step 1 红态不是 6 条断言红（出现编译失败、某条 PASS、红态缺条、或 `no tests to run`）；或 Step 2 结束时那 6 条就已经绿（说明修复接线没落在 Step 3）。
-6. 回归失败点落在本计划没改动的文件/其它计划负责的文件上 —— 例如 `./pkg/memory` 出现 `instruction_test.go` 的失败（尤其 `TestNotesCapturedDuringConsolidationStayPending`、6 条 `runStage2` 用例）、`./pkg/run` 出现记忆用例之外的失败、`./pkg/architecture` 的 `TestSQLiteStatementsUnchanged` 因 611 未再生的快照而红（缺失语句全是 611 的记忆 SQL）。原样上报完整输出，不修、不回退、不绕过、不自己再生快照。
-7. 隔离副本泄漏或写错位置：`os.MkdirTemp` 被改成建在 `memories/` 目录或 `projects/` 下（会被 `Roots.ListProjectScopes` 当成一个项目 scope）、或临时目录在任一出口没被删（用例 1/2/3/4/5 的 `os.Stat(workspace.MemoryRoot)` 断言就是这一条的门）、或 `publish` 开始做「镜像删除」（删掉副本里没有的活根文件）。任一条出现 → 停止并报告，不要改测试放宽断言。
+6. 回归失败点落在本计划没改动的文件/其它计划负责的文件上 —— 例如 `./pkg/memory` 出现 `instruction_test.go` 的失败（尤其 `TestNotesCapturedDuringConsolidationStayPending`、6 条 `runStage2` 用例）、`./pkg/run` 出现记忆用例之外的失败；以及 `./pkg/architecture` 的 `TestSQLiteStatementsUnchanged` 红 —— 本计划零 SQL 改动、基线树快照已是 298 语句，它红就是**真漂移**（worktree 的 SQL 基线没对齐），原样上报完整输出，不修、不回退、不绕过、不自己再生快照。
+7. 隔离副本泄漏或写错位置：`os.MkdirTemp` 被改成建在 `memories/` 目录或 `projects/` 下（会被 `Roots.ListProjectScopes` 当成一个项目 scope）、或临时目录在任一出口没被删（用例 1/2/3/4/5 的 `os.Stat(workspace.MemoryRoot)` 断言就是这一条的门）、或 `publish` 开始做「镜像删除」（删掉副本里没有的活根文件；用例 7 那条 `late` note 断言就是这条的门）。任一条出现 → 停止并报告，不要改测试放宽断言。
 8. 用例 2 的第二趟断言变红（同一份输入被重复整合，`second.callCount() != 0`）且不是 cooldown 造成的（`TryClaimGlobalPhase2` 看到 `Phase2Cooldown` 时用例会因别的断言缺证据而不成立）—— 说明副本继承的基线与活根不一致，停下来报告。
 
 ## Maintenance notes
 
 - **延迟/资源（本改动的核心权衡）**：每个阶段二 pass 多一次「把该 scope 的记忆根拷进系统临时目录」+ 一次「把变更集拷回活根」的磁盘 I/O。实测一个项目根 124K–216K（本机 `~/.forebrain/workspace/memories` 共 16M/2234 个文件，最大单项目 ~216K），相对一趟几秒到几分钟的模型 run 可忽略；磁盘峰值 = 一个 scope 根的副本（百 KB 级），`defer workspace.discard()` 在任何出口删除（Step 2 的 `discard` 失败只 `slog.Warn`）。**copy 也包含 `.git`**（基线只有一两个 commit，几十 KB）：这是模型看到的工作区与 diff 必须与活根一致的代价。跳过路径（无输入无产物）现在也建一次副本再丢弃 —— 多了上述拷贝，换掉的是这次 pass 原本会做的活根写（`raw_memories.md` 等），净磁盘写更少。
 - **与 611 的交互（reviewer 必查）**：611 的全局纪元门（`globalCandidatesChangedSince`，纳秒）+ 全局重置把重置瞬间记进全局 job 的 `input_watermark` 全部原样保留；本计划把 `syncGlobalPhase2InputsSince(p.Roots, root.MemoryRoot, ...)` 的目标从活根换成副本，**读**项目 scope 候选文件仍是活根（只读），纪元比较一纳秒都没动。全局 `ResetScope` 之后的在飞 pass：job 行被关成 `done` 且 `ownership_token` 清空 → `HeartbeatGlobalPhase2` 返回 `false` → 本计划在 publish 之前的确认把它挡掉，副本丢弃，活根（已被 `Clear`）保持空。项目的 `ResetScope` 直接删行，同理。Stage-1 的游标/水位/`resetStage1` 一行不改。
-- **行为变化（诚实记录，Owner decisions 第 8 条）**：跳过路径（`!hasInput && !hasExtensionInput && !artifacts`）不再把 `raw_memories.md` / `promotion_candidates.md` 写进活根，也不在活根 prune 过期 `rollout_summaries/*.md` 与 >7 天的 extension resource。这些文件是生成输入/housekeeping，不是用户记忆；下一个真正发布的 pass 会用 `syncPhase2WorkspaceInputs` 补做清理。用户可读的 `MEMORY.md`/`memory_summary.md`/note 不受影响。
+- **行为变化（诚实记录，Owner decisions 第 8 条）**：跳过路径（`!hasInput && !hasExtensionInput && !artifacts`）不再把 `raw_memories.md` / `promotion_candidates.md` 写进活根，也不在活根 prune 过期 `rollout_summaries/*.md` 与 >7 天的 extension resource。这些文件是生成输入/housekeeping，不是用户记忆；下一个真正发布的 pass 会用 `syncPhase2WorkspaceInputs` 补做清理。用户可读的 `MEMORY.md`/`memory_summary.md`/note 不受影响。另一处同类变化：`prepareMemoryWorkspace(ctx, root.MemoryRoot)` 换成 `os.MkdirAll` 之后，它在活根上顺带 `removeWorkspaceDiff(root)` 的动作不再发生在每趟开场，所以升级前某次失败 pass 遗留在活根的 `phase2_workspace_diff.md` 会一直留到下一次**成功发布**的 pass（`resetMemoryWorkspaceBaseline` 里 `removeWorkspaceDiff`）才被清掉；它是个隐藏的生成文件、而且被 `memoryWorkspaceDiff` 明确排除（不进 Status/Diff，也不进本 pass 的变更集），影响只是活根里多一个不可见文件，不碰也不藏用户记忆。
 - **残余窗口**：所有权确认 → publish 之间（毫秒级）落地的重置仍可能被写回，随后 `MarkGlobalPhase2Succeeded` 返回 `owned=false`，本计划只 `slog.Warn("memory consolidation published after its scope was reset", ...)`。不做回滚：此时无法区分「重置的 `Clear` 在我的 publish 之前还是之后」，回滚式删除会误删用户刚写下的 note。彻底关闭这个窗口需要 `Clear` 与 publish 之间的一把锁（跨进程/跨 surface，`pkg/memory/control.go` + `pkg/gateway` + `pkg/tui` 都要改），**刻意延后**。
 - **publish 不是事务**：中途失败时已发布的文件留在活根（每个文件都是原子替换，不会半截）；活根基线只在 publish 完整成功后才重立，所以下一趟的 diff 仍覆盖没落地的部分，模型会再整合一次。失败原因走既有 `fail("failed_workspace_commit", err)`（与今天 `resetMemoryWorkspaceBaseline` 失败同一个 reason）。**已发布的输入文件**（`raw_memories.md` 等）与模型未认的 `rollout_path:`（仍指向活的状态根）与今天一致。
 - **并发**：pass 期间用户在活根新写的 note 不在副本的变更集里 → publish 不碰它（`memoryWorkspaceDiff` 的活根 diff 仍会看到它，下一趟整合）；副本里被模型改写的 note 的 mtime 会变成发布时刻（晚于 snapshot），因此下一趟仍 pending（与今天模型直接写活根的行为一致）。`publish` 只读副本的 git 状态、只写活根变更的文件，不加锁；两个 scope 的 pass 并行互不影响（各自副本 + 各自根）。
@@ -1729,7 +1747,9 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
 
 ## 评审记录
 
-### 起草 dry-run 自验（作者实跑）
+### 起草 dry-run 自验（作者实跑，第 0 轮）
+
+> 本节是**第 0 轮定稿**时的实跑记录。第 1 轮评审后的修订（基线树已再生 SQLite 快照 298 语句、`TestSQLiteStatementsUnchanged` 必须随整包绿、Step 0 的 `root.MemoryRoot` 期望值改成 14、用例 7 补 `late` note 断言）以紧随其后的 `### 修订记录（第 1 轮评审后）` 为准 —— 本节里「基线树不含 611 快照 / 架构门带 `-skip` / 用例 7 缺镜像删除断言」的叙述已被取代。
 
 - **基线树与副本**：基线 `/private/tmp/memory-plans-gen/base/for-619`（= w1-src + 611 最终 9 块，`git` 元数据干净）。作者在副本 `/private/tmp/memory-plans-gen/mech-619`（`python3 /tmp/memory-plans-gen/mktree.py /tmp/memory-plans-gen/mech-619 --from-tree /private/tmp/memory-plans-gen/base/for-619 --go`）上先写探针（= Step 1 的 6 条用例）实跑红态，再写生产代码实跑绿态，最后用**计划定稿的 22 个补丁块**在干净副本上做机械回放复验（红态副本 + 绿态副本 + mutation 副本；全部在 `/tmp/memory-plans-gen/` 下，按磁盘纪律验证完已删；下文行号是**回放副本**上的实测值）。
 - **完整回放命令**：`python3 /tmp/memory-plans-gen/replay.py --plan plans/619-memory-reset-phase2-isolation.md --tree <副本> --list-blocks` → 22 块（1–7 `pipeline_test.go`、8–9 `storage.go`、10–11 `storage_test.go`、12–22 `pipeline.go`）；`--upto-block 7` 红态、全量绿态见下。另外作者用脚本从基线树按这 22 块逐块重建，结果与自己实写的 4 个文件**逐字节一致**（`ok reconstruct` 4 行）。
@@ -1744,7 +1764,7 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
   - 焦点 7 条：`-v -run "$MEM619"` → 退出码 0、`^--- PASS:` = **7**、`^--- FAIL:` = 0、`no tests to run` = 0（含 Step 2 才出现的 `TestIsolatedWorkspacePublishAppliesOnlyThePassChanges`）。
   - `go test -tags fts5 ./pkg/memory -count=1` → `ok  github.com/forebrain-harness/forebrain-harness/pkg/memory`（回放副本上 14.8s；含 **未改** 的 `instruction_test.go` 6 条 `runStage2` 用例与 `TestNotesCapturedDuringConsolidationStayPending`、611 的 7 条重置用例）。
   - `go test -tags fts5 ./pkg/run -count=1 -run 'Mem'` → `ok  .../pkg/run`（2.3s）；`go test -tags fts5 ./pkg/gateway ./pkg/tui -count=1 -run 'Memor'` → 两个包都 `ok`（1.4s / 3.0s，两条重置入口的调用方用例）。
-  - `go test -tags fts5 ./pkg/architecture -count=1 -skip '^TestSQLiteStatementsUnchanged$'` → `ok  .../pkg/architecture`（4.5s）。**`TestSQLiteStatementsUnchanged` 在作者副本上红**：`295 snapshotted, 298 found`，缺失语句全是 611 的记忆 SQL（`DELETE FROM fb_memory_jobs WHERE agent_id=? AND kind=?`、`INSERT INTO fb_memory_stage1_outputs(...) VALUES(?,?,?,?,'','',NULL,?,?)`、`SELECT COALESCE(MAX(id),0) FROM fb_messages ...`、stage1 计数/重置列表等）—— 原因是基线树 `for-619` 由 611 的回放块构成、**不含** 611 Step 4 用脚本再生的快照文件；`go run ./scripts/sqlite-sql-snapshot -out /tmp/...` 实测写 `298 statements`，与本计划改动无关（本计划未增删任何 SQL 字面量）。派发 worktree 若已按 611 Step 4 再生过快照，该门应为绿。
+  - `go test -tags fts5 ./pkg/architecture -count=1 -skip '^TestSQLiteStatementsUnchanged$'` → `ok  .../pkg/architecture`（4.5s）。**（已作废，见修订记录 CR619-03：现在是整包不带 `-skip`，`TestSQLiteStatementsUnchanged` 必须绿）** `TestSQLiteStatementsUnchanged` 当时在作者副本上红：`295 snapshotted, 298 found`，缺失语句全是 611 的记忆 SQL（`DELETE FROM fb_memory_jobs WHERE agent_id=? AND kind=?`、`INSERT INTO fb_memory_stage1_outputs(...) VALUES(?,?,?,?,'','',NULL,?,?)`、`SELECT COALESCE(MAX(id),0) FROM fb_messages ...`、stage1 计数/重置列表等）—— 原因是当时基线树 `for-619` 由 611 的回放块构成、**不含** 611 Step 4 用脚本再生的快照文件；`go run ./scripts/sqlite-sql-snapshot -out /tmp/...` 实测写 `298 statements`，与本计划改动无关（本计划未增删任何 SQL 字面量）。
   - `gofmt -l` 四个文件无输出；`go vet -tags fts5 ./pkg/memory` 无输出、退出码 0。
 - **反证（mutation，在 `/tmp` 副本上逐个改坏再恢复）**：
   1. 删掉 publish 之前那次所有权确认（`owned, err := p.Store.HeartbeatGlobalPhase2(ctx, scope, claim.OwnershipToken)` 那 7 行）→ `TestResetDuringConsolidationLeavesTheClearedRootEmpty` 变红：`the pass the reset interrupted returned <nil>, want a lost-ownership error`（同一条用例里随后的活根断言也会红，先撞上这条）。证明「确认在 publish 之前」是承重守卫。
@@ -1754,6 +1774,24 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
   - helper 签名实读：`newTestStore`/`insertMemoryThread`/`testRoots`/`UpsertStage1Output(Stage1Output{...})`/`markerConsolidator`/`recordingConsolidator`/`phase2CooldownSeconds`/`JobKindConsolidate`/`jobStatusDone` 全部是 `pkg/memory` 包内既有符号（作者逐条读过签名）；`appcfg.MemoriesConfig{MaxRawMemoriesForConsolidation: 256, MaxUnusedDays: 30}` 与 `instruction_test.go` 既有用法一致。
   - fake/触发前置真实：`stage2Fixture` 经 `UpsertStage1Output` 插一条非空载荷行（`memStage1Phase2InputSQL` 要求 `memory_mode=ThreadMemoryEnabled` + `TRIM(raw_memory)<>''`）+ 会话行，`SelectStage1ForPhase2` 因此能选到它（用例 2 断言 `markerConsolidator` 被调用 1 次即为证）；`Clear` 后根目录仍在（`ClearRootContents` 会 `MkdirAll`），所以红态里模型的 `os.WriteFile` 真能落到活根（实测写出 `LATE-WRITEBACK-MARKER`）。
   - 默认值不顶掉被测对象：用例 1/5 用通道（`entered`/`resume`）把「重置发生在 consolidator 之内」钉死，不靠 sleep；用例 2 第二趟刻意把 job 的 `finished_at` 拨出 6 小时 cooldown 再跑，确保第二趟**真的**被认领（否则 0 次调用是 cooldown 造成的假绿）；用例 3/4 不断言 `status=error`/`last_error`（`MarkGlobalPhase2Failed` 的既有 SQL 缺陷会让它永远停在 `running`，作者已用探针确认 `updated=false err=near "ownership_token": syntax error`）。
-- **未跑项及原因**：`./pkg/memory` 之外的全仓 `./...` 全量（耗时与磁盘纪律；本计划只碰 `pkg/memory`，已跑 `./pkg/run -run Mem`、`./pkg/gateway ./pkg/tui -run Memor`、`./pkg/architecture`）；`TestSQLiteStatementsUnchanged` 的正向绿态（基线树缺 611 Step 4 的快照，见上）；Windows/真实 macOS 图形界面的真机重置交互（本计划全在 `pkg/memory` 内，无 UI 改动，接口只有 Go 层）；真实模型会话（consolidator 全部用 fake；真实 `RunMemoryConsolidation` 只读 `root.MemoryRoot` 做 confine，行为由 `pkg/run` 既有用例与本次 `-run Mem` 覆盖）。
+- **未跑项及原因**：`./pkg/memory` 之外的全仓 `./...` 全量（耗时与磁盘纪律；本计划只碰 `pkg/memory`，已跑 `./pkg/run -run Mem`、`./pkg/gateway ./pkg/tui -run Memor`、`./pkg/architecture`）；`TestSQLiteStatementsUnchanged` 的正向绿态（第 0 轮时基线树缺 611 的时刻快照 —— 第 1 轮修订时基线树已再生 298 语句，整包架构门已在 `### 修订记录（第 1 轮评审后）` 实跑绿）；Windows/真实 macOS 图形界面的真机重置交互（本计划全在 `pkg/memory` 内，无 UI 改动，接口只有 Go 层）；真实模型会话（consolidator 全部用 fake；真实 `RunMemoryConsolidation` 只读 `root.MemoryRoot` 做 confine，行为由 `pkg/run` 既有用例与本次 `-run Mem` 覆盖）。
 
-（后续冷读评审记录由 reviewer/advisor 追加）
+### 修订记录（第 1 轮评审后）
+
+评审结论：**REVISE（1 MAJOR + 3 MINOR）**。四条逐条修法与实测如下（全部在新 `/tmp` 树 `/private/tmp/memory-plans-gen/r619`（+ 红态副本 `r619-red`，`mktree.py --from-tree base/for-619 --go`）上复验，验证完已删；基线树 `base/for-619` 此时已由主控再生 `sqlite_sql_snapshot.json` = 298 语句）。
+
+- **CR619-01（MAJOR，Step 0 期望值写错）**：Step 0 的 `grep -c 'root.MemoryRoot' pkg/memory/pipeline.go` 期望值从 `5` 改成 **`14`**（基线态实测 14，命中 `pipeline.go` 的 130,133,475,494,499,516,528,532,539,568,602,615,621,643），并在注释里写明「落地后收敛到 5，由 Step 4 守」；Step 4 与 Done criteria 的最终态 `root.MemoryRoot` = 5 **不动**（作者在 22 块回放树上复测 = 5）。作者在新基线上把 Step 0 的 19 条 grep 全部重跑，实测依次为 **1, 1, 2, 1, 3, 14, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 4** —— 与改后的期望逐条一致（第 6 条就是本项；其余 18 条与第 0 轮一致）。
+- **CR619-02（MINOR，publish「不镜像删除」契约无测试钉住）**：块 11 的 `TestIsolatedWorkspacePublishAppliesOnlyThePassChanges` 补一条**副本建好之后才落到活根**的 note（`extensions/ad_hoc/notes/2026-12-29T00-00-00-late.md`，副本里根本没有它），publish 后断言它**仍在活根、内容与 mtime 都没变**（`publish removed a note the pass never saw` / `publish rewrote a note the pass never saw`）；原有的 `...-pending.md`（副本内有、字节相同）继续钉「相同字节不重写」，`notes/keep.md` 继续钉「没碰过的文件不重写」。同步改了：该测试的 doc comment、Test plan 第 7 条、STOP 7 的「镜像删除」子句（指向这条 `late` note 断言）。**测试函数数不变**：`storage_test.go` 的 `^func Test` 仍是 3（2 既有 + 块 11 那 1 条），`MEM619` 仍 7 条。在回放树上实跑镜像删除 mutation（`publish` 末尾加「把副本里没有的活根文件删掉」的 `filepath.WalkDir`）→ 该用例红：`storage_test.go:182: publish removed a note the pass never saw: stat /private/tmp/.../extensions/ad_hoc/notes/2026-12-29T00-00-00-late.md: no such file or directory`；恢复后 `--- PASS: TestIsolatedWorkspacePublishAppliesOnlyThePassChanges`。
+- **CR619-03（MINOR，快照可绿但计划仍 skip SQL 门）**：基线树快照已是 298 语句，全文改成「`TestSQLiteStatementsUnchanged` 必须绿、红就是真漂移」：(1) Status 的 `Planned at` 叙述改为「基线树已含 611 Step 4 再生的 `sqlite_sql_snapshot.json`（298 语句），因此 `TestSQLiteStatementsUnchanged` 必须绿」；(2) `## Commands you will need` 表格那行改成「架构门禁整包（含 SQL 快照门）`go test -tags fts5 ./pkg/architecture -count=1`」，去掉 `-skip`；(3) Test plan 与 Done criteria 的同一条命令同步去 `-skip`，并把「取决于 611 Step 4 是否已再生」改为「若它红就是真漂移 → `STOP 6`」；(4) `STOP 6` 的「611 未再生快照」子句改写为「本计划零 SQL 改动、快照已是 298 语句，它红就是真漂移」，编号与全文 STOP 引用保持闭合（引用仍为 1/2/3/5/6）。`### 起草 dry-run 自验（作者实跑，第 0 轮）` 开头加了一行取代说明（第 0 轮那段「295 snapshotted, 298 found」是当时的记录）。实测：22 块回放树上 `go test -tags fts5 ./pkg/architecture -count=1`（**不带 skip**）→ `ok  github.com/forebrain-harness/forebrain-harness/pkg/architecture 2.817s`。
+- **CR619-04（MINOR，行为变化说明）**：`## Maintenance notes` 的「行为变化」条目补一句：`prepareMemoryWorkspace(ctx, root.MemoryRoot)` 换成 `os.MkdirAll` 之后，它在活根上顺带 `removeWorkspaceDiff(root)` 的动作不再发生在每趟开场 —— 升级前某次失败 pass 遗留在活根的 `phase2_workspace_diff.md` 会留到下一次**成功发布**的 pass（`resetMemoryWorkspaceBaseline` 里的 `removeWorkspaceDiff`）才清；该文件被 `memoryWorkspaceDiff` 明确排除（不进 Status/Diff、不进变更集），影响只是活根里多一个不可见文件。不改代码。
+
+修订后的机械复验（全部在 `/tmp` 回放副本上实跑）：
+
+- **块清单**：`replay.py --list-blocks` = **22 块**（1–7 `pipeline_test.go`、8–9 `storage.go`、10–11 `storage_test.go`、12–22 `pipeline.go`），目标 ⊆ 4 个 In scope 文件；`K_red = 7`、`K_total = 22` 未变；块序未动，仅块 11 的 `Replace` 内容加了 `late` note 与两条断言（其它 21 块逐字未改）。
+- **红态（干净树 `--upto-block 7`）**：`go test -tags fts5 ./pkg/memory -count=1 -v -run "$MEM619RED"` → **exit 1、`^--- FAIL:` = 6、`^--- PASS:` = 0、`build failed` 0、`no tests to run` 0**；失败者仍是 `TestConsolidateWorkspaceIntegratesOnlyTheWorkspace`、`TestResetDuringConsolidationLeavesTheClearedRootEmpty`、`TestConsolidationRunsInACopyAndPublishesAfterwards`、`TestConsolidationFailurePublishesNothingIntoTheLiveRoot`、`TestConsolidationInvalidArtifactsPublishNothing`、`TestCancelledConsolidationPublishesNothing`。
+- **绿态（全量 22 块）**：`MEM619` → exit 0、`^--- PASS:` = **7**、`^--- FAIL:` = 0、`no tests to run` = 0；`go test -tags fts5 ./pkg/memory -count=1` → `ok  .../pkg/memory`（8.9s）；`go test -tags fts5 ./pkg/architecture -count=1`（含 SQL 门）→ `ok  .../pkg/architecture`（2.8s）；`gofmt -l` 四个文件无输出；`go vet -tags fts5 ./pkg/memory` 无输出、退出码 0。
+- **mutation 复验（2 条）**：(1) 镜像删除（见 CR619-02）→ 用例 7 红，恢复后绿；(2) 抽回归得旧 mutation 一条：删掉 publish 前那次所有权确认 → `pipeline_test.go:1858: the pass the reset interrupted returned <nil>, want a lost-ownership error`（`TestResetDuringConsolidationLeavesTheClearedRootEmpty` 红），恢复后 `cmp` 逐字节一致、焦点 7 条重新 7 PASS。
+- **Done criteria 计数复核（回放树上实跑）**：`root.MemoryRoot` = 5、`validateConsolidationArtifacts(workspace.dir)` = 3、`RunMemoryConsolidation(agentCtx, isolated` = 2、`RunMemoryConsolidation(agentCtx, root` = 0、`newIsolatedMemoryWorkspace(root.MemoryRoot)` = 1、`defer workspace.discard()` = 1、`workspace.publish(ctx)` = 1、`SummaryPath(isolated)` = 1、`memoryWorkspaceDiff(ctx, workspace.dir)` = 1；`storage_test.go` 的 `^func Test` = 3、`late.md` = 1。
+
+（后续冷读评审记录 / 闭环复核由 reviewer/advisor 追加）
+- **第 1 轮评审闭环（同一评审员）**：`VERDICT: APPROVE`，**CR619-01..04 全部 CLOSED**。实跑：Step 0 19 条 grep `1,1,2,1,3,14,0,1,1,1,1,1,1,1,1,1,0,2,4` 全中（`root.MemoryRoot` 基线 14、落地 5）；块 11 `late.md` 断言生效（镜像删除 mutation → `storage_test.go:182 publish removed a note the pass never saw` 红，恢复后 7 PASS）；`--upto-block 7` 红 6 FAIL/0 PASS、全量 22 块绿 `MEM619` 7 PASS、`./pkg/memory` ok(10.0s)、`./pkg/architecture` 整包（不带 skip，含 `TestSQLiteStatementsUnchanged`）ok(3.2s)、`gofmt` 空、`go vet` exit 0；删发布前所有权确认 mutation → `pipeline_test.go:1858 the pass the reset interrupted returned <nil>, want a lost-ownership error` 红；Done 计数（`root.MemoryRoot`=5、`RunMemoryConsolidation(agentCtx, isolated`=2、`validateConsolidationArtifacts(workspace.dir)`=3、`memoryWorkspaceDiff(ctx, workspace.dir)`=1 等）全对；仅 4 个 In scope 文件变更；STOP 1–8 闭合、无 `/Users/` 硬编码执行命令。未跑项：`./pkg/run -run Mem`、`./pkg/gateway ./pkg/tui -run Memor`、Step 2 中间态复跑（上一轮已过、块 8–11 未变）、Windows/Linux 真机、真实模型会话。

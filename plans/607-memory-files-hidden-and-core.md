@@ -1,8 +1,8 @@
 # Plan 607: 统一记忆文件隐藏段判定并让 List 的 Core 与身份判定同源（F09 + F13 + F46）
 
 - **Generated and delivered by**: qoqo/DeepSeek-Flash@max
-- **Review rounds**: 1
-- **Last review conclusion**: APPROVE
+- **Review rounds**: 2
+- **Last review conclusion**: APPROVE (cross-plan CR607-08 / 607×610 合并树回归：修订后 focused 闭环评审 APPROVE)
 
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving on. If
@@ -29,8 +29,8 @@
 
 ## Owner decisions（本计划已定死的契约，不给执行器留二选一）
 
-1. **一个隐藏谓词，逐段判定**：`memoryHiddenEntry(rel string) bool` 改为按 `/` 逐段检查，**任一非空段以 `.` 开头即隐藏**（`.` 段同样以 `.` 开头，所以 `./MEMORY.md` 仍被拒）。`resolveMemoryFilePath` 与 `isMemoryFile` 两处统一调用它，不再各写一份判断。
-2. **保持 `./MEMORY.md` 的既有拒绝行为（plan 587 钉住）**：已实读确认 `pkg/home.ValidateArchiveRelPath("./MEMORY.md")` **不拒绝**（`NormalizeForSecurity` 把 `./` 归一成 `MEMORY.md` 并放行），`"./MEMORY.md"` 之所以返回 `ErrMemoryFilePath` 是因为 `resolveMemoryFilePath` 把**原始 `rel`** 传给 `memoryHiddenEntry`，首段 `"."` 以 `.` 开头被当隐藏。逐段规则里 `.` 段仍命中 `strings.HasPrefix(segment, ".")`，所以 `TestMemoryFileServiceDeleteRefusesCoreFile` 的 `Delete("./MEMORY.md") == ErrMemoryFilePath` 与 `pkg/gateway` 的 `./MEMORY.md` 删除计数（`deleted:0`）都保持原样；**不要为了「美化」在别处额外清洗路径**。
+1. **一个隐藏谓词，逐段判定，只放行「首段之外的字面 `.` 段」**（跨计划复核 CR607-08 定死的契约）：`memoryHiddenEntry(rel string) bool` 改为按 `/` 逐段检查（先把 `\` 归一为 `/`），**首段以 `.` 开头即隐藏**（`./MEMORY.md` 继续被拒），**任一段是长度 > 1 的点开头名即隐藏**（`.git`、`.secret`、`.dot-note.md`、`..`，任何深度），**唯一放行的是下标 > 0 的字面单点段 `"."`**（当前目录的 no-op 段，路径清洗会折掉，例如 `notes/./dot.md`、`extensions/./ad_hoc/notes/normal.md` 不隐藏）。`resolveMemoryFilePath` 与 `isMemoryFile` 两处统一调用它，不再各写一份判断。与老实现的差异只在「中间的单个 `.` 段」：老谓词只截首段，`notes/./dot.md` 首段是 `notes` 被放行、`./MEMORY.md` 首段 `.` 被拒；把 `"."` 段一律判隐藏会让网关写文件端点把 `notes/./dot.md` 从 200 变成 400。这条规则同时满足两端既有契约：计划 610 新增的 `TestMemoriesFileWriteEchoesCleanedPath`（`pkg/gateway/memories_api_test.go`，不在本计划 Scope）钉 `PUT /api/memories/file?scope=global&path=notes/./dot.md` → **200** 且回显清洗后的 `notes/dot.md`；计划 587 钉 `./MEMORY.md` 仍返回 `ErrMemoryFilePath`（gateway `deleted:0`）。
+2. **保持 `./MEMORY.md` 的既有拒绝行为（plan 587 钉住）**：已实读确认 `pkg/home.ValidateArchiveRelPath("./MEMORY.md")` **不拒绝**（`NormalizeForSecurity` 把 `./` 归一成 `MEMORY.md` 并放行），`"./MEMORY.md"` 之所以返回 `ErrMemoryFilePath` 是因为 `resolveMemoryFilePath` 把**原始 `rel`** 传给 `memoryHiddenEntry`，首段 `"."` 以 `.` 开头被当隐藏。新规则里首段 `.` 仍命中（`segment == "."` 的放行只对 `index > 0` 生效），所以 `TestMemoryFileServiceDeleteRefusesCoreFile` 的 `Delete("./MEMORY.md") == ErrMemoryFilePath` 与 `pkg/gateway` 的 `./MEMORY.md` 删除计数（`deleted:0`）都保持原样；**不要为了「美化」在别处额外清洗路径**。反方向的 `notes/./dot.md` 则由 `filepath.Join`/`path.Clean` 自己折成 `notes/dot.md`（`resolveMemoryFilePath` 与 `Read` 返回的 `Path` 都是清洗后的形式），这是既有的、被网关端点回显契约钉住的行为。
 3. **不改内部路径约定与兄弟边界**：`NormalizeMemoryPath` / `resolveMemoryPath`（`pkg/memory/recall.go`，计划 605 负责）不改；`Backend`（`pkg/memory/backend.go`）不改；`List` 的 `Core` 只改 `collectMemoryFiles` 的取值来源，**不改** UI/后端批量勾选核心文件后跳过的行为、也不改 gateway `ok:true` 顶层契约（`pkg/gateway/memories_api.go` 与任何前端都不在 In scope）。
 
 ## Why this matters
@@ -160,7 +160,8 @@
   }
   ```
 - 文件顶部 `coreMemoryFiles`（`files.go:28-31`）= `{"MEMORY.md": true, "memory_summary.md": true}`；常量 `extensionsDir = "extensions"`、`rolloutSummariesDir = "rollout_summaries"`（`pkg/memory/storage.go:16-17`）；`AdHocNotesDir = "extensions/ad_hoc/notes"`（`pkg/memory/backend.go:609`）。
-- 路径守卫事实（实读 `pkg/home/pathguard.go`）：`ValidateArchiveRelPath`（`:36-52`）先 `NormalizeForSecurity`（`pathCleanKeepRelative`，`:237-245` 用 `pathLikeClean` 丢掉 `.` 段）再判空/前导 `/`/`ContainsTraversal`；`"./MEMORY.md"` 会归一成 `"MEMORY.md"` 通过；它在 `resolveMemoryFilePath` 被拒的唯一原因就是原始 `rel` 首段 `"."` 命中 `memoryHiddenEntry`（现有测试 `files_test.go:231` 钉住 `Delete("./MEMORY.md") == ErrMemoryFilePath`）。
+- 路径守卫事实（实读 `pkg/home/pathguard.go`）：`ValidateArchiveRelPath`（`:36-52`）先 `NormalizeForSecurity`（`pathCleanKeepRelative`，`:237-245` 用 `pathLikeClean` 丢掉 `.` 段）再判空/前导 `/`/`ContainsTraversal`；`"./MEMORY.md"` 会归一成 `"MEMORY.md"` 通过（`notes/./dot.md` 同样归一成 `notes/dot.md` 通过）；`"./MEMORY.md"` 在 `resolveMemoryFilePath` 被拒的唯一原因就是原始 `rel` 首段 `"."` 命中 `memoryHiddenEntry`（现有测试 `files_test.go:231` 钉住 `Delete("./MEMORY.md") == ErrMemoryFilePath`）。
+- 网关写文件端点契约（实读 `pkg/gateway/memories_api.go:376-406` `handleMemoriesFileWrite`，`pkg/gateway` 不在本计划 Scope）：把查询参数 `path` 原样交给 `memory.FileService.Write`，成功时 200 + `{"ok":true,"path":...}`（基线树回显**原始** `rel`，计划 610 改为回显清洗后的路径）；`notes/./dot.md` 经 `ValidateArchiveRelPath` 通过后由 `filepath.Join` 折成 `notes/dot.md`，而 `./MEMORY.md` 必须先被 `memoryHiddenEntry` 拒掉（否则端点会把 `./MEMORY.md` 当 `MEMORY.md` 写入口径返回 200）。计划 610 的 `TestMemoriesFileWriteEchoesCleanedPath` 钉住 `notes/./dot.md` → 200 + 回显 `notes/dot.md`，因此谓词不得把中间的字面 `.` 段判成隐藏。
 - `pkg/memory/files_test.go` 既有夹具（实读，不改）：
   - `:16` `func memoryFilesScope(t *testing.T) FileScope` —— `Root{MemoryRoot: t.TempDir(), StateRoot: t.TempDir()}` + `FileScope{Root: root, Name: "global"}`，并 `os.MkdirAll(root.MemoryRoot, 0o755)`。
   - `:23` `func memoryFilesWrite(t *testing.T, scope FileScope, rel, content string)` —— 建父目录并写文件（无 mtime 参数）。
@@ -248,7 +249,7 @@ grep -rnE 'TestMemoryFileServiceListCoreMatchesFileIdentity|TestMemoryFileServic
 
 两个 EDIT 块，只改 `pkg/memory/files_test.go`（不加 import）：
 
-**块 1** —— 接在 `TestMemoryFileServiceListSkipsHiddenEntries` 之后追加两个测试：嵌套隐藏路径的管理面拒绝（F13）+ 隐藏谓词与 `isMemoryFile`/`NormalizeMemoryPath` 的一致（F09）：
+**块 1** —— 接在 `TestMemoryFileServiceListSkipsHiddenEntries` 之后追加两个测试：嵌套隐藏路径的管理面拒绝（F13）+ 隐藏谓词与 `isMemoryFile`/`NormalizeMemoryPath` 的一致（F09），外加「首段之外的单个 `.` 段放行」的服务级与谓词级断言（CR607-08：`notes/./dot.md` 写成功并落在 `notes/dot.md`、`./MEMORY.md` 仍 `ErrMemoryFilePath`）：
 
 <!-- EDIT pkg/memory/files_test.go -->
 Find:
@@ -307,13 +308,30 @@ func TestMemoryFileServiceRefusesNestedHiddenPaths(t *testing.T) {
 	require.NoError(t, svc.Write(scope, "extensions/ad_hoc/notes/normal.md", []byte("updated note")))
 	require.NoError(t, svc.Delete(scope, "extensions/ad_hoc/notes/normal.md"))
 	require.NoFileExists(t, filepath.Join(scope.Root.MemoryRoot, "extensions", "ad_hoc", "notes", "normal.md"))
+
+	// A single "." below the first segment is the current-directory no-op that
+	// path cleaning folds away, not a hidden name: the write lands on the
+	// cleaned file the gateway echoes back (notes/./dot.md → notes/dot.md),
+	// while a leading "./" spelling is still refused as a path.
+	require.NoError(t, svc.Write(scope, "notes/./dot.md", []byte("dotted")))
+	readBack, err := svc.Read(scope, "notes/./dot.md")
+	require.NoError(t, err)
+	require.Equal(t, "notes/dot.md", readBack.Path)
+	require.Equal(t, "dotted", readBack.Content)
+	raw, readErr := os.ReadFile(filepath.Join(scope.Root.MemoryRoot, "notes", "dot.md"))
+	require.NoError(t, readErr)
+	require.Equal(t, "dotted", string(raw))
+	_, err = svc.Read(scope, "./MEMORY.md")
+	require.ErrorIs(t, err, ErrMemoryFilePath)
+	require.ErrorIs(t, svc.Write(scope, "./MEMORY.md", []byte("x")), ErrMemoryFilePath)
 }
 
 // TestMemoryHiddenEntryCoversEverySegment pins the one hidden predicate and
 // the memory-file predicate built on it: a dot-prefixed segment anywhere in a
 // memory path is hidden, so the recall path map refuses it and a generic
 // read_file of it never enters the ledger. The Windows backslash spelling of
-// the same path is judged the same way.
+// the same path is judged the same way, while a lone "." below the first
+// segment is the current-directory no-op path cleaning folds away.
 func TestMemoryHiddenEntryCoversEverySegment(t *testing.T) {
 	for _, rel := range []string{
 		".git",
@@ -337,6 +355,19 @@ func TestMemoryHiddenEntryCoversEverySegment(t *testing.T) {
 		require.False(t, memoryHiddenEntry(rel), rel)
 		require.True(t, isMemoryFile(rel), rel)
 	}
+	// A lone "." below the first segment is the current-directory no-op that
+	// path cleaning folds away, so it is not a hidden name: the gateway echoes
+	// the cleaned path its write landed on (notes/./dot.md → notes/dot.md).
+	// Only the memory-file whitelist decides whether such a path is memory —
+	// extensions/./ad_hoc/notes/normal.md is, notes/./dot.md is not.
+	for _, rel := range []string{
+		"notes/./dot.md",
+		"extensions/./ad_hoc/notes/normal.md",
+	} {
+		require.False(t, memoryHiddenEntry(rel), rel)
+	}
+	require.True(t, isMemoryFile("extensions/./ad_hoc/notes/normal.md"))
+	require.False(t, isMemoryFile("notes/./dot.md"))
 
 	roots, err := ResolveRootsForAgent(t.TempDir())
 	require.NoError(t, err)
@@ -410,9 +441,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -run
 ```
 
 预期：`exit=1`；`grep -c '^--- FAIL:'` → `3`；`no tests to run` → `0`；日志里三行失败为（作者实跑原文见评审记录）：
-- `--- FAIL: TestMemoryFileServiceRefusesNestedHiddenPaths`，失败关键字 `Expected error with "path must stay inside the memory root" in chain but got nil`（`svc.Read` 隐藏路径竟返回 nil error）；
-- `--- FAIL: TestMemoryHiddenEntryCoversEverySegment`，失败关键字 `Should be true`（`memoryHiddenEntry("extensions/.secret/hidden.md")` 为 false）；
-- `--- FAIL: TestMemoryFileServiceListCoreMatchesFileIdentity`，失败关键字 `Not equal`（`cores` 里 `alias.md:false`）。
+- `files_test.go:298` → `--- FAIL: TestMemoryFileServiceRefusesNestedHiddenPaths`，失败关键字 `Expected error with "path must stay inside the memory root" in chain but got nil`（`svc.Read` 隐藏路径竟返回 nil error）；
+- `files_test.go:347` → `--- FAIL: TestMemoryHiddenEntryCoversEverySegment`，失败关键字 `Should be true`（`memoryHiddenEntry("extensions/.secret/hidden.md")` 为 false）；
+- `files_test.go:454` → `--- FAIL: TestMemoryFileServiceListCoreMatchesFileIdentity`，失败关键字 `Not equal`（`cores` 里 `alias.md:false`）。
 
 若出现 `build failed` / `[no tests to run]` 或失败数量不是 3 → STOP 5。
 
@@ -420,7 +451,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -run
 
 两个 EDIT 块，只改 `pkg/memory/files.go`。
 
-**块 3** —— `memoryHiddenEntry` 改为逐段判定（`resolveMemoryFilePath` 与 `isMemoryFile` 共用；`collectMemoryFiles` 传单个 `d.Name()` 时行为不变）：
+**块 3** —— `memoryHiddenEntry` 改为逐段判定（`resolveMemoryFilePath` 与 `isMemoryFile` 共用；`collectMemoryFiles` 传单个 `d.Name()` 时行为不变）：首段以 `.` 开头、或任一段是长度 > 1 的点开头名（`.git`、`.secret`、`..`）即隐藏；**唯一放行的是下标 > 0 的字面单点段 `"."`**（当前目录 no-op，路径清洗折成 `notes/dot.md`——`## Owner decisions` 第 1 条的 CR607-08 契约，计划 610 的网关回显测试与 587 的 `./MEMORY.md` 拒绝同时成立）：
 
 <!-- EDIT pkg/memory/files.go -->
 Find:
@@ -444,7 +475,7 @@ func memoryHiddenEntry(rel string) bool {
 Replace:
 ```go
 // memoryHiddenEntry reports whether a memory-root-relative path names a hidden
-// entry — any path segment beginning with a dot, at any depth.
+// entry — a path segment beginning with a dot, at any depth.
 //
 // A memory root is a git repository by design (pkg/memory/workspace.go), so its
 // `.git` bookkeeping lives inside the root yet is not memory, and a memory
@@ -452,15 +483,23 @@ Replace:
 // walker in pkg/memory/backend.go skips every dot-prefixed entry under the
 // root; the rule is stated once here so every surface's listing and path
 // resolution cannot drift from it. Every segment is examined: one hidden
-// segment makes the whole path hidden, and a "." segment (the "./MEMORY.md"
-// spelling) is hidden too. A backslash is treated as a separator the way
-// pkg/home's path guard treats it on every platform, so the Windows spelling
-// of a hidden path (extensions\.git\config) is judged like the slash one.
+// segment makes the whole path hidden, and a leading "." segment (the
+// "./MEMORY.md" spelling the file service has always refused) is hidden too. A
+// lone "." below the first segment is the current-directory no-op that path
+// cleaning folds away — the gateway echoes the cleaned path — so only a real
+// dot-prefixed name (".git", ".secret", "..") is hidden. A backslash is
+// treated as a separator the way pkg/home's path guard treats it on every
+// platform, so the Windows spelling of a hidden path
+// (extensions\.git\config) is judged like the slash one.
 func memoryHiddenEntry(rel string) bool {
-	for _, segment := range strings.Split(strings.ReplaceAll(rel, "\\", "/"), "/") {
-		if strings.HasPrefix(segment, ".") {
-			return true
+	for index, segment := range strings.Split(strings.ReplaceAll(rel, "\\", "/"), "/") {
+		if !strings.HasPrefix(segment, ".") {
+			continue
 		}
+		if segment == "." && index > 0 {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -614,8 +653,8 @@ Replace:
 
 | 测试 | 覆盖 |
 |---|---|
-| `TestMemoryFileServiceRefusesNestedHiddenPaths`（新） | 缺陷回归 F13 + 边界：`extensions/.secret/hidden.md`、`extensions/ad_hoc/notes/.dot-note.md`、`extensions/subrepo/.git/config` 造真实文件后，`List` 不含它们（总数为 2：`MEMORY.md` 与 `extensions/ad_hoc/notes/normal.md`），`Read`/`Write`/`Delete` 均返回 `ErrMemoryFilePath` 且文件内容/存在性不变；正常文件 `extensions/ad_hoc/notes/normal.md` 的 Read（内容正确）/Write/Delete 照旧成功（Write 覆盖后 Delete 移除）。 |
-| `TestMemoryHiddenEntryCoversEverySegment`（新） | 缺陷回归 F13/F09 + 边界：`memoryHiddenEntry` 对 `.git`、`.git/config`、三段嵌套点项、`./MEMORY.md` 与反斜杠拼写 `extensions\\.secret\\hidden.md`、`extensions\\.git\\config` 为 true（后两条只在谓词表驱动里测，不写进真实文件系统 `hidden` slice——POSIX 上反斜杠是合法文件名字符），对 `MEMORY.md`/`memory_summary.md`/正常笔记/rollout recap 为 false；`isMemoryFile` 与之一致（隐藏路径 false、白名单路径 true）；`NormalizeMemoryPath(roots, projectKey, "extensions/.secret/x.md")` → `ok=false` 且 `scope`/`path` 为空。 |
+| `TestMemoryFileServiceRefusesNestedHiddenPaths`（新） | 缺陷回归 F13 + 边界：`extensions/.secret/hidden.md`、`extensions/ad_hoc/notes/.dot-note.md`、`extensions/subrepo/.git/config` 造真实文件后，`List` 不含它们（总数为 2：`MEMORY.md` 与 `extensions/ad_hoc/notes/normal.md`），`Read`/`Write`/`Delete` 均返回 `ErrMemoryFilePath` 且文件内容/存在性不变；正常文件 `extensions/ad_hoc/notes/normal.md` 的 Read（内容正确）/Write/Delete 照旧成功（Write 覆盖后 Delete 移除）。**跨计划 CR607-08 契约的服务级断言**：`Write(scope, "notes/./dot.md", "dotted")` 成功、`Read(scope, "notes/./dot.md")` 回 `Path == "notes/dot.md"` 与内容 `dotted`、磁盘上文件确实落在 `notes/dot.md`（网关写文件端点回显清洗后路径的根）；同一测试末尾 `Read("./MEMORY.md")`/`Write("./MEMORY.md")` 仍为 `ErrMemoryFilePath`（587 拒绝行为与网关 `deleted:0` 的根）。 |
+| `TestMemoryHiddenEntryCoversEverySegment`（新） | 缺陷回归 F13/F09 + 边界：`memoryHiddenEntry` 对 `.git`、`.git/config`、三段嵌套点项、`./MEMORY.md` 与反斜杠拼写 `extensions\\.secret\\hidden.md`、`extensions\\.git\\config` 为 true（后两条只在谓词表驱动里测，不写进真实文件系统 `hidden` slice——POSIX 上反斜杠是合法文件名字符），对 `MEMORY.md`/`memory_summary.md`/正常笔记/rollout recap 为 false；`isMemoryFile` 与之一致（隐藏路径 false、白名单路径 true）；非隐藏表另加两条「中间单个 `.` 段」向量 `notes/./dot.md`、`extensions/./ad_hoc/notes/normal.md` 断言 `memoryHiddenEntry == false`，并断言 `isMemoryFile("extensions/./ad_hoc/notes/normal.md") == true`、`isMemoryFile("notes/./dot.md") == false`（记忆文件白名单只看前缀，`notes/` 本就不在名单里）；`NormalizeMemoryPath(roots, projectKey, "extensions/.secret/x.md")` → `ok=false` 且 `scope`/`path` 为空。 |
 | `TestMemoryFileServiceListCoreMatchesFileIdentity`（新） | 缺陷回归 F46：`os.Link(MEMORY.md, alias.md)` 后 `List` 的 `Core` 映射为 `{MEMORY.md: true, alias.md: true, notes/plain.md: false}`；`Read("alias.md").Core == true`；`Delete("alias.md") == ErrMemoryFileCore`。 |
 | `TestMemoryFileServiceListSkipsHiddenEntries`、`TestMemoryFileServiceDeleteRefusesCoreFile`、`TestMemoryFileServiceReadGuards`、`TestMemoryFileServiceWriteRejectsTraversalHiddenSymlink`（既有，不改） | 回归：首段 `.git/config` 拒绝、`./MEMORY.md` 仍 `ErrMemoryFilePath`、硬链接拒绝删除、符号链接/遍历/过大文件守卫不变。 |
 
@@ -630,7 +669,7 @@ Replace:
 - [ ] `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -count=1` → `ok 	github.com/forebrain-harness/forebrain-harness/pkg/memory`。
 - [ ] `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -run 'Memories' -count=1 -v > /tmp/mem_files_gateway.log 2>&1; echo $?` → `0`，且 `grep -c '^--- PASS:' /tmp/mem_files_gateway.log` → `18`、`grep -c '^--- FAIL:' /tmp/mem_files_gateway.log` → `0`。
 - [ ] `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1` → `ok`（若 worktree 的 `pkg/gateway/dist` 仅 `.gitkeep`，按 `Commands you will need` 的 dist 说明处理后复跑，并在报告写明）。
-- [ ] `grep -c 'func coreFileInfos' pkg/memory/files.go` → `1`；`grep -c 'func isCoreFileInfo' pkg/memory/files.go` → `1`；`grep -c 'isCoreFileInfo(coreInfos, info)' pkg/memory/files.go` → `1`；`grep -c 'Core:      coreMemoryFiles\[rel\]' pkg/memory/files.go` → `0`；`grep -c 'strings.IndexByte(rel' pkg/memory/files.go` → `0`；`grep -c 'if rel == "" || memoryHiddenEntry(rel)' pkg/memory/files.go` → `1`；`grep -Fc 'strings.ReplaceAll(rel, "\\", "/")' pkg/memory/files.go` → `1`；`grep -Fc '"extensions\\.secret\\hidden.md"' pkg/memory/files_test.go` → `1`。
+- [ ] `grep -c 'func coreFileInfos' pkg/memory/files.go` → `1`；`grep -c 'func isCoreFileInfo' pkg/memory/files.go` → `1`；`grep -c 'isCoreFileInfo(coreInfos, info)' pkg/memory/files.go` → `1`；`grep -c 'Core:      coreMemoryFiles\[rel\]' pkg/memory/files.go` → `0`；`grep -c 'strings.IndexByte(rel' pkg/memory/files.go` → `0`；`grep -c 'if rel == "" || memoryHiddenEntry(rel)' pkg/memory/files.go` → `1`；`grep -Fc 'strings.ReplaceAll(rel, "\\", "/")' pkg/memory/files.go` → `1`；`grep -Fc '"extensions\\.secret\\hidden.md"' pkg/memory/files_test.go` → `1`；`grep -c 'func memoryHiddenEntry' pkg/memory/files.go` → `1`（谓词只有一个实现）；`grep -c 'memoryHiddenEntry(' pkg/memory/files.go` → `4`（1 处定义 + 3 处调用：`isMemoryFile`、`resolveMemoryFilePath`、`collectMemoryFiles`）；`grep -c 'segment == "." && index > 0' pkg/memory/files.go` → `1`（只放行首段之外的字面 `.` 段，CR607-08 契约）；`grep -Fc 'require.NoError(t, svc.Write(scope, "notes/./dot.md", []byte("dotted")))' pkg/memory/files_test.go` → `1`；`grep -Fc 'require.True(t, isMemoryFile("extensions/./ad_hoc/notes/normal.md"))' pkg/memory/files_test.go` → `1`；`grep -Fc 'require.False(t, isMemoryFile("notes/./dot.md"))' pkg/memory/files_test.go` → `1`。
 - [ ] `git status --porcelain -- pkg/memory/files.go pkg/memory/files_test.go` 只列出这两个路径（改动/已提交后为空）；`git diff --name-only 7d193fea -- pkg/memory/backend.go pkg/memory/instruction.go pkg/memory/turn_reads.go pkg/memory/turn_reads_test.go pkg/gateway editors` → **空**（未碰这些 Out of scope 路径）。注意：含 Excerpt 修复的树里 `pkg/memory/recall.go`、`pkg/memory/recall_test.go`、`pkg/tui/recall_panel.go`、`pkg/tui/recall_panel_test.go`、`frontend/src/lib/memoryRecall.ts`、`frontend/src/components/chat/MemoryRecallPopover.test.ts` 以及 `plans/README.md` 的未提交/前置改动会让全仓 `git status` 非空——**预期、不判红、不要动**；从 `7d193fea` 切出的干净 worktree 里这些文件则无差异，同样不判红。
 - [ ] 逻辑提交（Conventional Commits，`-s` + `Executed-by:` footer），未 push。
 
@@ -647,9 +686,9 @@ Replace:
 ## Maintenance notes
 
 - **延迟/资源**：`collectMemoryFiles` 每次列表在 WalkDir 前多做 0–2 次 `Lstat`（核心文件固定两个名），零每文件开销；`memoryHiddenEntry` 从一次 `IndexByte` 变为一次 `strings.ReplaceAll` + `strings.Split`（每路径 1–5 段，线性、可忽略级别，与路径长度同阶）；无新增 I/O、无 goroutine/连接、无存储增长。
-- **健壮性**：`memoryHiddenEntry` 对空串返回 false（`strings.Split("", "/")` 得 `[""]`，不以 `.` 开头），与旧行为一致；`..` 段也以 `.` 开头而判隐藏，但 `resolveMemoryFilePath` 的 `ValidateArchiveRelPath` 已先拒遍历，`NormalizeMemoryPath` 侧（605 后）先 `path.Clean` 再归一，不会因 `..` 误判；`isMemoryFile` 先判空串（旧实现空串落 default 返回 false，新实现同结果）；`os.SameFile` 比较的是 `os.FileInfo`，`coreFileInfos` 对不存在的核心文件静默跳过（与旧 `isCoreFile` 的 `err == nil` 分支等价），不会因核心文件缺失报错。
+- **健壮性**：`memoryHiddenEntry` 对空串返回 false（`strings.Split("", "/")` 得 `[""]`，不以 `.` 开头），与旧行为一致；`..` 段以 `.` 开头、长度 2，仍判隐藏（`resolveMemoryFilePath` 的 `ValidateArchiveRelPath` 已先拒遍历，`NormalizeMemoryPath` 侧（605 后）先 `path.Clean` 再归一，不会因 `..` 误判）；唯一放行的点开头段是**下标 > 0 的字面单点段 `"."`**（当前目录 no-op，`filepath.Join`/`path.Clean` 会折掉它，例如 `notes/./dot.md` → `notes/dot.md`），首段 `.`（`./MEMORY.md`）与任何长度 > 1 的点开头名（`.git`、`.secret`、`..`）仍然隐藏——这两侧边界分别被计划 587 的 `Delete("./MEMORY.md") == ErrMemoryFilePath` + 网关 `deleted:0`（`pkg/gateway/memories_api_test.go`）与计划 610 的 `TestMemoriesFileWriteEchoesCleanedPath`（`notes/./dot.md` → 200 + 回显 `notes/dot.md`）钉住，合并树上必须同时绿；`isMemoryFile` 先判空串（旧实现空串落 default 返回 false，新实现同结果）；`os.SameFile` 比较的是 `os.FileInfo`，`coreFileInfos` 对不存在的核心文件静默跳过（与旧 `isCoreFile` 的 `err == nil` 分支等价），不会因核心文件缺失报错。
 - **跨平台**：`resolveMemoryFilePath` 的输入 `rel` **不保证**是 slash 形式——它只做 `strings.TrimSpace`，Windows 调用方可能传 `extensions\.git\config` 这种反斜杠拼写，而 `pkg/home/pathguard.go:14,37` 在三平台都把 `\` 当路径分隔符归一（`ValidateArchiveRelPath` 会放行它，`filepath.Join` 在 Windows 也把它当分隔符）。因此 `memoryHiddenEntry` 自身先把 `\` 归一为 `/` 再逐段判断：`extensions\.secret\hidden.md` 与 `extensions/.secret/hidden.md` 同判隐藏（`TestMemoryHiddenEntryCoversEverySegment` 表驱动钉住反斜杠输入），`collectMemoryFiles` 的 `d.Name()` 与 `NormalizeMemoryPath` 的 slash 路径同样适用。目录遍历与 `filepath` 构造走 `filepath.FromSlash`；`os.SameFile` 三平台均按文件身份；`os.Link` 测试沿用既有先例。**Windows 实机未跑**：反斜杠拼写的正确性由 `pathguard.go` 的平台无关分隔符语义 + 反斜杠谓词输入测试直接保证，交接给 Windows CI 复验。
-- **reviewer 必查点**：隐藏谓词只剩一个实现（`memoryHiddenEntry` 被 `resolveMemoryFilePath`、`collectMemoryFiles`、`isMemoryFile` 三处共用），且它自身把 `\` 归一为 `/` 后再逐段判断（Windows 反斜杠拼写与 POSIX 斜杠拼写同判）；`./MEMORY.md` 仍被拒（`TestMemoryFileServiceDeleteRefusesCoreFile` 与 gateway `deleted:0` 保持绿）；`isCoreFile` 行为与改前逐分支等价；`List` 的 `Core` 与 `Read`/`Delete` 判定同源；未改任何导出 API 签名与 UI/网关契约。
+- **reviewer 必查点**：隐藏谓词只剩一个实现（`memoryHiddenEntry` 被 `resolveMemoryFilePath`、`collectMemoryFiles`、`isMemoryFile` 三处共用），且它自身把 `\` 归一为 `/` 后再逐段判断（Windows 反斜杠拼写与 POSIX 斜杠拼写同判）；放行面只有「下标 > 0 的字面 `.` 段」（`segment == "." && index > 0`），`./MEMORY.md` 仍被拒（`TestMemoryFileServiceDeleteRefusesCoreFile` 与 gateway `deleted:0` 保持绿），`notes/./dot.md` 放行并由路径清洗折成 `notes/dot.md`（计划 610 的网关回显契约）；`isCoreFile` 行为与改前逐分支等价；`List` 的 `Core` 与 `Read`/`Delete` 判定同源；未改任何导出 API 签名与 UI/网关契约。
 - **刻意延后**：`pkg/gateway/memories_api.go` 批量勾选核心文件后跳过的逻辑与前端锁标记不改（F46 只让 `Core` 字段与身份一致，前端如何渲染不在本计划）；`Backend` 的重复隐藏判断（`backend.go` 自有的 `strings.HasPrefix(entry.Name(), ".")` 与 `resolve` 组件检查）保留不动——它按步进式遍历天然逐段，收敛到 `memoryHiddenEntry` 属可选清理。
 - **回滚**：回退本提交即可；无状态库/数据迁移，无缓存/快照再生。
 
@@ -704,6 +743,32 @@ Replace:
 
 （后续冷读评审记录由 reviewer/advisor 追加；评审闭环结论由主控追加）
 
+### 修订记录（跨计划复核 CR607-08 后）
+
+- 复核结论：主控在**全部计划（605–633）回放到位的合并树**上发现 `./pkg/gateway` 变红（CR607-08，MAJOR）——`TestMemoriesFileWriteEchoesCleanedPath`（`pkg/gateway/memories_api_test.go`，由计划 610 新增、钉住网关写文件端点的**既有**契约）期望 `PUT /api/memories/file?scope=global&path=notes/./dot.md` → **200** 且回显 `notes/dot.md`，实际 **400** `path must stay inside the memory root`（同一张表里的 `notes//double.md` → `notes/double.md`、`notes/plain.md` 都通过）。本次只改本计划文件（未改仓库源码/测试/README/其它计划）；**块结构与计数不变：`K_red = 2`，`K_total = 7`**（`replay.py --list-blocks` 仍 7 块，顺序：1–2 测试块、3–4 F13/F09 生产块、5–7 F46 生产块）。
+- **根因**：块 3 原 Replace 的逐段谓词是「任一段以 `.` 开头即隐藏」，`notes/./dot.md` 的第 2 段是字面 `"."` 段 → 判隐藏 → `resolveMemoryFilePath` 返回 `ErrMemoryFilePath` → 网关 400。老谓词只截首段：`notes/./dot.md` 首段是 `notes` → 放行，并由 `filepath.Join`/`path.Clean` 折成 `notes/dot.md`；`./MEMORY.md` 首段是 `.` → 拒绝。两条既有契约（610 的 cleaned-path 回显、587 的 `./MEMORY.md` 拒绝）此前在各自树下都成立，合到一处后互斥。
+- **调和契约（定死，逐字实现）**：① 首段以 `.` 开头仍隐藏（`./MEMORY.md` 继续被拒，`TestMemoryFileServiceDeleteRefusesCoreFile` 与网关 `deleted:0` 语义不变）；② 任一段是长度 > 1 的点开头名（`.git`、`.secret`、`.dot-note.md`、`..`）仍隐藏，任何深度、含反斜杠拼写；③ **只放行下标 > 0 的字面单点段 `"."`**（当前目录 no-op，路径清洗会折掉 → `notes/./dot.md`、`extensions/./ad_hoc/notes/normal.md` 不隐藏）。
+- **改块 3（`memoryHiddenEntry` Replace）**：循环改为 `for index, segment := range strings.Split(strings.ReplaceAll(rel, "\\", "/"), "/")`，非点开头段 `continue`，`if segment == "." && index > 0 { continue }`，其余点开头段 `return true`，末尾 `return false`；注释改写为「首段 `.` 与真实点开头名隐藏、首段之外的字面 `.` 是路径清洗折掉的当前目录 no-op」。`strings.ReplaceAll` 反斜杠归一（CR607-01）与 `./MEMORY.md` 拒绝行为都保留。
+- **改块 1（`pkg/memory/files_test.go` 两个新测试）**：
+  - `TestMemoryHiddenEntryCoversEverySegment`：非隐藏表之后新增表驱动 `notes/./dot.md`、`extensions/./ad_hoc/notes/normal.md` 断言 `memoryHiddenEntry == false`，并断言 `isMemoryFile("extensions/./ad_hoc/notes/normal.md") == true`、`isMemoryFile("notes/./dot.md") == false`（记忆文件白名单只看前缀，`notes/` 本就不在名单里）；隐藏表（含 `./MEMORY.md` 与两条反斜杠拼写）与 `NormalizeMemoryPath("extensions/.secret/x.md") → ok=false` 原样保留；测试注释补一句「首段之外的字面 `.` 是当前目录 no-op」。
+  - `TestMemoryFileServiceRefusesNestedHiddenPaths`：末尾新增服务级断言钉住网关契约的根——`Write(scope, "notes/./dot.md", "dotted")` 成功、`Read(scope, "notes/./dot.md")` 回 `Path == "notes/dot.md"`、`Content == "dotted"`、磁盘文件确实落在 `notes/dot.md`；`Read("./MEMORY.md")` 与 `Write("./MEMORY.md")` 仍 `ErrMemoryFilePath`。用既有 `memoryFilesScope`/`writeMemoryFileAt`/`FileService{}` 写法，不新增 import。
+- **同步正文**：`## Owner decisions` 第 1、2 条改为上述定死的调和契约（逐字写明 610 的 `TestMemoriesFileWriteEchoesCleanedPath` 与 587 的 `./MEMORY.md` 两端既有测试）；`## Current state` 修正「路径守卫事实」一条（`notes/./dot.md` 归一后同样通过 `ValidateArchiveRelPath`）并新增「网关写文件端点契约」一条（`handleMemoriesFileWrite` 原样传 `rel`、基线树回显原始 `rel`、610 改为回显清洗路径）；`## Test plan` 两行补新向量与服务级断言；`## Done criteria` grep 计数按实跑新增 `func memoryHiddenEntry`=1、`memoryHiddenEntry(`=4、`segment == "." && index > 0`=1 与三条 `files_test.go` 断言各 1；`## Maintenance notes` 的「健壮性」「reviewer 必查点」写明与 610 网关回显契约 / 587 `./MEMORY.md` 拒绝的边界；`## Steps` Step 1 Verify 的三条失败行补实跑行号（`files_test.go:298/347/454`）。
+- **修订后实跑（`/private/tmp/memory-plans-gen/scratch/...`，`mktree.py --from-tree /private/tmp/memory-plans-gen/base/w1-src --go`，env 同「起草 dry-run 自验」）**：
+  - `replay.py --list-blocks` → 7 块。
+  - 红态（`r607r2` + `--upto-block 2`，`OK 607-memory-files-hidden-and-core.md: edits=2 new_files=0 files=pkg/memory/files_test.go`）：焦点 3 测试 `red_exit=1`、`--- FAIL:` **3**、`--- PASS:` 0、`no tests to run` 0（非编译红）；失败原文 `files_test.go:298` `Error: Expected error with "path must stay inside the memory root" in chain but got nil.`（`TestMemoryFileServiceRefusesNestedHiddenPaths`）、`files_test.go:347` `Error: Should be true`（`TestMemoryHiddenEntryCoversEverySegment`）、`files_test.go:454` `Error: Not equal:`（`TestMemoryFileServiceListCoreMatchesFileIdentity`）。
+  - 中间态（`m607` + `--upto-block 4`）：`gofmt -l pkg/memory` 无输出；焦点 `mid_exit=1`、`PASS=2 FAIL=1`，唯一 FAIL = `TestMemoryFileServiceListCoreMatchesFileIdentity`（与 Step 2 Verify 的断言一致）。
+  - 绿态（`g607r2` 全量回放，`OK 607-memory-files-hidden-and-core.md: edits=7 new_files=0 files=pkg/memory/files.go,pkg/memory/files_test.go`）：与作者先手改验证的树 `a607r2` 两文件 `cmp` 逐字节一致；`gofmt -l pkg/memory` 无输出；`go vet -tags fts5 ./pkg/memory` exit 0；焦点 `focus_exit=0 PASS=3 FAIL=0 NOTEST=0`（`ok .../pkg/memory 0.495s`）；`./pkg/memory -count=1` → `ok .../pkg/memory 4.567s`；`./pkg/gateway -run 'Memories' -count=1 -v` → `gw_exit=0 PASS=18 FAIL=0`（`ok .../pkg/gateway 0.865s`）。
+  - Done criteria 新增 grep 实测：`func memoryHiddenEntry`=1、`memoryHiddenEntry(`=4、`segment == "." && index > 0`=1、`if rel == "" || memoryHiddenEntry(rel)`=1、`strings.IndexByte(rel`=0、`require.NoError(t, svc.Write(scope, "notes/./dot.md", []byte("dotted")))`=1、`require.True(t, isMemoryFile("extensions/./ad_hoc/notes/normal.md"))`=1、`require.False(t, isMemoryFile("notes/./dot.md"))`=1。
+  - **网关端点探针（临时文件，跑完即删，未写进本计划块）**：在绿态树加 `pkg/gateway/zzprobe607_test.go`（复用既有 `memoriesFilesServer`/`memoriesFilePut`/`memoriesFileGet`/`memoriesFilesDelete`），`go test -tags fts5 ./pkg/gateway -run '^TestProbe607DotSegmentPathWritesCleanedFile$' -count=1 -v` → `PASS`，原文：`write notes/./dot.md -> status=200 body={"ok":true,"path":"notes/./dot.md"}`（基线树回显**原始** `rel`，计划 610 才改成清洗后的 `notes/dot.md`）、`read notes/./dot.md -> status=200 body={"content":"dotted","core":false,"path":"notes/dot.md"}`、写后 `os.ReadFile(<root>/notes/dot.md)` 得 `dotted`（文件确实落在清洗后的路径）、`write ./MEMORY.md -> status=400 body=path must stay inside the memory root`、`delete ./MEMORY.md -> status=200 body={"deleted":0,...}`。随后 `rm -f pkg/gateway/zzprobe607_test.go` 并复跑 `./pkg/gateway -run 'Memories'` 得 18 PASS。
+  - **反证（mutation，三组，均在绿态树改后从备份恢复并 `cmp -s` 确认一致）**：
+    1. 去掉 `if segment == "." && index > 0 { continue }`（`.` 段一律隐藏）→ `mut1_exit=1 PASS=1 FAIL=2`：`files_test.go:317 Error: Received unexpected error:`（`svc.Write("notes/./dot.md")` 被拒）与 `files_test.go:368 Error: Should be false Messages: notes/./dot.md`。
+    2. 把 `segment == "." && index > 0` 改成无条件 `segment == "." { continue }`（首段 `.` 也放行）→ `mut2_exit=1 PASS=1 FAIL=2`：`files_test.go:326 Error: Expected error with "path must stay inside the memory root" in chain but got nil.`（`Read("./MEMORY.md")` 被放行）与 `files_test.go:347 Error: Should be true Messages: ./MEMORY.md`。
+    3. 谓词改回**首段截断**实现（CR607-01 那组）→ `mut3_exit=1 PASS=1 FAIL=2`：`files_test.go:298 Error: ... but got nil. Messages: extensions/.secret/hidden.md` 与 `files_test.go:347 Error: Should be true Messages: extensions/.secret/hidden.md`。
+    三组恢复后焦点复跑 `PASS=3 FAIL=0`、`gofmt -l pkg/memory` 无输出。
+  - **临时树用完即删**（`rm -rf`）：`a607r2`、`m607`、`r607r2`、`g607r2`、`f607r2`；主检出未产生本计划的任何改动。
+  - **最终交稿前回放**：写完本节后在全新树 `f607r2` 重建并全量回放（`OK 607-memory-files-hidden-and-core.md: edits=7 new_files=0 files=pkg/memory/files.go,pkg/memory/files_test.go`），与绿态树 `g607r2` 两文件 `cmp` 无差异，sha256：`files.go` `9688736645de4b674eee064877e280dc8f609755f791174cc4e70a496189641e`、`files_test.go` `bf1da8c5b318ff2fe26171f87d3fa56a1c8fab9fa70a3d42e99db008c468e046`；计划内块标记恰 7 个（全部为既有块，无新建文件块）。
+- **仍未跑项**：合并树上的 `TestMemoriesFileWriteEchoesCleanedPath`（计划 610 的测试不在本计划 Scope，由主控在合并树复跑）；Windows 实机；`go test ./...` 全仓；真实模型会话（原因同「起草 dry-run 自验」）。
+
 ## 独立冷读评审闭环结论（APPROVE）
 
 ### 独立冷读评审闭环记录（Round 1 修订后闭环 → APPROVE）
@@ -712,3 +777,10 @@ Replace:
 - **CR607-01 CLOSED 证据**：`memoryHiddenEntry` 已改 `strings.Split(strings.ReplaceAll(rel, "\", "/"), "/")`；谓词表含 `"extensions\.secret\hidden.md"` 与 `"extensions\.git\config"` 且未污染真实文件 `page.Total`；评审亲做 mutation 去 `ReplaceAll` → `PASS=2 FAIL=1`，唯一 FAIL=`TestMemoryHiddenEntryCoversEverySegment`（反斜杠样本），恢复 `cmp -s` 一致；Maintenance notes 错误前提已修正。
 - **CR607-02 CLOSED 证据**：Step 2 Verify 改跑带 `-v` 焦点命令并断言 `PASS=2 / FAIL=1 / exit=1`（唯一 FAIL=`TestMemoryFileServiceListCoreMatchesFileIdentity`），在 `--upto-block 4` 树逐字实跑结果完全吻合；非 `-v` 整包命令移到 Step 3。
 - **全量与回归**：7 块（K_red=2/K_total=7）`gofmt` 空、`go vet` 0、焦点 PASS=3；`./pkg/memory` 全包 `ok`（28.711s）、网关 `-run 'Memories'` 18 PASS、`./pkg/architecture` `ok`（11.554s）；Done 8 项 grep 实测 `1 1 1 0 0 1 1 1` 全符，STOP 闭合，In scope 两文件未变。Windows 实机未跑（反斜杠谓词单测与 pathguard 语义覆盖）。
+
+### 跨计划 focused 闭环记录（CR607-08 → APPROVE）
+
+- **最终 Verdict**：**APPROVE**（qkey/deepseek-flash@max 独立 verification 复核；**CR607-08 CLOSED**，原 CR607-01/02 复核亦 CLOSED，无新 finding）。背景：合并树（全部计划回放到位的树）上 `go test -tags fts5 ./pkg/gateway` 的 `TestMemoriesFileWriteEchoesCleanedPath`（计划 610 新增）对 `notes/./dot.md` 期望 200 回显 `notes/dot.md`，607 原逐段谓词把中间字面 `.` 段也判隐藏 → 400。修订契约：首段 `.` 仍隐藏（`./MEMORY.md` 照拒，587/607 既有断言不变）；任一段长度>1 的点开头名隐藏；仅下标>0 的字面 `.` 段允许（`if segment == "." && index > 0 { continue }`，保留反斜杠归一）。
+- **闭环证据（复核员独立建树 for-626 = w1-src + 610 前置，回放 607 全量 7 块）**：`TestMemoriesFileWriteEchoesCleanedPath` PASS（`notes//double.md`/`notes/./dot.md`/`notes/plain.md` 三条全 200 且回显清洗路径，0.723s）；`./pkg/gateway -run Memories` 25 PASS / 0 FAIL；`./pkg/memory` `ok` 4.488s；`./MEMORY.md` 仍拒（`TestMemoryFileServiceDeleteRefusesCoreFile` + 新增 Read/Write 断言 + 网关 `{"paths":["./MEMORY.md","alias.md"]}` → `deleted:0`）。
+- **反证**：删除 `if segment == "." && index > 0` 放宽点 → 内存焦点 `PASS=1 FAIL=2` 且网关 `TestMemoriesFileWriteEchoesCleanedPath` 复现原症状 `expected: 200 actual: 400 notes/./dot.md path must stay inside the memory root`（610 测试是真探测器、607 新断言钉住放宽）；mutation A（`.` 段无条件放行）→ `PASS=1 FAIL=2`（`Read("./MEMORY.md")` 被放行、`./MEMORY.md` 隐藏断言红）。
+- **直接回归**：`--list-blocks` 仍 7 块、K_red=2、目标 ⊆ 2 个 In scope 文件；红态 `--upto-block 2` 3 FAIL/0 PASS/0 no-tests（行号 298/347/454 与计划逐字一致）；中间态 `--upto-block 4` 2 PASS/1 FAIL；绿态焦点 3 PASS、`gofmt` 空、`go vet` exit 0；Done 14 条 grep 实测 `1,1,1,0,0,1,1,1,1,4,1,1,1,1` 全符；STOP 1–7 闭合；无越界改动；对抗探针（17 谓词向量、11 种点拼写、隐藏子树 6 拼写、`notes/././dot.md` → `notes/dot.md`、`Write("notes/.")` 报扩展名错）全过。备注（不判红）：for-626 树上 `-run Memories` 为 25 PASS 而非 Done 记录的 18（18 是 w1-src 树的数），均 0 FAIL。

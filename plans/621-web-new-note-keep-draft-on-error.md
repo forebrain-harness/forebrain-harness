@@ -2,7 +2,7 @@
 
 - **Generated and delivered by**: qkey/deepseek-flash@max
 - **Review rounds**: 1
-- **Last review conclusion**: REVISE (revised, awaiting reviewer closure)
+- **Last review conclusion**: APPROVE (round 1 REVISE → 修订 → 闭环评审 APPROVE；CR621-06 行号引用已校正)
 
 > **Executor instructions**: 按下面的 Steps 顺序逐步执行，每步只放本步列出的补丁块（块必须在 `## Steps` 的正文里、顺序与 `--list-blocks` 一致），每步末尾的 **Verify** 逐条实跑并确认给出预期输出/计数（红态必须真的红、绿态必须真的绿，PASS 计数与 `no tests to run` 为 0 都要核到）。遇到 `## STOP conditions` 任一条立刻停下、附完整输出上报，不得自行发挥、不得改动 Out of scope 文件、不得改 `plans/README.md` 或本计划文件（状态由 reviewer 维护）。本计划不含 Go 代码、不含 SQL 字面量、不新增 i18n key。
 
@@ -56,14 +56,14 @@
 
 - `MemoriesView > keeps the draft and says why inside the dialog when the note cannot be written`：`AssertionError: expected '' to be 'Deploy freeze'`（提交失败后标题输入框已被清空 = 草稿丢了）；
 - `MemoriesView > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true`（失败后弹窗内根本没有 `new-note-error` 节点）；
-- `MemoriesView > writes one note when Create is pressed twice before the first write lands`：`AssertionError: expected '' to be 'Deploy freeze'`（挂起期间表单已被清空，页面也不显示忙态）；
+- `MemoriesView > writes one note when Create is pressed twice before the first write lands`：`AssertionError: expected '' to be 'Deploy freeze'`（`MemoriesView.test.ts:273`，挂起期间表单已被清空，页面也不显示忙态）；
 - `NewNoteDialog > keeps the note as typed after Create, so a write that fails still has its draft`：`AssertionError: expected '' to be 'Deploy freeze'`；
 - `NewNoteDialog > stops a second submit and a close while the page is still writing the note`：`AssertionError: expected undefined to be defined`（`new-note-create` 在 `creating=true` 时没有 `disabled`）；
 - `NewNoteDialog > shows the page error inside the dialog, and nothing while there is none`：`Error: Unable to get [data-testid="new-note-error"] within: …`（弹窗内没有错误位）；
 - `ProjectMemory > keeps the draft and says why inside the dialog when the note cannot be written`：`AssertionError: expected '' to be 'Deploy freeze'`；
-- `ProjectMemory > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true`。
+- `ProjectMemory > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true`（`ProjectMemory.test.ts:181`，`new-note-error` 节点不存在）。
 
-同一次红态运行里 21 条既有用例全绿（5 + 7 + 9），因此这 8 条失败**只由本缺陷引起**，不是夹具问题；失败是测试断言失败，不是编译失败、不是 `no tests to run`。
+同一次红态运行里 21 条既有用例全绿（5 + 7 + 9），因此这 8 条失败**只由本缺陷引起**，不是夹具问题；失败是测试断言失败，不是编译失败、不是 `no tests to run`。红态下三条**新增**断言（块 2 的 X/Escape 关闭、块 3/4 的「失败后关窗再开」）都还没轮到执行——每条用例都先在自己前面的断言（草稿仍在 / 弹窗内有错误位）上失败。它们的判红/判绿由下面的 mutation 反证单独证明（见 `## 评审记录`）。
 
 **同缺陷其余路径核对**（实跑）：`grep -rln "NewNoteDialog" frontend/src` 只命中三个文件——`frontend/src/components/memory/NewNoteDialog.test.ts`、`frontend/src/components/project/ProjectMemory.vue`、`frontend/src/views/MemoriesView.vue`；`grep -rn "NewNote" frontend/src/router/` 无输出（路由里没有 New note 弹窗的引用，此前版本写成「`router/index.ts` 的懒加载路由」是错的）。即全仓只有两处 New note 弹窗宿主，都在本计划 In scope 内，一并修。VS Code 侧 `MemoriesSettingsPage.vue` 已经是正确写法（成功才清表单、`creating` 守卫、弹窗内有错误位），无需改动。
 
@@ -1124,11 +1124,11 @@ test "$rc" = 0 && grep -qF "Test Files  3 passed (3)" /tmp/plan621-test.log && g
   - `NewNoteDialog > stops a second submit and a close while the page is still writing the note`：`AssertionError: expected undefined to be defined`（`NewNoteDialog.test.ts:113:83`，即 Create 按钮无 `disabled`）；
   - `NewNoteDialog > shows the page error inside the dialog, and nothing while there is none`：`Error: Unable to get [data-testid="new-note-error"] within: …`；
   - `MemoriesView > keeps the draft and says why inside the dialog when the note cannot be written`：`AssertionError: expected '' to be 'Deploy freeze' // Object.is equality`；
-  - `MemoriesView > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true // Object.is equality`（`MemoriesView.test.ts:212`，`new-note-error` 不存在）；
-  - `MemoriesView > writes one note when Create is pressed twice before the first write lands`：`AssertionError: expected '' to be 'Deploy freeze' // Object.is equality`（`MemoriesView.test.ts:231`）；
+  - `MemoriesView > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true // Object.is equality`（`MemoriesView.test.ts:239`，`new-note-error` 不存在）；
+  - `MemoriesView > writes one note when Create is pressed twice before the first write lands`：`AssertionError: expected '' to be 'Deploy freeze' // Object.is equality`（`MemoriesView.test.ts:273`）；
   - `ProjectMemory > keeps the draft and says why inside the dialog when the note cannot be written`：`AssertionError: expected '' to be 'Deploy freeze' // Object.is equality`；
-  - `ProjectMemory > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true // Object.is equality`（`ProjectMemory.test.ts:173`）。
-  不是编译错误、不是 `no tests to run`（同一日志里 21 条旧用例 PASS）。
+  - `ProjectMemory > writes the kept draft on the retry, closes, and opens clean next time`：`AssertionError: expected false to be true // Object.is equality`（`ProjectMemory.test.ts:181`）。
+  不是编译错误、不是 `no tests to run`（同一日志里 21 条旧用例 PASS）。上面两处行号是按**第 1 轮修订后**的测试块重新实测的值。
 - **绿态（全量 18 块）**：在 `/private/tmp/plan621-replay2`（`replay.py` 全量回放 18 块后的副本）上跑 Step 4 的 Verify 命令（scratch 沙箱里加 `--config vitest.scratch.mts`，其余逐字照抄）→ `Test Files 3 passed (3)`、`Tests 29 passed (29)`（`NewNoteDialog` 8 = 基线 5 + 新 3；`MemoriesView` 10 = 基线 7 + 新 3；`ProjectMemory` 11 = 基线 9 + 新 2）、`FAIL` 计数 `0`；相邻回归 `src/components/memory src/views/MemoriesView.test.ts src/components/project/ProjectMemory.test.ts` → `Test Files 4 passed (4)`、`Tests 36 passed (36)`（`NewNoteDialog` 8 + `MemoryFilesPanel` 7 + `MemoriesView` 10 + `ProjectMemory` 11）、`FAIL` 计数 `0`。`## Done criteria` 里的 grep 计数（`new-note-error` 1、`role="alert"` 1、`title.value = ''` 2、`content.value = ''` 2、`creating` 7、`:disabled="creating` 2、`if (props.creating) return` 2、`common.loading` 1、`noteError` 6/7、`openNewNote` 2/2、`if (creating.value) return` 1/1、`pageError.value = getErrorMessage(e)` 2/2、`it(` 8/10/11）在这份回放副本上逐条实跑到与计划一致的值。
 - **类型检查**：scratch 树里直接跑 `cd frontend && pnpm exec vue-tsc --noEmit --incremental false` 会因为 scratch 的 `ai-elements-vue` 是从 git 索引拷出来的**真实目录**（缺 packages 下的 `node_modules`，`mktree.py` 的软链步骤因目录已存在而跳过）而报 381 条与本次改动无关的环境错（271 条 `TS2307` 找不到 `reka-ui` / `@vueuse/core` / `shiki` / `class-variance-authority` / `ai` / `vue-stick-to-bottom` / `motion-v`，其余为这些缺失类型带出的隐式 `any` 与属性缺失）——**没有任何一条落在本次 6 个文件上**（`grep -E "NewNoteDialog|MemoriesView|ProjectMemory"` 无命中）。改用只在 scratch 树里存在的临时 tsconfig（`tsconfig.scratch.json`：`extends ./tsconfig.json`，只把 `@repo/elements`、`@repo/shadcn-vue` 的 `paths` 指回主检出已装依赖的 `ai-elements-vue` 路径，其余不变）跑 `cd frontend && pnpm exec vue-tsc --noEmit --incremental false -p tsconfig.scratch.json` → **exit 0、0 条 error**（起草树 `/private/tmp/plan621-tree` 与 18 块回放副本 `/private/tmp/plan621-replay2` 两棵都实跑过）。因此执行器在真 worktree（`node_modules` 齐备，见 `## Commands you will need` 的准备步骤）里跑 `pnpm exec vue-tsc --noEmit --incremental false` 应当 exit 0 无输出；这份临时 tsconfig 只留在作者草稿树，未进仓库、未进计划块。
 - **反证（mutation，在起草树的绿态副本上做，每次改完复跑后恢复）**：
@@ -1142,4 +1142,38 @@ test "$rc" = 0 && grep -qF "Test Files  3 passed (3)" /tmp/plan621-test.log && g
   3. mount/stub 默认值不顶掉被测对象：三个文件都只 mock `forebrainApi.*`，`NewNoteDialog` 是真组件（宿主测试里不 stub），`InlineTeleport` 只换 Teleport 渲染位置（沿用既有 `stubs: { teleport: InlineTeleport }`），`setLocale('zh')` 沿用既有 `beforeAll`；不断言样式类、不断言内部实现。
 - **未跑/无法在此环境跑**：真实浏览器端到端（“弹窗在遮罩之上、错误肉眼可见”由 `memories-new-note-dialog` 内节点存在 + `role="alert"` 覆盖，没有起 Vite 服务截图）；全仓 `pnpm test` 全量（只跑本计划 3 个文件 + `src/components/memory` 相邻回归）；真实 worktree 完整 `node_modules` 下的 `vue-tsc` 绿态（作者只有 scratch 树，已用临时 tsconfig 证明 6 个文件 0 error，执行器需在真 worktree 复核）；`scripts/check-commit-message.sh`（未提交，留给执行器提交时跑）；Windows 真机（纯前端状态逻辑，无平台分支）。
 
+### 修订记录（第 1 轮评审后）
+
+**结论**：第 1 轮冷读评审 REVISE（2 MAJOR + 3 MINOR）五条已全部处理；`--list-blocks` 仍 **18 块**（`K_red=4` / `K_total=18`），目标 ⊆ 6 个 In scope 文件，`it(` 计数不变（8 / 10 / 11）——块 2/3/4 只在**既有用例里追加断言**、不新增测试函数；块 5–18 的生产代码 EDIT 文本逐字未改。
+
+- **CR621-01（MAJOR，`close()` 的 `creating` 守卫没有测试钉住 + Maintenance 事实错误）**：
+  - 事实核实（评审所指出成立）：`ForebrainModal.vue` 的 X 按钮（`:17-23` `@click="requestClose"`）、capture 阶段 `document` Escape 监听（`:65-70`，由 `:111` `document.addEventListener('keydown', onKeydown, true)` 安装）、遮罩 pointerdown（`:94-101` `onInteractOutside`）三条都会 `emit('close')` 落到 `NewNoteDialog.close()`；`:disabled="creating"` 只盖 Cancel 按钮，挡不住它们。
+  - 修法：块 2 的 `stops a second submit and a close while the page is still writing the note` 末尾追加三条真实关闭动作（Cancel 点击、`.forebrain-modal-close` 点击、`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`）后统一 `await flushPromises()`，再断言 `emitted('close')` 仍是 `undefined`；遮罩 pointerdown 由库的 `@interact-outside` 自定义事件驱动，不在 jsdom 里复刻（已在 `## Test plan` 写明）。
+  - `## Maintenance notes` 第 1 条改写：「`create()` 守卫在 `disabled` 之下（与 VS Code 同型防御层）；`close()` 的守卫是 Esc / X / 遮罩三条路径的唯一拦截者，由上述断言钉住」；`## Owner decisions` 第 4 条与 `## Current state` 的 `NewNoteDialog.vue` 段同步补上三条关闭路径的 `ForebrainModal.vue` 锚点。
+  - 实测：正确实现下 `NewNoteDialog.test.ts` `Tests 8 passed (8)`；删掉 `close()` 里 `if (props.creating) return`（保留 `title.value = ''`）→ `Test Files 1 failed (1)`、`Tests 1 failed | 7 passed (8)`，失败恰是 `NewNoteDialog > stops a second submit and a close while the page is still writing the note`，原文 `AssertionError: expected [ [], [] ] to be undefined`（X 与 Escape 各发一次 close）。
+- **CR621-02（MAJOR，Step 4 Verify 的 `wc -l` 门在 macOS BSD `wc` 恒假）**：
+  - 事实核实：`wc -l < 空文件` → `[       0]`（左补空格），`test "$(wc -l < f)" = 0` 恒假；用同一组绿态日志实跑旧门 → `old-chain-status=1`、没有 `GREEN-OK`。
+  - 修法：Step 4 Verify 的判据换成 `test ! -s /tmp/plan621-tsc.log`，打印行改为 `echo "tsc-log-lines=$(grep -c '' /tmp/plan621-tsc.log || true)"`；`## Commands you will need` 的类型检查行、`## Done criteria` 的「改动范围」（`| wc -l` → `| grep -c ''`）与「类型检查门」（→ `test ! -s … && echo "tsc-log-empty"`）三处同步；`## Steps` 说明与 `## Commands you will need` 说明各加一条 BSD `wc` 左补空格的警示。全计划已无 `wc -l`/`wc -c` 参与等值判据。
+  - 实测（回放树 `/private/tmp/plan621-v2g`，沙箱里只给 vitest 加 `--config vitest.scratch.mts`、vue-tsc 加 `-p tsconfig.scratch.json`，其余逐字照抄 Step 4 块）：`vitest-exit=0`、`Test Files  3 passed (3)`、`Tests  29 passed (29)`、`0`（FAIL）、`reg-exit=0`、`Test Files  4 passed (4)`、`Tests  36 passed (36)`、`0`（FAIL）、`tsc-exit=0`、`tsc-log-lines=0`、末行 `GREEN-OK`，整链退出码 `0`。
+- **CR621-03（MINOR，`openNewNote()` 清 `noteError` 无测试钉住）**：
+  - 修法：块 3 / 块 4 的两个宿主 `keeps the draft and says why inside the dialog when the note cannot be written` 末尾各补「点 Cancel → `flushPromises` → 点新建按钮（`memories-new-note` / `project-memories-new-note`）→ `new-note-error` 不存在且标题输入为空」；`it(` 仍 8 / 10 / 11，`noteError` 仍 6 / 7。
+  - 实测：正确实现下 `MemoriesView.test.ts` `Tests 10 passed (10)`、`ProjectMemory.test.ts` `Tests 11 passed (11)`；删两宿主 `openNewNote()` 里的 `noteError.value = ''` → `Test Files 2 failed (2)`、`Tests 2 failed | 19 passed (21)`，失败恰是两条 `keeps the draft and says why inside the dialog when the note cannot be written`，原文 `AssertionError: expected true to be false // Object.is equality`。
+- **CR621-04（MINOR，假证据）**：`## Root cause and evidence` 的「同缺陷其余路径核对」改成实跑输出：`grep -rln "NewNoteDialog" frontend/src` 只命中 `NewNoteDialog.test.ts`、`ProjectMemory.vue`、`MemoriesView.vue` 三个文件；`grep -rn "NewNote" frontend/src/router/` 无输出（路由里没有该弹窗引用），并注明此前写成「`router/index.ts` 的懒加载路由」是错的。
+- **CR621-05（MINOR，「612 已 APPROVE 合入」与主检出状态不符 + STOP 判定重叠）**：Drift check 改为「已 APPROVE；必须在 612 的改动已经落到你执行的那棵树上的前提下执行」，并写清判定分工——缺 612（`grep -c 'key="projectId"' frontend/src/components/project/ProjectMemory.vue` 为 `0`，或 `ProjectMemory.test.ts` 的 `it(` 不是 `9`）→ `STOP 2`；只有「612 在位但本计划要改的块对不上」才是 `STOP 1`。同时记下修订时的实测：主检出 `dev` tip `0d16b05d` 的 `key="projectId"` 计数 `0`、`ProjectMemory.test.ts` 的 `it(` 只有 `5`（612 未在该主检出里），从该 tip 直切执行会命中 `STOP 2`；`## Status` 的 `Planned at` 也加了指向 `Drift check` / `STOP 2` 的提示。
+- **修订后复跑（两棵全新 `mktree.py … --from-tree /private/tmp/memory-plans-gen/base/for-621 --fe` 树）**：
+  - `--list-blocks` → **18 块**（`K_red=4`、`K_total=18`），`edit` 18 / `new` 0，目标文件全在 6 个 In scope 路径内。
+  - 红态树 `/private/tmp/plan621-v2r`（`--upto-block 4`）→ `exit=1`、`Test Files 3 failed (3)`、`Tests 8 failed | 21 passed (29)`，8 条失败名与 `## Root cause and evidence` 完全一致、断言原文相同；无新增编译错；本次新增的三条断言在红态**都还没轮到执行**（每条用例先在自己前面的断言上失败），它们的判红靠上面的 mutation 反证单独证明。
+  - 绿态树 `/private/tmp/plan621-v2g`（全量 18 块）→ `Test Files 3 passed (3)`、`Tests 29 passed (29)`、`FAIL` 计数 `0`；Step 4 整链 → `GREEN-OK`、退出码 `0`；Done criteria 的 grep 计数逐条复跑到计划值（`new-note-error` 1、`role="alert"` 1、`title.value = ''` 2、`content.value = ''` 2、`creating` 7、`:disabled="creating` 2、`if (props.creating) return` 2、`common.loading` 1、`noteError` 6/7、`openNewNote` 2/2、`if (creating.value) return` 1/1、`pageError.value = getErrorMessage(e)` 2/2、`it(` 8/10/11）。
+  - 头部：`Review rounds: 1`、`Last review conclusion: REVISE (revised, awaiting reviewer closure)`。块 5–18 的生产代码 EDIT 文本未改动。
+
+（第 1 轮修订后的闭环结论由 reviewer/advisor 追加）
+
 （后续冷读评审记录由 reviewer/advisor 追加）
+
+### 第 1 轮评审结论与闭环（独立冷读评审 → 修订 → 闭环复核）
+
+- **第 1 轮冷读评审**：`VERDICT: REVISE`（CR621-01 MAJOR：`close()` 的 `creating` 守卫（挡 Esc/X/遮罩三条真实关闭路径）无测试钉住、删守卫 29 条全绿，且 Maintenance note 把 `:disabled` 说成拦截者是事实错误；CR621-02 MAJOR：Step 4 `test "$(wc -l < log)" = 0` 在 macOS BSD wc 左补空格恒假 → GREEN-OK 永不出；CR621-03 MINOR：`openNewNote()` 清 `noteError` 无测试；CR621-04 MINOR：line 68「router 懒加载」假证据；CR621-05 MINOR：「612 已合入」措辞与主检出（`0d16b05d`）不符且 STOP 判定重叠）。评审实测红 `8 failed | 21 passed (29)`、绿 `29 passed`、回归 `36 passed`及其它边界。
+- **修订**：块 2 补 Cancel + `.forebrain-modal-close` + Escape keydown 三条真实关闭动作并断言 `emitted('close')` 为 undefined（Maintenance 与 Owner decisions 4 同步）；Step 4/Commands/Done 改 `test ! -s`/`grep -c ''` 去 `wc -l` 等值判据并加 BSD 警示；块 3/4 两宿主补 Cancel→重新打开清错断言；line 68 改实测输出；drift 改「612 已 APPROVE，须在 612 已落到执行树的树上执行；缺 612 → STOP 2，内容漂移才 STOP 1」。
+- **闭环复核（同一评审员）**：`VERDICT: APPROVE`，**CR621-01..05 全部 CLOSED**。实跑证据：干净树红 `--upto-block 4` `8 failed | 21 passed (29)`（失败用例名与断言原文逐条一致，非编译错/no tests）、绿 18 块 `29 passed (29)`、回归 `4 files / 36 passed`；两条 mutation：删 `close()` 守卫 → `1 failed | 28 passed (29)`（`expected [ [], [] ] to be undefined`）；删两宿主 `openNewNote()` 的 `noteError.value=''` → `2 failed | 19 passed (21)`（`expected true to be false`）；Step 4 `GREEN-OK` 链三态实跑（绿、tsc=1、tsc=0 但日志 1 行）语义正确；Done grep 全对（`it(` 8/10/11、`new-note-error`=1、`creating`=7、`noteError` 6/7 等）；块 18/K_red=4/目标 ⊆ 6 In scope；STOP 1–8 闭合；无 `/Users/` 硬编码执行命令。
+- **闭环新增 MINOR（CR621-06，文档级，已修）**：红态 prose 行号引用串位，实测为 `MemoriesView.test.ts:212`（keeps the draft 标题值断言）、`:239`（retry 的 `new-note-error` 存在）、`:273`（twice 标题值断言）；已把计划三处行号校正为 212/239/273。
+- **评审轮次**：full round = 1（第 1 轮 REVISE），闭环复核 1 次（不计新 full round），最终 `APPROVE`。未跑项：真 worktree 完整 `node_modules` 的 `vue-tsc` 绿态（scratch 环境错 0 条落 6 文件；临时 tsconfig exit 0/0 error）、真实浏览器端到端、全仓 `pnpm test`、Windows 真机。
