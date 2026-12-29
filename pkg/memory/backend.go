@@ -920,6 +920,24 @@ func validTimestampPrefix(stem string) bool {
 	return true
 }
 
+// carriedTerms keeps the terms of a line's index signal that the line really
+// carries, folded and boundary-checked by the rules the index cuts by and a
+// surface marks highlights with.
+//
+// A signal is the index's claim about a line, and the index may describe a
+// version of the file that is no longer on disk — a rewrite inside one second,
+// or one the sync has not reached yet. The line itself is the evidence: a
+// match may only report the words that occur in the text it returns.
+func carriedTerms(prepared string, terms []string) []string {
+	var carried []string
+	for _, term := range terms {
+		if termOccursIn(prepared, term) {
+			carried = append(carried, term)
+		}
+	}
+	return carried
+}
+
 // searchFile finds the matches in one file.
 //
 // A line answers a query when the two share a segmented term, which is what
@@ -934,7 +952,10 @@ func validTimestampPrefix(stem string) bool {
 //
 // Every match records the terms that actually occur in it, which is what a
 // surface highlights, and the relevance the index gave the line, which is what
-// orders the results and decides what is too weak to return.
+// orders the results and decides what is too weak to return. A term the index
+// reports is a candidate only: it is recorded when the line coming back still
+// carries it, so an index that lags the file can never hand a surface a word
+// the reader cannot find in the text.
 func searchFile(path, content string, queries []string, signals fileSignals) []SearchMatch {
 	lines := textLines(content)
 	var matches []SearchMatch
@@ -945,8 +966,9 @@ func searchFile(path, content string, queries []string, signals fileSignals) []S
 		}
 		var matched []string
 		var terms []string
+		prepared, _, _ := foldedTextIndexed(lines[index])
 		for position, query := range queries {
-			shared := signal.terms[position]
+			shared := carriedTerms(prepared, signal.terms[position])
 			if len(shared) == 0 {
 				continue
 			}
@@ -1208,28 +1230,55 @@ func MatchRanges(text string, terms []string) [][2]int {
 	}
 	var ranges [][2]int
 	for _, term := range terms {
-		needle := strings.ToLower(strings.TrimSpace(term))
-		if needle == "" {
-			continue
-		}
-		for offset := 0; offset < len(prepared); {
-			index := strings.Index(prepared[offset:], needle)
-			if index < 0 {
-				break
-			}
-			begin := offset + index
-			end := begin + len(needle)
-			if !wholeTerm(prepared, begin, end) {
-				// Not this occurrence, but a later one may still stand on its
-				// own, and it can begin before this one ends.
-				offset = begin + 1
-				continue
-			}
+		scanTerm(prepared, term, func(begin, end int) bool {
 			ranges = append(ranges, [2]int{starts[begin], ends[end-1]})
-			offset = end
-		}
+			return true
+		})
 	}
 	return mergeRanges(ranges)
+}
+
+// scanTerm visits every occurrence of term in folded text that stands as a
+// whole word — the boundary wholeTerm draws — and stops when visit returns
+// false.
+//
+// It is the one place a term is looked for in text, so a word is claimed for
+// a line exactly when a surface would mark it there: highlighting a match and
+// deciding whether the line still carries what the index reports about it are
+// the same scan.
+func scanTerm(prepared, term string, visit func(begin, end int) bool) {
+	needle := strings.ToLower(strings.TrimSpace(term))
+	if prepared == "" || needle == "" {
+		return
+	}
+	for offset := 0; offset < len(prepared); {
+		index := strings.Index(prepared[offset:], needle)
+		if index < 0 {
+			return
+		}
+		begin := offset + index
+		end := begin + len(needle)
+		if !wholeTerm(prepared, begin, end) {
+			// Not this occurrence, but a later one may still stand on its
+			// own, and it can begin before this one ends.
+			offset = begin + 1
+			continue
+		}
+		if !visit(begin, end) {
+			return
+		}
+		offset = end
+	}
+}
+
+// termOccursIn reports whether folded text carries term as a whole word.
+func termOccursIn(prepared, term string) bool {
+	found := false
+	scanTerm(prepared, term, func(int, int) bool {
+		found = true
+		return false
+	})
+	return found
 }
 
 // wholeTerm reports whether the match at [begin, end) is the whole word and not

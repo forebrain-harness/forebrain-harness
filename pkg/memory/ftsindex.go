@@ -138,6 +138,20 @@ type lineSignal struct {
 // fileSignals maps a 1-indexed line number to what the index knows about it.
 type fileSignals map[int]*lineSignal
 
+// indexMtime is the modification time the index records for a file and
+// compares on the next sync: the time in nanoseconds, not in seconds.
+//
+// A second is not enough to notice a rewrite. A file rewritten to the same
+// length inside the same second keeps both the size the index recorded and
+// the second, and the index went on answering for the version that was gone.
+// The column has always held a whole integer, so the nanoseconds go there
+// unchanged; a row an older version wrote carries the second instead, which no
+// file's nanoseconds can equal, so that file is re-indexed once on the next
+// search and the store migrates itself.
+func indexMtime(modTime time.Time) int64 {
+	return modTime.UnixNano()
+}
+
 // sync brings the index for root in line with the files just read.
 //
 // A file is re-indexed when its size or mtime moved, when the rules that cut a
@@ -169,7 +183,7 @@ func (s *searchIndex) sync(ctx context.Context, root string, files []indexedFile
 	for _, file := range files {
 		present[file.path] = struct{}{}
 		prev, known := stored[file.path]
-		if known && prev.size == file.size && prev.mtime == file.modTime.Unix() && prev.revision == termsRevisionInForce() {
+		if known && prev.size == file.size && prev.mtime == indexMtime(file.modTime) && prev.revision == termsRevisionInForce() {
 			continue
 		}
 		if err := replaceFileRows(ctx, tx, root, file, prev); err != nil {
@@ -264,7 +278,7 @@ func replaceFileRows(ctx context.Context, tx *dbx.Tx, root string, file indexedF
 		lineCount++
 	}
 	_, err = tx.ExecContext(ctx, memIndexFileUpsertSQL.For(tx.Dialect()),
-		root, file.path, file.size, file.modTime.Unix(), termsRevisionInForce(), firstRowid, lineCount)
+		root, file.path, file.size, indexMtime(file.modTime), termsRevisionInForce(), firstRowid, lineCount)
 	return err
 }
 
