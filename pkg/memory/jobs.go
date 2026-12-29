@@ -254,13 +254,17 @@ var (
 		Postgres: `UPDATE fb_memory_stage1_outputs SET selected_for_phase2=1,selected_for_phase2_source_updated_at=$1
 				WHERE thread_id=$2 AND agent_id=$3 AND project_key=$4 AND source_updated_at=$5`,
 	}
+	// memPhase2FailSQL stops at the status guard: the ownership condition is
+	// appended by memPhase2FailQuery, because a pass whose scope was reset can
+	// close the row it abandoned (ownership_token IS NULL) as well as the row
+	// it still owns, and only one of the two forms can match a given call.
 	memPhase2FailSQL = dbx.SQL{
 		SQLite: `UPDATE fb_memory_jobs SET status=?,finished_at=?,lease_until=NULL,retry_at=?,retry_remaining=retry_remaining-1,last_error=?
-		WHERE kind=? AND job_key=? AND agent_id=? AND status=? AND ownership_token=?`,
+		WHERE kind=? AND job_key=? AND agent_id=? AND status=?`,
 		MySQL: `UPDATE fb_memory_jobs SET status=?,finished_at=?,lease_until=NULL,retry_at=?,retry_remaining=retry_remaining-1,last_error=?
-		WHERE kind=? AND job_key=? AND agent_id=? AND status=? AND ownership_token=?`,
+		WHERE kind=? AND job_key=? AND agent_id=? AND status=?`,
 		Postgres: `UPDATE fb_memory_jobs SET status=$1,finished_at=$2,lease_until=NULL,retry_at=$3,retry_remaining=retry_remaining-1,last_error=$4
-		WHERE kind=$5 AND job_key=$6 AND agent_id=$7 AND status=$8 AND ownership_token=$9`,
+		WHERE kind=$5 AND job_key=$6 AND agent_id=$7 AND status=$8`,
 	}
 	// The claim itself is one statement on SQLite and PostgreSQL, whose upsert
 	// can name both its conflict target and the conditions the update needs.
@@ -908,6 +912,19 @@ func (s *Store) MarkGlobalPhase2Succeeded(ctx context.Context, scope Scope, owne
 	return owned, err
 }
 
+// memPhase2FailQuery renders the failure statement for d: the shared arm plus
+// the ownership condition this call is allowed to match. The appended
+// condition is the statement's ninth parameter, the ownership token the caller
+// passes last.
+func memPhase2FailQuery(d dbx.Dialect, allowUnowned bool) string {
+	token := dbx.Placeholder(d, 9)
+	ownership := ` AND ownership_token=` + token
+	if allowUnowned {
+		ownership = ` AND (ownership_token=` + token + ` OR ownership_token IS NULL)`
+	}
+	return memPhase2FailSQL.For(d) + ownership
+}
+
 func (s *Store) MarkGlobalPhase2Failed(ctx context.Context, scope Scope, ownershipToken, reason string, allowUnowned bool) (bool, error) {
 	if s == nil || s.DB == nil {
 		return false, nil
@@ -916,14 +933,8 @@ func (s *Store) MarkGlobalPhase2Failed(ctx context.Context, scope Scope, ownersh
 	if err != nil {
 		return false, err
 	}
-	d := dbx.DialectOf(s.DB)
-	token := dbx.Placeholder(d, 9)
-	ownershipClause := `ownership_token=` + token
-	if allowUnowned {
-		ownershipClause = `(ownership_token=` + token + ` OR ownership_token IS NULL)`
-	}
 	now := time.Now().Unix()
-	result, err := dbx.Exec(ctx, s.DB, memPhase2FailSQL.For(d)+ownershipClause,
+	result, err := dbx.Exec(ctx, s.DB, memPhase2FailQuery(dbx.DialectOf(s.DB), allowUnowned),
 		jobStatusError, now, now+phase2RetryDelay, reason, JobKindConsolidate, consolidateJobKey(agentID, scope), agentID, jobStatusRunning, ownershipToken)
 	if err != nil {
 		return false, err
