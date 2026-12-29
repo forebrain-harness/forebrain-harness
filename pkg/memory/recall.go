@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -219,9 +220,11 @@ type ManifestGap struct {
 // results and citation matching. Accepted forms: project-relative
 // (`MEMORY.md`, `extensions/ad_hoc/notes/<file>.md`), `global/`-prefixed,
 // absolute paths under either scope's memory root, and the
-// `projects/<key>/...` alias for the session's own project. `./`, backslash
-// and duplicate-slash forms are cleaned; case is preserved and `global/` is
-// kept. A path resolving to something a memory root carries but is not a
+// `projects/<key>/...` alias for the session's own project. `./`, `..`,
+// backslash and duplicate-slash forms are cleaned the way the filesystem
+// resolves them; case is preserved, and `global/`-prefixed input resolves to
+// the bare path under the global scope (ScopeGlobal), never a path that keeps
+// the prefix. A path resolving to something a memory root carries but is not a
 // memory file — an authored skill, a context-save checkpoint, a pipeline
 // working file (see isMemoryFile) — is refused with everything else the map
 // does not recognize: the recall ledger counts memory files only. ok=false for
@@ -333,20 +336,15 @@ func cutDirAlias(cleaned, dir, key string) (string, bool) {
 	return alias, true
 }
 
-// pathClean normalizes a slash path: `.` segments, `./` prefixes and
-// duplicate slashes collapse; case is preserved.
+// pathClean normalizes a slash path the way the filesystem resolves it: `.`
+// and `..` segments fold, duplicate slashes and a trailing slash collapse,
+// case is preserved. A leading `..` (a path that escapes the root) survives
+// for the caller's own bounds check to refuse.
 func pathClean(p string) string {
-	segments := strings.Split(p, "/")
-	out := make([]string, 0, len(segments))
-	for _, segment := range segments {
-		switch segment {
-		case "", ".":
-			continue
-		default:
-			out = append(out, segment)
-		}
+	if p == "" {
+		return ""
 	}
-	return strings.Join(out, "/")
+	return path.Clean(p)
 }
 
 // RecallKindForPath classifies a normalized memory path: the injected summary,
@@ -660,7 +658,7 @@ func sortedRecalled(merged map[string]*recalledSeed) []RecalledEntry {
 // collectSession gathers one session's contributions: its manifest rows and
 // its persisted messages.
 func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, projectKey string) ([]recalledSeed, []citationSeed, error) {
-	records, err := c.collectManifests(ctx, node)
+	records, err := c.collectManifests(ctx, node, projectKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -692,8 +690,12 @@ func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, 
 
 // collectManifests reads the session's frozen instruction manifests and turns
 // every entry into an injected-recall record. The manifest row's updated_at is
-// the freeze instant — when the content entered context.
-func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode) ([]recalledSeed, error) {
+// the freeze instant — when the content entered context. Each entry's path is
+// normalized through the same alias map citations and tool reads use, so a
+// manifest row written under `global/` addressing and a citation written in
+// any other alias are one key; a row whose path resolves to a different scope
+// than the one it declares is skipped rather than booked to the wrong ledger.
+func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode, projectKey string) ([]recalledSeed, error) {
 	rows, err := c.store.ListSessionPromptStateByPrefix(ctx, node.id, MemoryInstructionStateKey+"|")
 	if err != nil {
 		return nil, err
@@ -708,9 +710,8 @@ func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode
 			continue // a row the writer never wrote: skip, not guess
 		}
 		for _, entry := range manifest.Entries {
-			scope := entry.Scope
-			path := entry.Path
-			if scope == "" || path == "" {
+			normScope, normPath, ok := NormalizeMemoryPath(c.roots, projectKey, entry.Path)
+			if !ok || string(normScope) != entry.Scope {
 				continue
 			}
 			snapshot := boundedSnapshot(entry.Snapshot)
@@ -720,8 +721,8 @@ func (c *RecallCollector) collectManifests(ctx context.Context, node sessionNode
 			}
 			records = append(records, recalledSeed{
 				entry: RecalledEntry{
-					Scope:  scope,
-					Path:   path,
+					Scope:  string(normScope),
+					Path:   normPath,
 					Kind:   entry.Kind,
 					Source: entry.Source,
 					FirstSeen: RecallFirstSeen{
@@ -884,11 +885,16 @@ func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, 
 	if !ok {
 		return nil
 	}
-	start, lines, parsed := parseNumberedLines(result)
+	numbered, parsed := parseNumberedLines(result)
 	if !parsed {
 		return nil
 	}
-	return []recalledSeed{c.seed(node, agent, scope, path, RecallSourceRead, at, lines, start)}
+	seed := c.seed(node, agent, scope, path, RecallSourceRead, at, snapshotLinesOf(numbered), numbered[0].Number)
+	// seed numbers its lines start+i; a read's own `NN|` prefixes are the only
+	// absolute numbers the model saw, so a gap between them survives instead of
+	// being filled by a running counter.
+	seed.entry.Snapshot = snapshotFromNumbered(numbered)
+	return []recalledSeed{seed}
 }
 
 // recordShellGrep folds a shell grep's shown hits. The command text decides
@@ -1243,25 +1249,28 @@ func countsOf(recalled int, cited []CitationRecord) RecallCounts {
 	return counts
 }
 
-// parseNumberedLines reads a read_file result's leading `NN| text` lines and
-// returns their absolute numbers. Anything past the first non-numbered line
-// (a budget note, a refusal) is not file content.
-func parseNumberedLines(result string) (int, []string, bool) {
-	var lines []string
-	start := 0
+// parseNumberedLines reads a read_file result's `NN|text` lines and returns
+// them with the absolute file numbers their own prefixes carry. The tool may
+// put a note line IN FRONT of the content (a budget cut, a skill path repair)
+// and a note or refusal after it: leading lines that are not numbered content
+// are skipped, and the first non-numbered line after content ends the block.
+// Numbers come from the prefix, never from a running counter, so a gap in what
+// was shown stays a gap.
+func parseNumberedLines(result string) ([]RecallSnapshotLine, bool) {
+	var lines []RecallSnapshotLine
 	for _, line := range strings.Split(result, "\n") {
 		numberText, text, ok := strings.Cut(line, "|")
 		number, err := strconv.Atoi(strings.TrimSpace(numberText))
 		if !ok || err != nil || number < 1 {
+			if len(lines) == 0 {
+				continue
+			}
 			break
 		}
-		if start == 0 {
-			start = number
-		}
-		lines = append(lines, text)
+		lines = append(lines, RecallSnapshotLine{Number: number, Text: text})
 	}
-	if start == 0 {
-		return 0, nil, false
+	if len(lines) == 0 {
+		return nil, false
 	}
-	return start, lines, true
+	return lines, true
 }

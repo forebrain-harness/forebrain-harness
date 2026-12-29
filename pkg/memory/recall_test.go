@@ -933,11 +933,14 @@ func TestMemoryRecallCitationUsesLaterSearchWindow(t *testing.T) {
 }
 
 // TestMemoryRecallCitationAliasMatch matches a citation written in the tools'
-// global addressing against the entry the manifest injected.
+// global addressing against the entry the manifest injected. The manifest
+// names a global entry the way its writer does — readSummaryWithManifest
+// (pkg/memory/instruction.go) prefixes the global scope's summary path with
+// `global/` — so the fixture uses the writer's own shape.
 func TestMemoryRecallCitationAliasMatch(t *testing.T) {
 	ctx, store, collector, _ := newRecallFixture(t)
 	manifest := &InstructionManifest{Entries: []ManifestEntry{{
-		Scope: string(ScopeGlobal), Path: "memory_summary.md", Kind: RecallKindSummary, Source: RecallSourceInjected,
+		Scope: string(ScopeGlobal), Path: "global/memory_summary.md", Kind: RecallKindSummary, Source: RecallSourceInjected,
 		Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{{Number: 1, Text: "global rule"}}},
 	}}}
 	freezeManifest(t, collector.store, "s-main", "rg0|global", "i", manifest)
@@ -1093,6 +1096,249 @@ func TestMemoryRecallCountsPercentRounding(t *testing.T) {
 		if got := countsOf(tc.recalled, records); got.CitedPercent != tc.want || got.Recalled != tc.recalled || got.Cited != tc.cited {
 			t.Fatalf("countsOf(%d, %d cited entries) = %+v, want percent %d", tc.recalled, tc.cited, got, tc.want)
 		}
+	}
+}
+
+// TestMemoryRecallGlobalSummaryManifestKeyMatchesCitationAndRead drives the
+// real manifest writer: a global summary is recorded under the writer's own
+// `global/memory_summary.md` path. The collector must key it as the bare path
+// under the global scope, so citations written in the tools' global
+// addressing (relative or absolute) match it, and a later memories_read of
+// the same file unions into the one entry instead of splitting it in two.
+func TestMemoryRecallGlobalSummaryManifestKeyMatchesCitationAndRead(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	globalRoot := collector.roots.Scope(GlobalScope())
+	if err := os.MkdirAll(globalRoot.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(SummaryPath(globalRoot), []byte("global rule one\nglobal rule two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, entry, err := readSummaryWithManifest(globalRoot, ScopeGlobal, globalSummaryBudgets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry == nil || entry.Scope != string(ScopeGlobal) || entry.Path != "global/memory_summary.md" {
+		t.Fatalf("the manifest writer must name the global summary under global/: %+v", entry)
+	}
+	freezeManifest(t, collector.store, "s-main", "gs|"+projectKey, "i", &InstructionManifest{Entries: []ManifestEntry{*entry}})
+
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "global/memory_summary.md", 1, 2, "relative global path"))
+	appendStoredMessage(t, store, "s-main", citationMessage(t, globalRoot.MemoryRoot+"/memory_summary.md", 1, 1, "absolute global path"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one injected global summary: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	recalled := recall.Recalled[0]
+	if recalled.Scope != string(ScopeGlobal) || recalled.Path != "memory_summary.md" || recalled.Kind != RecallKindSummary || recalled.Source != RecallSourceInjected {
+		t.Fatalf("global manifest entry keyed wrong: %+v", recalled)
+	}
+	if len(recall.Cited) != 2 {
+		t.Fatalf("cited = %d, want both citations matched: %+v", len(recall.Cited), recall.Cited)
+	}
+	for _, record := range recall.Cited {
+		if !record.Available || record.Window == nil || record.RecalledID != recalled.ID {
+			t.Fatalf("citation into the global summary must be available: %+v", record)
+		}
+	}
+	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 1 || recall.Counts.CitedPercent != 100 {
+		t.Fatalf("counts wrong: %+v", recall.Counts)
+	}
+
+	// A manifest row whose declared scope disagrees with the scope its path
+	// normalizes to is skipped, never booked to the wrong ledger: this one
+	// declares global but names a project-relative file.
+	freezeManifest(t, collector.store, "s-main", "gs-mismatch|"+projectKey, "i", &InstructionManifest{Entries: []ManifestEntry{{
+		Scope: string(ScopeGlobal), Path: "MEMORY.md", Kind: RecallKindFile, Source: RecallSourceInjected,
+		Snapshot: &RecallSnapshot{StartLine: 1, Lines: []RecallSnapshotLine{{Number: 1, Text: "project registry"}}},
+	}}})
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("cross-scope manifest entry must be skipped: %+v", recall.Recalled)
+	}
+
+	// A later memories_read of the same global file is the same recalled
+	// entry, not a second one keyed `global|global/...`.
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "memories_read", `{"path":"global/memory_summary.md"}`, "c-read"))
+	readResult, err := json.Marshal(ReadResponse{Path: "global/memory_summary.md", StartLineNumber: 1, Content: "global rule one\nglobal rule two\nglobal rule three"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c-read", string(readResult)))
+	recall, err = collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d after the memories_read, want the single merged global entry: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	if recall.Recalled[0].Source != RecallSourceInjected {
+		t.Fatalf("the earlier injected arrival must keep the source: %+v", recall.Recalled[0])
+	}
+	byNumber := map[int]string{}
+	for _, line := range recall.Recalled[0].Snapshot.Lines {
+		byNumber[line.Number] = line.Text
+	}
+	if len(byNumber) != 3 || byNumber[1] != "global rule one" || byNumber[3] != "global rule three" {
+		t.Fatalf("snapshot union wrong: %+v", recall.Recalled[0].Snapshot)
+	}
+}
+
+// TestMemoryRecallGlobalPendingNoteManifestKeyMatchesCitation drives the real
+// pending-note writer: a global note's manifest entry carries the writer's
+// `global/extensions/...` path with the global scope. The collector must key
+// it as the bare `extensions/...` path under the global scope so a citation
+// in the tools' global addressing still matches it.
+func TestMemoryRecallGlobalPendingNoteManifestKeyMatchesCitation(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	globalRoot := collector.roots.Scope(GlobalScope())
+	notesDir := filepath.Join(globalRoot.MemoryRoot, filepath.FromSlash(AdHocNotesDir))
+	if err := os.MkdirAll(notesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(notesDir, "n1.md"), []byte("global note rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, entries := renderPendingNotesSectionWithManifest(collector.roots, projectKey, false)
+	if len(entries) != 1 || entries[0].Scope != string(ScopeGlobal) || entries[0].Path != "global/extensions/ad_hoc/notes/n1.md" {
+		t.Fatalf("the pending-note writer must name the global note under global/: %+v", entries)
+	}
+	freezeManifest(t, collector.store, "s-main", "gn|"+projectKey, "i", &InstructionManifest{Entries: entries})
+
+	appendStoredMessage(t, store, "s-main", citationMessage(t, "global/extensions/ad_hoc/notes/n1.md", 1, 1, "global note used"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one global note: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Scope != string(ScopeGlobal) || entry.Path != "extensions/ad_hoc/notes/n1.md" || entry.Kind != RecallKindNote {
+		t.Fatalf("global pending note keyed wrong: %+v", entry)
+	}
+	if len(recall.Cited) != 1 || !recall.Cited[0].Available || recall.Cited[0].RecalledID != entry.ID || recall.Counts.Cited != 1 {
+		t.Fatalf("citation into the global pending note must match: cited=%+v counts=%+v", recall.Cited, recall.Counts)
+	}
+}
+
+// TestMemoryRecallNormalizeFoldsDotDotInsideRoots pins the alias map's `..`
+// folding: a path the file tools resolve to a real memory file (filepath.Join
+// collapses `sub/..`) must key the same normalized path, and one that escapes
+// the root must stay refused.
+func TestMemoryRecallNormalizeFoldsDotDotInsideRoots(t *testing.T) {
+	roots, err := ResolveRootsForAgent(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "-Users-ada-work-api"
+	project := roots.Scope(ProjectScopeOrSkip(t, key)).MemoryRoot
+	base := roots.Base()
+
+	cases := []struct {
+		name   string
+		raw    string
+		scope  ScopeKind
+		path   string
+		wantOK bool
+	}{
+		{"relative dot-dot inside root", "sub/../MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"absolute dot-dot inside root", project + "/sub/../MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"extensions dot-dot to registry", "extensions/../MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"absolute projects alias dot-dot", base + "/projects/" + key + "/sub/../MEMORY.md", ScopeProject, "MEMORY.md", true},
+		{"relative escape refused", "../MEMORY.md", "", "", false},
+		{"nested escape refused", "a/../../b", "", "", false},
+		{"escape out of extensions refused", "extensions/../../global/MEMORY.md", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scope, path, ok := NormalizeMemoryPath(roots, key, tc.raw)
+			if ok != tc.wantOK {
+				t.Fatalf("NormalizeMemoryPath(%q) ok=%v, want %v", tc.raw, ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if string(scope) != string(tc.scope) || path != tc.path {
+				t.Fatalf("NormalizeMemoryPath(%q) = (%s, %s), want (%s, %s)", tc.raw, scope, path, tc.scope, tc.path)
+			}
+		})
+	}
+}
+
+// TestMemoryRecallReadFileBudgetNotePrefixIsSkipped pins the read_file result
+// shape the tool actually writes: a budget note line IN FRONT of the numbered
+// content. The note is not file content and must not stop the numbered block
+// from being collected; a `|` inside a file line stays in the line's text.
+func TestMemoryRecallReadFileBudgetNotePrefixIsSkipped(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryPath := recallScopeRoot(t, collector.roots, projectKey, false) + "/MEMORY.md"
+	args, err := json.Marshal(map[string]any{"file_path": memoryPath, "offset": 0, "limit": 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1",
+		"note: this read was shortened to the 25000-token budget for one read "+
+			"(the window asked for is 40000 tokens): lines 1-2 are shown, 2 of the 5 lines asked for; "+
+			"the rest starts at offset 2.\n\n"+
+			"1|rule alpha\n2|rule beta|with pipe\n"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want the one read memory file: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	entry := recall.Recalled[0]
+	if entry.Scope != string(ScopeProject) || entry.Path != "MEMORY.md" || entry.Source != RecallSourceRead {
+		t.Fatalf("entry wrong: %+v", entry)
+	}
+	if entry.Snapshot == nil || len(entry.Snapshot.Lines) != 2 {
+		t.Fatalf("numbered lines behind the budget note were lost: %+v", entry.Snapshot)
+	}
+	if entry.Snapshot.StartLine != 1 ||
+		entry.Snapshot.Lines[0].Number != 1 || entry.Snapshot.Lines[0].Text != "rule alpha" ||
+		entry.Snapshot.Lines[1].Number != 2 || entry.Snapshot.Lines[1].Text != "rule beta|with pipe" {
+		t.Fatalf("snapshot lines wrong: %+v", entry.Snapshot.Lines)
+	}
+}
+
+// TestMemoryRecallReadFileKeepsPrefixedLineNumbers pins that a read's snapshot
+// carries the absolute numbers its own line prefixes show: a gap between what
+// read_file rendered stays a gap instead of being filled by a running counter.
+func TestMemoryRecallReadFileKeepsPrefixedLineNumbers(t *testing.T) {
+	ctx, store, collector, projectKey := newRecallFixture(t)
+	memoryPath := recallScopeRoot(t, collector.roots, projectKey, false) + "/MEMORY.md"
+	args, err := json.Marshal(map[string]any{"file_path": memoryPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStoredMessage(t, store, "s-main", assistantWithCall(t, "read_file", string(args), "c1"))
+	appendStoredMessage(t, store, "s-main", toolResult(t, "c1", "1|first rule\n4|fourth rule\n"))
+
+	recall, err := collector.Collect(ctx, "s-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recall.Recalled) != 1 {
+		t.Fatalf("recalled = %d, want 1: %+v", len(recall.Recalled), recall.Recalled)
+	}
+	snapshot := recall.Recalled[0].Snapshot
+	if snapshot == nil || len(snapshot.Lines) != 2 || snapshot.StartLine != 1 {
+		t.Fatalf("snapshot wrong: %+v", snapshot)
+	}
+	if snapshot.Lines[0].Number != 1 || snapshot.Lines[0].Text != "first rule" || snapshot.Lines[1].Number != 4 || snapshot.Lines[1].Text != "fourth rule" {
+		t.Fatalf("a gap between shown line numbers must survive the snapshot: %+v", snapshot.Lines)
 	}
 }
 
