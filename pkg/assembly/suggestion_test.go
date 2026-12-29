@@ -11,8 +11,10 @@ import (
 )
 
 // TestSuggestionStructuralFilter pins the post-filter to structural checks
-// only: short inputs of any language, single words and slash commands pass, and
-// tone/wording never causes rejection (tone belongs to SuggestionPrompt).
+// only: short inputs of any language, non-marker single words and slash
+// commands pass, whole-reply silence markers are rejected in the wrapped and
+// misspelled forms models actually emit, and tone/wording never causes
+// rejection (tone belongs to SuggestionPrompt).
 func TestSuggestionStructuralFilter(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -35,7 +37,18 @@ func TestSuggestionStructuralFilter(t *testing.T) {
 		{"   ", "empty"},
 		{"<silence/>", "silence"},
 		{"  <silence/>  ", "silence"},
-		{"silence", ""},
+		{"<silence />", "silence"},
+		{"<silence>", "silence"},
+		{"</silence>", "silence"},
+		{"<silence></silence>", "silence"},
+		{"[silence]", "silence"},
+		{"  [Silence]  ", "silence"},
+		{"<slience/>", "silence"},
+		{"`<silence/>`", "silence"},
+		{`"silence."`, "silence"},
+		{"silence", "silence"},
+		{"Stay silent", "silence"},
+		{"add a silence flag", ""},
 		{"run the tests\n- step", "has_formatting"},
 		{"run\r\ntests", "has_formatting"},
 		{"**run tests**", "has_formatting"},
@@ -57,7 +70,7 @@ func TestSuggestionStructuralFilter(t *testing.T) {
 // TestSuggestionPromptContract pins the properties SuggestionPrompt relies on:
 // English-only instructions and examples (owner rule), provider-neutral text with
 // no vendor/model names, explicit no-tools and no-reversal rules, and the literal
-// silence token wired to exact string equality in SuggestionRejection.
+// silence token the prompt asks for.
 func TestSuggestionPromptContract(t *testing.T) {
 	for _, r := range SuggestionPrompt {
 		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
@@ -88,7 +101,7 @@ func TestSuggestionPromptContract(t *testing.T) {
 // some providers, moving the instruction before the cached history), and a
 // model that answers with the silence token produces no ghost.
 func TestSuggestNextStepSilenceTokenAndPlacement(t *testing.T) {
-	for _, reply := range []string{suggestionSilenceToken, "  " + suggestionSilenceToken + "\n"} {
+	for _, reply := range []string{suggestionSilenceToken, "  " + suggestionSilenceToken + "\n", "[silence]", "<slience/>"} {
 		var gotInstruction llm.Message
 		svc := Service{ConversationSummary: func(string) ConversationSummarizer {
 			return func(_ context.Context, instruction llm.Message) (*llm.Result, error) {

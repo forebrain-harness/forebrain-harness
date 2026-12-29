@@ -1,8 +1,8 @@
 // Prompt suggestion: predict the user's next message over the conversation's
 // cached request prefix, then unwrap and shape-check the answer so only a
 // single-line plain-text input is offered as ghost text. Tone and semantic fit
-// belong to SuggestionPrompt; the post-filter checks structure and the explicit
-// silence token only.
+// belong to SuggestionPrompt; the post-filter checks structure and whole-reply
+// silence markers only.
 package assembly
 
 import (
@@ -17,8 +17,10 @@ import (
 // suggestionSilenceToken is the prompt's explicit silence reply. It is markup
 // rather than an English word because pairing a word like "silence" with "in
 // the user's own language" let models translate it into another language when
-// they decided to stay silent. SuggestionRejection matches it by exact string
-// equality, so a translated word would slip through as text.
+// they decided to stay silent. Models do not always reproduce the token byte
+// for byte — they wrap it in other delimiters, change case or spacing, or
+// misspell it — so SuggestionRejection also recognizes those whole-reply
+// silence markers instead of offering them as ghost text.
 const suggestionSilenceToken = "<silence/>"
 
 // SuggestionPrompt is the single instruction appended to the conversation's own
@@ -72,6 +74,19 @@ Format: 2-12 words, in the user's own language and style. Reply with ONLY the su
 // captured and compared in the replacer rather than matched by \1.
 var suggestionTagPair = regexp.MustCompile(`(?is)^<(suggestion|response|output|answer|result)>([\s\S]*)</(suggestion|response|output|answer|result)>$`)
 
+// The tag-shaped silence spellings a model may emit instead of the canonical
+// <silence/>: paired tags, self-closing tags with optional spacing, and a lone
+// opening or closing tag.
+var (
+	suggestionSilenceTagPair = regexp.MustCompile(`(?is)^<\s*([^<>/]+?)\s*>\s*</\s*([^<>/]+?)\s*>$`)
+	suggestionSilenceTag     = regexp.MustCompile(`(?is)^<\s*/?\s*([^<>/]+?)\s*/?\s*>$`)
+)
+
+var suggestionSilenceWrappers = [][2]string{
+	{"[", "]"}, {"(", ")"}, {"{", "}"}, {"【", "】"}, {"（", "）"}, {"［", "］"},
+	{`"`, `"`}, {"'", "'"}, {"`", "`"}, {"“", "”"}, {"‘", "’"}, {"_", "_"},
+}
+
 // suggestionLabel strips a leading English "Suggestion:" / "Response:" style
 // label before the prediction itself.
 var suggestionLabel = regexp.MustCompile(`(?i)^\s*(suggested\s+(response|reply|input|prompt)|suggestion|response|reply|answer|output|result)\s*[:：]\s*`)
@@ -96,18 +111,124 @@ func NormalizeSuggestion(raw string) string {
 	return strings.TrimSpace(t)
 }
 
+// silenceMarkerText reduces a whole-reply silence marker to its bare text:
+// [silence], `<silence/>`, <silence />, <silence></silence>, (Silence.) and
+// trailing sentence punctuation are peeled repeatedly, and whitespace is
+// collapsed. Only whole-reply markers are recognized later, so a real
+// suggestion that merely mentions silence is not treated as a marker.
+func silenceMarkerText(text string) string {
+	t := strings.TrimSpace(text)
+	for {
+		t = strings.TrimSpace(strings.TrimRight(t, ".!?。！？"))
+		if t == "" {
+			return ""
+		}
+		inner, ok := trimSuggestionSilenceWrapper(t)
+		if !ok {
+			break
+		}
+		t = inner
+	}
+	return strings.ToLower(strings.Join(strings.Fields(t), " "))
+}
+
+// trimSuggestionSilenceWrapper peels one paired delimiter or tag wrapper from
+// t, reporting false when t is not wholly wrapped.
+func trimSuggestionSilenceWrapper(t string) (string, bool) {
+	for _, pair := range suggestionSilenceWrappers {
+		if len(t) > len(pair[0])+len(pair[1]) && strings.HasPrefix(t, pair[0]) && strings.HasSuffix(t, pair[1]) {
+			return t[len(pair[0]) : len(t)-len(pair[1])], true
+		}
+	}
+	if m := suggestionSilenceTagPair.FindStringSubmatch(t); m != nil && strings.EqualFold(m[1], m[2]) {
+		return m[1], true
+	}
+	if m := suggestionSilenceTag.FindStringSubmatch(t); m != nil {
+		return m[1], true
+	}
+	return "", false
+}
+
+// isSilenceMarker reports whether the normalized reply is a whole-reply
+// silence signal. Besides the canonical token it accepts the shapes models
+// actually return for it — wrapped or cased variants, small misspellings such
+// as <slience/>, and the bare phrase "stay silent". Only a lone word is
+// compared fuzzily, so ordinary suggestions that mention silence are untouched.
+func isSilenceMarker(text string) bool {
+	marker := silenceMarkerText(text)
+	if marker == "stay silent" || marker == "stay quiet" {
+		return true
+	}
+	if marker == "" || strings.ContainsAny(marker, " \t\r\n") || !isASCIILowerLetters(marker) {
+		return false
+	}
+	return editDistanceAtMost(marker, "silence", 2)
+}
+
+func isASCIILowerLetters(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// editDistanceAtMost reports whether the Levenshtein distance between two
+// lowercase ASCII words is at most max.
+func editDistanceAtMost(a, b string, max int) bool {
+	if a == b {
+		return true
+	}
+	if len(a)-len(b) > max || len(b)-len(a) > max {
+		return false
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		rowMin := cur[0]
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			best := prev[j] + 1
+			if v := cur[j-1] + 1; v < best {
+				best = v
+			}
+			if v := prev[j-1] + cost; v < best {
+				best = v
+			}
+			cur[j] = best
+			if best < rowMin {
+				rowMin = best
+			}
+		}
+		if rowMin > max {
+			return false
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)] <= max
+}
+
 // SuggestionRejection runs structural checks only, returning the reason a
 // normalized prediction must not be offered, or "" when it is acceptable:
-// empty, silence (exact match on suggestionSilenceToken), has_formatting (line
-// breaks or markdown emphasis characters, since the composer ghost is a single
-// plain-text line), too_long (100 runes or more), too_many_words (more than 12
-// whitespace-separated fields). Tone, wording and semantic fit belong to the
-// prompt, never to string-matching word lists here.
+// empty, silence (a whole-reply silence marker, including the canonical token
+// and wrapped or misspelled variants), has_formatting (line breaks or markdown
+// emphasis characters, since the composer ghost is a single plain-text line),
+// too_long (100 runes or more), too_many_words (more than 12 whitespace-
+// separated fields). Tone, wording and semantic fit belong to the prompt,
+// never to string-matching word lists here.
 func SuggestionRejection(text string) string {
 	if text == "" {
 		return "empty"
 	}
-	if text == suggestionSilenceToken {
+	if isSilenceMarker(text) {
 		return "silence"
 	}
 	if strings.ContainsAny(text, "\n\r*") {
