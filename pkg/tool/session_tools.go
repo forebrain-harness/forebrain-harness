@@ -307,8 +307,9 @@ type enterPlanModeInput struct {
 }
 
 // memoriesAddAdHocNoteDescription carries where a note lands: the tool
-// returns that path, and reading the note back by the bare filename it was
-// written with fails, so the read-back rule lives here with the tool.
+// returns that path, and a later memories_read of the note — by that path or
+// by its bare filename — reports the same stored path, so the read-back rule
+// lives here with the tool.
 const memoriesAddAdHocNoteDescription = "Save one append-only memory note when the user asks to remember, forget or update something, or states a standing rule about how to work that outlives the current task. Decisions about what to build (product behavior, UI, prototype or plan content) are not memory; they belong to the artifact that records them. It is stored under " + memory.AdHocNotesDir + "/ in the chosen scope; pass the returned path verbatim to memories_read."
 
 const enterPlanModeDescription = `Use proactively before a non-trivial implementation: plan mode lets you explore and get the user's sign-off on an approach before writing code, which prevents wasted effort. Entering it requires the user's consent.
@@ -1532,9 +1533,11 @@ func memoryBackend(runtime *AgentToolRuntime) (memory.Backend, error) {
 	globalRoot := roots.Scope(memory.GlobalScope()).MemoryRoot
 	backend := memory.NewScoped(projectRoot, globalRoot)
 	// The BM25 index lives in the state database, which the session store owns
-	// the handle to. Without it the tools still search, by exact substring in
-	// path order; with it a query also recalls memories that merely share a
-	// term with it, and results come back most relevant first.
+	// the handle to. Search is the index's job: a query recalls the memories
+	// that share a term with it, most relevant first, and a backend given no
+	// index answers a search with "memory search index unavailable" rather
+	// than falling back to substring matching. Listing and reading need no
+	// index.
 	if runtime.Sess != nil {
 		backend = backend.WithSearchIndex(runtime.Sess.DB())
 	}

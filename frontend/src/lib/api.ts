@@ -4140,14 +4140,6 @@ export const forebrainApi = {
     }
   },
 
-  memorySettings() {
-    return api.get<{ settings: MemorySettings }>('/memories/settings').then((res) => res.data.settings)
-  },
-
-  updateMemorySettings(body: { featureEnabled?: boolean; threadId?: string }) {
-    return postJson<{ settings: MemorySettings }, typeof body>('/memories/settings', body).then((res) => res.settings)
-  },
-
   resetMemories(
     body?:
       | { scope: 'project'; projectId: string }
@@ -4168,26 +4160,6 @@ export const forebrainApi = {
       '/memories/reset',
       payload,
     )
-  },
-
-  memoryFilesList(query: {
-    scope: 'global' | 'project'
-    projectId?: string
-    page?: number
-    pageSize?: number
-    sort?: 'created' | 'updated'
-    order?: 'asc' | 'desc'
-    q?: string
-  }) {
-    const params = new URLSearchParams()
-    params.set('scope', query.scope)
-    if (query.projectId) params.set('project_id', query.projectId)
-    if (query.page) params.set('page', String(query.page))
-    if (query.pageSize) params.set('page_size', String(query.pageSize))
-    if (query.sort) params.set('sort', query.sort)
-    if (query.order) params.set('order', query.order)
-    if (query.q) params.set('q', query.q)
-    return api.get<MemoryFilesResponse>(`/memories/files?${params.toString()}`).then((res) => res.data)
   },
 
   /** One page of the memory file table, in the shape every table's list takes

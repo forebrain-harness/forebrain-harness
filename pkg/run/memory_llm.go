@@ -24,9 +24,9 @@ import (
 //
 // The assembly itself lives in pkg/memory (memory.NewPipeline); what stays here
 // is only what this layer knows: how to construct an LLM client for a model,
-// and how to derive the rollout limit and rate-limit guard from the provider
-// that model resolves to. pkg/memory cannot do that itself without importing
-// pkg/run, which would be a cycle.
+// and how to derive the stage-1 rollout limit from the provider that model
+// resolves to. pkg/memory cannot do that itself without importing pkg/run,
+// which would be a cycle.
 func (r *Runner) buildMemoryPipeline() *memory.Pipeline {
 	if r == nil {
 		return nil
@@ -315,8 +315,10 @@ func (r *memoryConsolidationRunner) RunMemoryConsolidation(ctx context.Context, 
 }
 
 // LaunchMemoryStartup starts the background memory pipeline for the given
-// session asynchronously. It is a no-op when the memory feature is disabled,
-// a pipeline cannot be built, or a pipeline pass is already running.
+// session asynchronously. It is a no-op when the memory feature is disabled
+// or a pipeline cannot be built. It keeps no in-flight guard of its own:
+// overlapping launches each start a pass, and the store's claims (stage-1
+// jobs, one phase-2 scope at a time) keep them from doing the same work twice.
 func (r *Runner) LaunchMemoryStartup(sessionID string) {
 	if r == nil {
 		return
