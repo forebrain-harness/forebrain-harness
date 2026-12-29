@@ -159,6 +159,213 @@ func TestMemoriesSettingsStrictJSONAndStorePrecondition(t *testing.T) {
 	}
 }
 
+// memoriesSettingsServer builds the settings surface over one state database
+// holding the given forebrain.yaml document: the file is on disk, its sections
+// are seeded into the state database, and the memory store is bound to that
+// same database for the primary agent "main". The runtime configuration the
+// server holds is the empty root — the switch a fresh process starts on — so a
+// read of the stored value can be told apart from a read of the running one.
+func memoriesSettingsServer(t *testing.T, document string) (*Server, *memory.Store) {
+	t.Helper()
+	home := t.TempDir()
+	configPath := filepath.Join(home, "forebrain.yaml")
+	if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	seedConfigDocument(t, db, document)
+	env := (&process.Environment{Deps: &run.Deps{}, Root: home, ConfigPath: configPath, SQL: db}).WithDepsConfig(&appcfg.Root{})
+	store := memory.NewStore(db, "main")
+	return &Server{Home: home, Env: env, MemoryStore: store}, store
+}
+
+func memoriesSettingsAnswer(t *testing.T, recorder *httptest.ResponseRecorder) memory.Settings {
+	t.Helper()
+	var answer struct {
+		Settings memory.Settings `json:"settings"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("body=%q: %v", recorder.Body.String(), err)
+	}
+	return answer.Settings
+}
+
+// TestMemoriesSettingsGetAnswersStoredSwitchNotRuntime pins what the settings
+// page draws its toggle from: the stored switch, the same value a write
+// answers with, never the switch the running process still holds. A process
+// started with memory on would otherwise keep answering "on" for its whole
+// life, whatever the settings page saved.
+func TestMemoriesSettingsGetAnswersStoredSwitchNotRuntime(t *testing.T) {
+	server, _ := memoriesSettingsServer(t, "features:\n  memories: false\n")
+	recorder := httptest.NewRecorder()
+	server.handleMemoriesSettings(recorder, httptest.NewRequest(http.MethodGet, "/memories/settings", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	if settings := memoriesSettingsAnswer(t, recorder); settings.Enabled {
+		t.Fatalf("GET answered the running process's switch (enabled=%v) body=%q", settings.Enabled, recorder.Body.String())
+	}
+}
+
+// TestMemoriesSettingsWriteIsVisibleToTheNextRead pins that the write and the
+// read answer with one value: a save followed by a read must not show the
+// switch it replaced.
+func TestMemoriesSettingsWriteIsVisibleToTheNextRead(t *testing.T) {
+	server, _ := memoriesSettingsServer(t, "features:\n  memories: true\n")
+	write := httptest.NewRecorder()
+	server.handleMemoriesSettings(write, httptest.NewRequest(http.MethodPost, "/memories/settings", strings.NewReader(`{"feature_enabled":false}`)))
+	if write.Code != http.StatusOK {
+		t.Fatalf("write status=%d body=%q", write.Code, write.Body.String())
+	}
+	read := httptest.NewRecorder()
+	server.handleMemoriesSettings(read, httptest.NewRequest(http.MethodGet, "/memories/settings", nil))
+	if read.Code != http.StatusOK {
+		t.Fatalf("read status=%d body=%q", read.Code, read.Body.String())
+	}
+	if read.Body.String() != write.Body.String() {
+		t.Fatalf("the read answered %q after the write answered %q", read.Body.String(), write.Body.String())
+	}
+	if settings := memoriesSettingsAnswer(t, read); settings.Enabled {
+		t.Fatalf("the saved switch reads as enabled=%v body=%q", settings.Enabled, read.Body.String())
+	}
+}
+
+// TestMemoriesSettingsGetNeedsAStateDatabase pins the one precondition a
+// settings read has: with no state database there is nothing to read the
+// switch from, and an empty answer must not be passed off as "memory off".
+func TestMemoriesSettingsGetNeedsAStateDatabase(t *testing.T) {
+	server := &Server{Home: t.TempDir()}
+	recorder := httptest.NewRecorder()
+	server.handleMemoriesSettings(recorder, httptest.NewRequest(http.MethodGet, "/memories/settings", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	if got := strings.TrimSpace(recorder.Body.String()); got != "memory settings unavailable" {
+		t.Fatalf("body=%q, want the unavailable message", got)
+	}
+}
+
+// TestMemoriesSettingsUnknownThreadChangesNothing pins the answer a thread id
+// no conversation of this agent owns gets: refused, and neither half of the
+// save landed.
+func TestMemoriesSettingsUnknownThreadChangesNothing(t *testing.T) {
+	server, store := memoriesSettingsServer(t, "features:\n  memories: true\nmemories:\n  max_unused_days: 30\n")
+	recorder := httptest.NewRecorder()
+	server.handleMemoriesSettings(recorder, httptest.NewRequest(http.MethodPost, "/memories/settings", strings.NewReader(`{"feature_enabled":false,"thread_id":"missing-thread"}`)))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	if got := strings.TrimSpace(recorder.Body.String()); got != "会话不存在" {
+		t.Fatalf("body=%q, want the not-found message", got)
+	}
+	stored, err := server.Env.ComposedPersistedConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.EffectiveFeatures().Memories {
+		t.Fatal("a refused save turned the memory switch off")
+	}
+	if row := configSectionRow(t, store.DB, "features"); !strings.Contains(row, `"memories":true`) {
+		t.Fatalf("stored features section changed by a refused save: %s", row)
+	}
+	if row := configSectionRow(t, store.DB, "memories"); !strings.Contains(row, `"max_unused_days":30`) {
+		t.Fatalf("stored section changed by a refused save: %s", row)
+	}
+}
+
+// TestMemoriesSettingsBatchThreadRefusalLeavesSwitchUnchanged pins the batch
+// rule on the settings surface: a batch project's conversation is refused, and
+// the switch stored a moment earlier is put back, so the refusal leaves the
+// switch as it was.
+func TestMemoriesSettingsBatchThreadRefusalLeavesSwitchUnchanged(t *testing.T) {
+	server, store := memoriesSettingsServer(t, "features:\n  memories: false\n")
+	ctx := context.Background()
+	project, err := state.NewProjectStore(store.DB, "main").Create(ctx, state.CreateProjectInput{Name: "batch", Root: t.TempDir(), ProjectType: state.ProjectTypeBatch})
+	require.NoError(t, err)
+	require.NoError(t, state.NewSessionStore(store.DB, "main").EnsureAt(ctx, "batch-run", "batch-run", state.SessionBirth{ProjectID: project.ID}))
+	recorder := httptest.NewRecorder()
+	server.handleMemoriesSettings(recorder, httptest.NewRequest(http.MethodPost, "/memories/settings", strings.NewReader(`{"feature_enabled":true,"thread_id":"batch-run"}`)))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	if got := strings.TrimSpace(recorder.Body.String()); got != "后台跑批项目不使用记忆" {
+		t.Fatalf("body=%q, want the batch rule's message", got)
+	}
+	stored, err := server.Env.ComposedPersistedConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.EffectiveFeatures().Memories {
+		t.Fatal("a refused thread switch left the memory switch on")
+	}
+	var mode string
+	if err := store.DB.QueryRowContext(ctx, `SELECT memory_mode FROM fb_sessions WHERE id='batch-run'`).Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != memory.ThreadMemoryDisabled {
+		t.Fatalf("memory_mode=%q, want %q", mode, memory.ThreadMemoryDisabled)
+	}
+}
+
+// TestMemoriesSettingsThreadIDNeedsTheSwitch pins what a request naming a
+// conversation but no switch means: no mode can be derived for the
+// conversation, so it is refused instead of answered as a save that did
+// nothing.
+func TestMemoriesSettingsThreadIDNeedsTheSwitch(t *testing.T) {
+	server, store := memoriesSettingsServer(t, "features:\n  memories: true\n")
+	ctx := context.Background()
+	require.NoError(t, state.NewSessionStore(store.DB, "main").Ensure(ctx, "s-thread", "s-thread"))
+	modeOf := func() string {
+		t.Helper()
+		var mode string
+		if err := store.DB.QueryRowContext(ctx, `SELECT memory_mode FROM fb_sessions WHERE id='s-thread'`).Scan(&mode); err != nil {
+			t.Fatal(err)
+		}
+		return mode
+	}
+	before := modeOf()
+	recorder := httptest.NewRecorder()
+	server.handleMemoriesSettings(recorder, httptest.NewRequest(http.MethodPost, "/memories/settings", strings.NewReader(`{"thread_id":"s-thread"}`)))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	if got := strings.TrimSpace(recorder.Body.String()); got != "feature_enabled is required when thread_id is given" {
+		t.Fatalf("body=%q, want the switch-required message", got)
+	}
+	if after := modeOf(); after != before {
+		t.Fatalf("memory_mode=%q after the refused request, want %q", after, before)
+	}
+}
+
+// TestMemoriesSettingsStoreFailureWritesNothing pins that a failure on the
+// conversation half of a save leaves the switch as it was stored: either both
+// halves land or neither does.
+func TestMemoriesSettingsStoreFailureWritesNothing(t *testing.T) {
+	server, store := memoriesSettingsServer(t, "features:\n  memories: true\n")
+	ctx := context.Background()
+	closed, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "closed.sqlite"))
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	server.MemoryStore = memory.NewStore(closed, "main")
+	recorder := httptest.NewRecorder()
+	server.handleMemoriesSettings(recorder, httptest.NewRequest(http.MethodPost, "/memories/settings", strings.NewReader(`{"feature_enabled":false,"thread_id":"s-thread"}`)))
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	stored, err := server.Env.ComposedPersistedConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.EffectiveFeatures().Memories {
+		t.Fatal("a failed save turned the memory switch off")
+	}
+	if row := configSectionRow(t, store.DB, "features"); !strings.Contains(row, `"memories":true`) {
+		t.Fatalf("stored features section changed by a failed save: %s", row)
+	}
+}
+
 // memoriesFilesServer builds a server with a real memory store, FTS index and
 // one registered project, plus the roots its two scopes live at.
 func memoriesFilesServer(t *testing.T) (*Server, memory.Root, memory.Root, string) {
