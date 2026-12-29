@@ -126,20 +126,34 @@ type FileContent struct {
 	Core    bool
 }
 
-// memoryHiddenEntry reports whether a memory-root-relative name is a hidden
-// entry — a single path segment beginning with a dot.
+// memoryHiddenEntry reports whether a memory-root-relative path names a hidden
+// entry — a path segment beginning with a dot, at any depth.
 //
 // A memory root is a git repository by design (pkg/memory/workspace.go), so its
-// `.git` bookkeeping lives inside the root yet is not memory. The agent-side
-// walker in pkg/memory/backend.go skips every dot-prefixed entry under the root;
-// the rule is stated once here so every surface's listing and path resolution
-// cannot drift from it. When called with a full relative path, only the first
-// segment is examined: a dot-prefixed first segment makes the whole path hidden.
+// `.git` bookkeeping lives inside the root yet is not memory, and a memory
+// subtree can hold a dot-named file or directory of its own. The agent-side
+// walker in pkg/memory/backend.go skips every dot-prefixed entry under the
+// root; the rule is stated once here so every surface's listing and path
+// resolution cannot drift from it. Every segment is examined: one hidden
+// segment makes the whole path hidden, and a leading "." segment (the
+// "./MEMORY.md" spelling the file service has always refused) is hidden too. A
+// lone "." below the first segment is the current-directory no-op that path
+// cleaning folds away — the gateway echoes the cleaned path — so only a real
+// dot-prefixed name (".git", ".secret", "..") is hidden. A backslash is
+// treated as a separator the way pkg/home's path guard treats it on every
+// platform, so the Windows spelling of a hidden path
+// (extensions\.git\config) is judged like the slash one.
 func memoryHiddenEntry(rel string) bool {
-	if i := strings.IndexByte(rel, '/'); i >= 0 {
-		rel = rel[:i]
+	for index, segment := range strings.Split(strings.ReplaceAll(rel, "\\", "/"), "/") {
+		if !strings.HasPrefix(segment, ".") {
+			continue
+		}
+		if segment == "." && index > 0 {
+			continue
+		}
+		return true
 	}
-	return strings.HasPrefix(rel, ".")
+	return false
 }
 
 // isMemoryFile reports whether a memory-root-relative path names a memory
@@ -154,6 +168,9 @@ func memoryHiddenEntry(rel string) bool {
 // None of them is a memory file, so the search walk, the listing and the
 // recall path map all ask this one predicate and cannot drift apart.
 func isMemoryFile(rel string) bool {
+	if rel == "" || memoryHiddenEntry(rel) {
+		return false
+	}
 	switch {
 	case rel == "MEMORY.md" || rel == "memory_summary.md":
 		return true
@@ -198,8 +215,11 @@ func (FileService) resolveMemoryFilePath(root Root, rel string) (string, error) 
 
 // collectMemoryFiles walks one memory root and returns every regular file,
 // never descending into a hidden entry (see memoryHiddenEntry) and never
-// following a symlink out of it.
+// following a symlink out of it. A row's Core flag answers by file identity —
+// the core files' identities are stat'd once before the walk — so the listing
+// agrees with Read and Delete about a hard link to a core file.
 func collectMemoryFiles(root Root) ([]FileRow, error) {
+	coreInfos := coreFileInfos(root)
 	out := []FileRow{}
 	err := filepath.WalkDir(root.MemoryRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -237,12 +257,13 @@ func collectMemoryFiles(root Root) ([]FileRow, error) {
 		if birth, ok := MemoryFileBirthTime(info); ok {
 			createdAt = birth.Unix()
 		}
+		core := coreMemoryFiles[rel] || isCoreFileInfo(coreInfos, info)
 		out = append(out, FileRow{
 			Path:      rel,
 			SizeBytes: info.Size(),
 			CreatedAt: createdAt,
 			UpdatedAt: updatedAt,
-			Core:      coreMemoryFiles[rel],
+			Core:      core,
 		})
 		return nil
 	})
@@ -399,9 +420,26 @@ func (s FileService) Read(scope FileScope, rel string) (FileContent, error) {
 // isCoreMemoryFile reports whether a file is one of its scope's core files.
 // The answer is by file identity, not by how the request spelled the path.
 func (FileService) isCoreFile(root Root, info os.FileInfo) bool {
+	return isCoreFileInfo(coreFileInfos(root), info)
+}
+
+// coreFileInfos stats one scope's core files: the identities every "is this
+// core" question compares against, resolved once per listing walk or call.
+func coreFileInfos(root Root) []os.FileInfo {
+	infos := make([]os.FileInfo, 0, len(coreMemoryFiles))
 	for name := range coreMemoryFiles {
 		core, err := os.Lstat(filepath.Join(root.MemoryRoot, name))
-		if err == nil && os.SameFile(info, core) {
+		if err == nil {
+			infos = append(infos, core)
+		}
+	}
+	return infos
+}
+
+// isCoreFileInfo reports whether info is one of the core files' identities.
+func isCoreFileInfo(coreInfos []os.FileInfo, info os.FileInfo) bool {
+	for _, core := range coreInfos {
+		if os.SameFile(info, core) {
 			return true
 		}
 	}

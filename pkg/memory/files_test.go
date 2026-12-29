@@ -267,6 +267,118 @@ func TestMemoryFileServiceListSkipsHiddenEntries(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestMemoryFileServiceRefusesNestedHiddenPaths pins the hidden rule at every
+// depth: a dot-prefixed segment under a memory subtree is as hidden as the
+// root's own .git, so the listing skips it and Read, Write and Delete refuse
+// it without touching the file.
+func TestMemoryFileServiceRefusesNestedHiddenPaths(t *testing.T) {
+	scope := memoryFilesScope(t)
+	writeMemoryFileAt(t, scope, "MEMORY.md", "# core", time.Time{})
+	writeMemoryFileAt(t, scope, "extensions/ad_hoc/notes/normal.md", "normal note", time.Time{})
+	hidden := []string{
+		"extensions/.secret/hidden.md",
+		"extensions/ad_hoc/notes/.dot-note.md",
+		"extensions/subrepo/.git/config",
+	}
+	for _, rel := range hidden {
+		writeMemoryFileAt(t, scope, rel, "hidden body", time.Time{})
+	}
+
+	svc := FileService{}
+	page, err := svc.List(scope, FileListQuery{Page: 1, PageSize: MemoryListMaxPage})
+	require.NoError(t, err)
+	require.Equal(t, 2, page.Total)
+	for _, row := range page.Files {
+		for _, rel := range hidden {
+			require.NotEqual(t, rel, row.Path)
+		}
+	}
+	for _, rel := range hidden {
+		_, err = svc.Read(scope, rel)
+		require.ErrorIs(t, err, ErrMemoryFilePath, rel)
+		require.ErrorIs(t, svc.Write(scope, rel, []byte("overwritten")), ErrMemoryFilePath, rel)
+		require.ErrorIs(t, svc.Delete(scope, rel), ErrMemoryFilePath, rel)
+		raw, readErr := os.ReadFile(filepath.Join(scope.Root.MemoryRoot, filepath.FromSlash(rel)))
+		require.NoError(t, readErr, rel)
+		require.Equal(t, "hidden body", string(raw), rel)
+	}
+	// Ordinary memory files under the same subtrees keep working.
+	content, err := svc.Read(scope, "extensions/ad_hoc/notes/normal.md")
+	require.NoError(t, err)
+	require.Equal(t, "normal note", content.Content)
+	require.NoError(t, svc.Write(scope, "extensions/ad_hoc/notes/normal.md", []byte("updated note")))
+	require.NoError(t, svc.Delete(scope, "extensions/ad_hoc/notes/normal.md"))
+	require.NoFileExists(t, filepath.Join(scope.Root.MemoryRoot, "extensions", "ad_hoc", "notes", "normal.md"))
+
+	// A single "." below the first segment is the current-directory no-op that
+	// path cleaning folds away, not a hidden name: the write lands on the
+	// cleaned file the gateway echoes back (notes/./dot.md → notes/dot.md),
+	// while a leading "./" spelling is still refused as a path.
+	require.NoError(t, svc.Write(scope, "notes/./dot.md", []byte("dotted")))
+	readBack, err := svc.Read(scope, "notes/./dot.md")
+	require.NoError(t, err)
+	require.Equal(t, "notes/dot.md", readBack.Path)
+	require.Equal(t, "dotted", readBack.Content)
+	raw, readErr := os.ReadFile(filepath.Join(scope.Root.MemoryRoot, "notes", "dot.md"))
+	require.NoError(t, readErr)
+	require.Equal(t, "dotted", string(raw))
+	_, err = svc.Read(scope, "./MEMORY.md")
+	require.ErrorIs(t, err, ErrMemoryFilePath)
+	require.ErrorIs(t, svc.Write(scope, "./MEMORY.md", []byte("x")), ErrMemoryFilePath)
+}
+
+// TestMemoryHiddenEntryCoversEverySegment pins the one hidden predicate and
+// the memory-file predicate built on it: a dot-prefixed segment anywhere in a
+// memory path is hidden, so the recall path map refuses it and a generic
+// read_file of it never enters the ledger. The Windows backslash spelling of
+// the same path is judged the same way, while a lone "." below the first
+// segment is the current-directory no-op path cleaning folds away.
+func TestMemoryHiddenEntryCoversEverySegment(t *testing.T) {
+	for _, rel := range []string{
+		".git",
+		".git/config",
+		"extensions/.secret/hidden.md",
+		"extensions/ad_hoc/notes/.dot-note.md",
+		"extensions/subrepo/.git/config",
+		"./MEMORY.md",
+		"extensions\\.secret\\hidden.md",
+		"extensions\\.git\\config",
+	} {
+		require.True(t, memoryHiddenEntry(rel), rel)
+		require.False(t, isMemoryFile(rel), rel)
+	}
+	for _, rel := range []string{
+		"MEMORY.md",
+		"memory_summary.md",
+		"extensions/ad_hoc/notes/normal.md",
+		"rollout_summaries/2026-12-27-session.md",
+	} {
+		require.False(t, memoryHiddenEntry(rel), rel)
+		require.True(t, isMemoryFile(rel), rel)
+	}
+	// A lone "." below the first segment is the current-directory no-op that
+	// path cleaning folds away, so it is not a hidden name: the gateway echoes
+	// the cleaned path its write landed on (notes/./dot.md → notes/dot.md).
+	// Only the memory-file whitelist decides whether such a path is memory —
+	// extensions/./ad_hoc/notes/normal.md is, notes/./dot.md is not.
+	for _, rel := range []string{
+		"notes/./dot.md",
+		"extensions/./ad_hoc/notes/normal.md",
+	} {
+		require.False(t, memoryHiddenEntry(rel), rel)
+	}
+	require.True(t, isMemoryFile("extensions/./ad_hoc/notes/normal.md"))
+	require.False(t, isMemoryFile("notes/./dot.md"))
+
+	roots, err := ResolveRootsForAgent(t.TempDir())
+	require.NoError(t, err)
+	projectKey := ProjectKey(t.TempDir())
+	scope, path, ok := NormalizeMemoryPath(roots, projectKey, "extensions/.secret/x.md")
+	require.False(t, ok)
+	require.Empty(t, scope)
+	require.Empty(t, path)
+}
+
 func TestMemoryFileServiceNewNoteRelPathVectors(t *testing.T) {
 	scope := memoryFilesScope(t)
 	svc := FileService{}
@@ -318,4 +430,31 @@ func TestMemoryFileServiceNewNoteRelPathVectors(t *testing.T) {
 			[]string{scope.Root.MemoryRoot})
 		require.NoError(t, err, returned)
 	}
+}
+
+// TestMemoryFileServiceListCoreMatchesFileIdentity pins one core rule across
+// every surface: a file is core by file identity, so a hard link to MEMORY.md
+// is flagged core in the listing exactly as it is in a read and refused a
+// delete the way the file it links to is.
+func TestMemoryFileServiceListCoreMatchesFileIdentity(t *testing.T) {
+	scope := memoryFilesScope(t)
+	writeMemoryFileAt(t, scope, "MEMORY.md", "# core", time.Time{})
+	writeMemoryFileAt(t, scope, "notes/plain.md", "plain", time.Time{})
+	require.NoError(t, os.Link(
+		filepath.Join(scope.Root.MemoryRoot, "MEMORY.md"),
+		filepath.Join(scope.Root.MemoryRoot, "alias.md")))
+
+	svc := FileService{}
+	page, err := svc.List(scope, FileListQuery{Page: 1, PageSize: MemoryListMaxPage})
+	require.NoError(t, err)
+	cores := map[string]bool{}
+	for _, row := range page.Files {
+		cores[row.Path] = row.Core
+	}
+	require.Equal(t, map[string]bool{"MEMORY.md": true, "alias.md": true, "notes/plain.md": false}, cores)
+
+	content, err := svc.Read(scope, "alias.md")
+	require.NoError(t, err)
+	require.True(t, content.Core)
+	require.ErrorIs(t, svc.Delete(scope, "alias.md"), ErrMemoryFileCore)
 }
