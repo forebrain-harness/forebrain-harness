@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -87,12 +88,16 @@ func writeMemoriesSettings(w http.ResponseWriter, settings memory.Settings) {
 
 // handleMemoriesReset is the one endpoint every memory clear goes through
 // (decision D10). The request body names the scope: {"scope": "session"} (the
-// default an empty body keeps answering) clears the calling session's
-// project, "all" wipes every scope of the calling primary agent, "global"
-// clears the agent's cross-project memory, and "project" clears one
-// registered project (project_id required). Store rows and files are cleared
-// as a pair — either alone leaves the half-cleared state the other half
-// remembers.
+// default an empty body keeps answering) clears the named session's project
+// scope, the session being named by the session_id query parameter or body
+// field — a session reset that names no session is refused with a message
+// saying which parameter is missing, never one that points at the wider "all"
+// wipe. "all" wipes every scope of the calling primary agent, "global" clears
+// the agent's cross-project memory, and "project" clears one registered
+// project (project_id required). Store rows and files are cleared as a pair —
+// either alone leaves the half-cleared state the other half remembers — so a
+// failure of the file half after the store half landed is reported as exactly
+// that.
 func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -110,6 +115,7 @@ func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Scope     string `json:"scope"`
 		ProjectID string `json:"project_id"`
+		SessionID string `json:"session_id"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil {
@@ -128,23 +134,43 @@ func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "session"
 	}
+	// cleanupFailure names the half-state honestly: the store rows are already
+	// gone when the file half fails, and asking for the same reset again
+	// converges, because both halves are idempotent.
+	cleanupFailure := func(err error) error {
+		return fmt.Errorf("memory store rows were reset but file cleanup failed: %w", err)
+	}
+	// clearScope clears one scope: its store rows first, its files second. The
+	// two halves cannot share a transaction — the rows live in SQLite, the
+	// files on disk — so the store goes first and a failure of the file half is
+	// reported through cleanupFailure instead of as a bare I/O error.
 	clearScope := func(target memory.Scope) error {
 		if err := s.MemoryStore.ResetScope(r.Context(), target); err != nil {
 			return err
 		}
-		return memory.Clear(roots.Scope(target))
+		if err := memory.Clear(roots.Scope(target)); err != nil {
+			return cleanupFailure(err)
+		}
+		return nil
 	}
 	switch scope {
 	case "session":
 		// The session scope clears the memory of the conversation that asked,
 		// which is its own project's scope. The gateway process has no launch
 		// project of its own, so the key is resolved from the named session's
-		// project (session_id, the gateway's usual caller-supplied parameter),
-		// never from the base runner.
+		// project (session_id, the gateway's usual caller-supplied parameter,
+		// named in the query or in the body), never from the base runner.
 		sid := strings.TrimSpace(r.URL.Query().Get("session_id"))
+		if sid == "" {
+			sid = strings.TrimSpace(body.SessionID)
+		}
+		if sid == "" {
+			http.Error(w, "session memory reset requires session_id (query parameter or session_id body field)", http.StatusBadRequest)
+			return
+		}
 		key := s.sessionProjectKey(r.Context(), sid)
 		if key == "" {
-			http.Error(w, `this session has no project to reset; use {"scope":"all"}`, http.StatusBadRequest)
+			http.Error(w, "this session has no project memory scope to reset; specify scope=project with project_id or scope=global", http.StatusBadRequest)
 			return
 		}
 		if err := clearScope(memory.Scope{Kind: memory.ScopeProject, Key: key}); err != nil {
@@ -157,7 +183,7 @@ func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := memory.Clear(roots.Scope(memory.GlobalScope())); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, cleanupFailure(err).Error(), http.StatusInternalServerError)
 			return
 		}
 		scopes, err := roots.ListProjectScopes()
@@ -167,7 +193,7 @@ func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, projectScope := range scopes {
 			if err := memory.Clear(roots.Scope(projectScope)); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, cleanupFailure(err).Error(), http.StatusInternalServerError)
 				return
 			}
 		}
@@ -385,8 +411,33 @@ func (s *Server) handleMemoriesFileWrite(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, memory.MemoryFileMaxBytes+(1<<16))).Decode(&body); err != nil {
+	// The wire body is the JSON encoding of the content: an encoder that
+	// escapes non-ASCII text spells a 3-byte rune as 6 ASCII bytes ("\u4e2d"),
+	// and one that escapes ASCII too spends the same 6 bytes on a single byte,
+	// so 6 wire bytes per content byte is the worst case. The wire budget is
+	// the content ceiling at that ratio; the content ceiling itself is still
+	// checked below, on the decoded length, with the answer it has always
+	// given.
+	limit := int64(6*memory.MemoryFileMaxBytes + (1 << 16))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	var tooLarge *http.MaxBytesError
+	if err := decoder.Decode(&body); err != nil {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// One JSON document and nothing after it, the rule the settings endpoint
+	// keeps: trailing content is refused instead of silently dropped.
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "trailing JSON content", http.StatusBadRequest)
 		return
 	}
 	if len(body.Content) > memory.MemoryFileMaxBytes {
@@ -401,7 +452,7 @@ func (s *Server) handleMemoriesFileWrite(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":   true,
-		"path": filepath.ToSlash(rel),
+		"path": filepath.ToSlash(filepath.Clean(rel)),
 	})
 }
 

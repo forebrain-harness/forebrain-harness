@@ -4148,12 +4148,25 @@ export const forebrainApi = {
     return postJson<{ settings: MemorySettings }, typeof body>('/memories/settings', body).then((res) => res.settings)
   },
 
-  resetMemories(body?: { scope?: 'session' | 'all' | 'global' | 'project'; projectId?: string }) {
-    // An absent body keeps the endpoint's default (the calling session's
-    // project); the memory pages name their scope explicitly.
-    return postJson<{ ok: boolean; scope?: string }, { scope?: string; project_id?: string } | Record<string, never>>(
+  resetMemories(
+    body?:
+      | { scope: 'project'; projectId: string }
+      | { scope: 'global' | 'all' }
+      | { scope: 'session'; sessionId: string },
+  ) {
+    // Every reset names its scope; a session reset names its session too, and
+    // the gateway refuses an ask that names no session, so a caller that
+    // passes nothing is refused here rather than on a round trip.
+    if (!body) return Promise.reject(new Error('memory reset requires an explicit scope'))
+    const payload =
+      body.scope === 'project'
+        ? { scope: body.scope, project_id: body.projectId }
+        : body.scope === 'session'
+          ? { scope: body.scope, session_id: body.sessionId }
+          : { scope: body.scope }
+    return postJson<{ ok: boolean; scope?: string }, { scope: string; project_id?: string; session_id?: string }>(
       '/memories/reset',
-      body && body.projectId ? { scope: body.scope, project_id: body.projectId } : body?.scope ? { scope: body.scope } : {},
+      payload,
     )
   },
 

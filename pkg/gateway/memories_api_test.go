@@ -531,3 +531,235 @@ func TestMemoriesFileWriteRefusesMalformedNoteName(t *testing.T) {
 	require.Contains(t, rr.Body.String(), "path must stay inside the memory root")
 	require.NoFileExists(t, filepath.Join(global.MemoryRoot, "extensions", "ad_hoc", "notes", "my-note.md"))
 }
+
+// F15 (plan 610): a session-scoped reset names its session, in the query
+// parameter the gateway has always taken or in the body field the endpoint
+// now accepts, and a reset that names no session is refused with a message
+// saying which parameter is missing — never one that points the caller at the
+// wider all-scope wipe.
+func TestMemoriesResetSessionScopeNeedsSessionID(t *testing.T) {
+	s, globalRoot, _, _ := memoriesFilesServer(t)
+	ctx := context.Background()
+	sessionRoot := t.TempDir()
+	project, err := s.Projects.Create(ctx, state.CreateProjectInput{Name: "memreset", Root: sessionRoot})
+	require.NoError(t, err)
+	require.NoError(t, state.NewSessionStore(s.MemoryStore.DB, "main").Ensure(ctx, "s-mem", "s-mem"))
+	require.NoError(t, s.Projects.BindSession(ctx, "s-mem", project.ID))
+	roots, err := memory.ResolveRootsForAgent(s.Runner.StateRoot())
+	require.NoError(t, err)
+	sessionScope := roots.Scope(memory.Scope{Kind: memory.ScopeProject, Key: state.ProjectKeyForRoot(sessionRoot)})
+
+	reset := func(target, body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		s.handleMemoriesReset(rr, httptest.NewRequest(http.MethodPost, target, strings.NewReader(body)))
+		return rr
+	}
+
+	// No session named at all: an empty body, an empty object, or a bare
+	// session scope all get the same refusal, and it names the parameter that
+	// is missing without offering the all-scope wipe as the way out.
+	const needsSession = "session memory reset requires session_id (query parameter or session_id body field)"
+	for _, body := range []string{"", "{}", `{"scope":"session"}`} {
+		rr := reset("/api/memories/reset", body)
+		require.Equal(t, http.StatusBadRequest, rr.Code, body)
+		require.Equal(t, needsSession, strings.TrimSpace(rr.Body.String()), body)
+		require.NotContains(t, rr.Body.String(), "all")
+		require.NotContains(t, rr.Body.String(), "{")
+	}
+
+	// The body stays strict JSON: an unknown field is refused, not ignored.
+	rr := reset("/api/memories/reset", `{"scope":"session","session_id":"s-mem","extra":1}`)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), `unknown field "extra"`)
+
+	// The body field names the session and clears that session's own project
+	// scope, leaving the agent's global memory alone.
+	writeMemoryFile(t, sessionScope, "MEMORY.md", "# session", time.Time{})
+	writeMemoryFile(t, globalRoot, "MEMORY.md", "# global", time.Time{})
+	rr = reset("/api/memories/reset", `{"scope":"session","session_id":"s-mem"}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), `"scope":"session"`)
+	entries, err := os.ReadDir(sessionScope.MemoryRoot)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.FileExists(t, filepath.Join(globalRoot.MemoryRoot, "MEMORY.md"))
+
+	// The query parameter the endpoint has always taken still names it too.
+	writeMemoryFile(t, sessionScope, "MEMORY.md", "# session again", time.Time{})
+	rr = reset("/api/memories/reset?session_id=s-mem", "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	entries, err = os.ReadDir(sessionScope.MemoryRoot)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.FileExists(t, filepath.Join(globalRoot.MemoryRoot, "MEMORY.md"))
+}
+
+// A session that carries no project — bound to none, or unknown to this agent —
+// has nothing to reset in the session scope, and the refusal names the scopes
+// that can be asked for instead, never the all-scope wipe.
+func TestMemoriesResetSessionWithoutProjectNamesScope(t *testing.T) {
+	s, _, _, _ := memoriesFilesServer(t)
+	ctx := context.Background()
+	require.NoError(t, state.NewSessionStore(s.MemoryStore.DB, "main").Ensure(ctx, "s-orphan", "s-orphan"))
+	const noProject = "this session has no project memory scope to reset; specify scope=project with project_id or scope=global"
+	for _, ask := range []struct{ target, body string }{
+		{"/api/memories/reset?session_id=s-orphan", ""},
+		{"/api/memories/reset", `{"scope":"session","session_id":"s-orphan"}`},
+		{"/api/memories/reset?session_id=never-seen", ""},
+	} {
+		rr := httptest.NewRecorder()
+		s.handleMemoriesReset(rr, httptest.NewRequest(http.MethodPost, ask.target, strings.NewReader(ask.body)))
+		require.Equal(t, http.StatusBadRequest, rr.Code, ask.target+" "+ask.body)
+		require.Equal(t, noProject, strings.TrimSpace(rr.Body.String()), ask.target+" "+ask.body)
+		require.NotContains(t, rr.Body.String(), "all")
+	}
+}
+
+// The explicit all-scope wipe is not hurt by any of the above: it still clears
+// every scope of the agent in one call.
+func TestMemoriesResetAllScopeWipesEveryScope(t *testing.T) {
+	s, globalRoot, projectRoot, _ := memoriesFilesServer(t)
+	writeMemoryFile(t, globalRoot, "MEMORY.md", "# global", time.Time{})
+	writeMemoryFile(t, projectRoot, "MEMORY.md", "# project", time.Time{})
+
+	rr := httptest.NewRecorder()
+	s.handleMemoriesReset(rr, httptest.NewRequest(http.MethodPost, "/api/memories/reset", strings.NewReader(`{"scope":"all"}`)))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), `"scope":"all"`)
+	for _, root := range []memory.Root{globalRoot, projectRoot} {
+		entries, err := os.ReadDir(root.MemoryRoot)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	}
+}
+
+// F15 (plan 610): the store half and the file half of a reset cannot be one
+// transaction, so when the rows are already gone and the file cleanup then
+// fails the answer says exactly that instead of a bare I/O error — and asking
+// for the same reset again converges once the file half can run.
+func TestMemoriesResetReportsHalfClearedOnFileFailure(t *testing.T) {
+	s, globalRoot, projectRoot, projectID := memoriesFilesServer(t)
+	writeMemoryFile(t, globalRoot, "MEMORY.md", "# global", time.Time{})
+	writeMemoryFile(t, projectRoot, "MEMORY.md", "# project", time.Time{})
+	const halfCleared = "memory store rows were reset but file cleanup failed: "
+
+	// A symlinked memory root is what memory.Clear refuses; the store rows are
+	// already deleted by then.
+	saved := filepath.Join(t.TempDir(), "saved-project")
+	require.NoError(t, os.Rename(projectRoot.MemoryRoot, saved))
+	require.NoError(t, os.Symlink(saved, projectRoot.MemoryRoot))
+	scopeAsk := `{"scope":"project","project_id":"` + projectID + `"}`
+	rr := httptest.NewRecorder()
+	s.handleMemoriesReset(rr, httptest.NewRequest(http.MethodPost, "/api/memories/reset", strings.NewReader(scopeAsk)))
+	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+	require.True(t, strings.HasPrefix(strings.TrimSpace(rr.Body.String()), halfCleared), rr.Body.String())
+
+	// Restoring the root and repeating the very same request finishes the job.
+	require.NoError(t, os.Remove(projectRoot.MemoryRoot))
+	require.NoError(t, os.Rename(saved, projectRoot.MemoryRoot))
+	rr = httptest.NewRecorder()
+	s.handleMemoriesReset(rr, httptest.NewRequest(http.MethodPost, "/api/memories/reset", strings.NewReader(scopeAsk)))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	entries, err := os.ReadDir(projectRoot.MemoryRoot)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	// The all-scope wipe reports the same half-state the same way.
+	savedGlobal := filepath.Join(t.TempDir(), "saved-global")
+	require.NoError(t, os.Rename(globalRoot.MemoryRoot, savedGlobal))
+	require.NoError(t, os.Symlink(savedGlobal, globalRoot.MemoryRoot))
+	rr = httptest.NewRecorder()
+	s.handleMemoriesReset(rr, httptest.NewRequest(http.MethodPost, "/api/memories/reset", strings.NewReader(`{"scope":"all"}`)))
+	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+	require.True(t, strings.HasPrefix(strings.TrimSpace(rr.Body.String()), halfCleared), rr.Body.String())
+}
+
+// F16 (plan 610): the write ceiling is the decoded content size, so a memory
+// file that fits it is accepted however its JSON spelled the text — one
+// escaped rune costs 6 wire bytes where the rune itself is 3.
+func TestMemoriesFileWriteAcceptsEscapedNonASCIIContent(t *testing.T) {
+	s, global, _, _ := memoriesFilesServer(t)
+	const runes = 400000
+	escaped := `{"content":"` + strings.Repeat(`\u4e2d`, runes) + `"}`
+	// The 1.2 MB of UTF-8 the escapes spell fits the 2 MiB ceiling; the 2.4 MB
+	// of JSON that spells it is what the old wire limit refused.
+	require.Less(t, 3*runes, memory.MemoryFileMaxBytes)
+	require.Greater(t, len(escaped), memory.MemoryFileMaxBytes+1<<16)
+
+	rr := memoriesFilePut(t, s, "/api/memories/file?scope=global&path=notes/zh.md", escaped)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	raw, err := os.ReadFile(filepath.Join(global.MemoryRoot, "notes", "zh.md"))
+	require.NoError(t, err)
+	require.Len(t, raw, 3*runes)
+	require.Equal(t, runes, strings.Count(string(raw), "中"))
+
+	// A small Chinese note still round-trips as itself.
+	rr = memoriesFilePut(t, s, "/api/memories/file?scope=global&path=notes/small.md", `{"content":"你好，记忆"}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	raw, err = os.ReadFile(filepath.Join(global.MemoryRoot, "notes", "small.md"))
+	require.NoError(t, err)
+	require.Equal(t, "你好，记忆", string(raw))
+
+	// The content ceiling itself is unchanged: decoded content over 2 MiB gets
+	// the answer it has always got, and nothing lands on disk.
+	rr = memoriesFilePut(t, s, "/api/memories/file?scope=global&path=notes/big.md", `{"content":"`+strings.Repeat("x", memory.MemoryFileMaxBytes+1)+`"}`)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "content exceeds the 2 MiB write limit")
+	require.NoFileExists(t, filepath.Join(global.MemoryRoot, "notes", "big.md"))
+
+	// A wire body past the escaped budget is refused as too large rather than
+	// as malformed JSON.
+	rr = memoriesFilePut(t, s, "/api/memories/file?scope=global&path=notes/huge.md", `{"content":"`+strings.Repeat(`\u4e2d`, 2200000)+`"}`)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "request body too large")
+	require.NoFileExists(t, filepath.Join(global.MemoryRoot, "notes", "huge.md"))
+}
+
+// F16 (plan 610): the write endpoint reads one JSON document and nothing
+// after it, the rule the settings endpoint has always kept; trailing content
+// is refused instead of silently dropped.
+func TestMemoriesFileWriteRefusesTrailingJSON(t *testing.T) {
+	s, global, _, _ := memoriesFilesServer(t)
+	for _, body := range []string{
+		`{"content":"first"}{"content":"second"}`,
+		`{"content":"first"} {}`,
+		`{"content":"first"} tail`,
+	} {
+		rr := memoriesFilePut(t, s, "/api/memories/file?scope=global&path=notes/two.md", body)
+		require.Equal(t, http.StatusBadRequest, rr.Code, body)
+		require.Equal(t, "trailing JSON content", strings.TrimSpace(rr.Body.String()), body)
+		require.NoFileExists(t, filepath.Join(global.MemoryRoot, "notes", "two.md"), body)
+	}
+	// Trailing whitespace is not a second document.
+	rr := memoriesFilePut(t, s, "/api/memories/file?scope=global&path=notes/two.md", "{\"content\":\"kept\"}\n")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	raw, err := os.ReadFile(filepath.Join(global.MemoryRoot, "notes", "two.md"))
+	require.NoError(t, err)
+	require.Equal(t, "kept", string(raw))
+}
+
+// F16 (plan 610): the path the write answer echoes is the cleaned relative
+// path the file actually landed at, not the spelling the caller happened to
+// send.
+func TestMemoriesFileWriteEchoesCleanedPath(t *testing.T) {
+	s, global, _, _ := memoriesFilesServer(t)
+	for _, ask := range []struct{ requested, echoed string }{
+		{"notes//double.md", "notes/double.md"},
+		{"notes/./dot.md", "notes/dot.md"},
+		{"notes/plain.md", "notes/plain.md"},
+	} {
+		rr := memoriesFilePut(t, s, "/api/memories/file?scope=global&path="+ask.requested, `{"content":"x"}`)
+		require.Equal(t, http.StatusOK, rr.Code, ask.requested+" "+rr.Body.String())
+		var answer struct {
+			OK   bool   `json:"ok"`
+			Path string `json:"path"`
+		}
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &answer))
+		require.Equal(t, ask.echoed, answer.Path, ask.requested)
+		// The echoed path is where the file really is: the read endpoint finds
+		// it at that spelling.
+		read := memoriesFileGet(t, s, "/api/memories/file?scope=global&path="+answer.Path)
+		require.Equal(t, http.StatusOK, read.Code, answer.Path)
+		require.FileExists(t, filepath.Join(global.MemoryRoot, filepath.FromSlash(ask.echoed)))
+	}
+}

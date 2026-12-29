@@ -886,3 +886,62 @@ describe('concurrent reads', () => {
     expect(sent).toHaveLength(2)
   })
 })
+
+/**
+ * `POST /memories/reset` names its scope — and, for a session reset, the
+ * session it clears (plan 610). The transport under the layer records what
+ * actually went out, so the assertions are on the wire body, not on a stubbed
+ * method.
+ */
+describe('memory reset requests', () => {
+  const original = axios.defaults.adapter
+  let sent: Array<{ url?: string; baseURL?: string; method?: string; data?: unknown }> = []
+
+  function transport() {
+    axios.defaults.adapter = async (config) => {
+      sent.push({ url: config.url, baseURL: config.baseURL, method: config.method, data: config.data })
+      return { data: { ok: true }, status: 200, statusText: 'OK', headers: {}, config }
+    }
+  }
+
+  afterEach(() => {
+    axios.defaults.adapter = original
+    vi.restoreAllMocks()
+  })
+
+  it('refuses a reset that names no scope without sending anything', async () => {
+    sent = []
+    transport()
+
+    await expect(forebrainApi.resetMemories()).rejects.toThrow('memory reset requires an explicit scope')
+    expect(sent).toHaveLength(0)
+  })
+
+  it('names the session of a session reset in the body', async () => {
+    sent = []
+    transport()
+
+    await forebrainApi.resetMemories({ scope: 'session', sessionId: 's-1' })
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].baseURL).toBe('/api')
+    expect(sent[0].url).toBe('/memories/reset')
+    expect(sent[0].method?.toLowerCase()).toBe('post')
+    expect(JSON.parse(String(sent[0].data))).toEqual({ scope: 'session', session_id: 's-1' })
+  })
+
+  it('sends the project, global and all scopes in the shape the gateway takes', async () => {
+    sent = []
+    transport()
+
+    await forebrainApi.resetMemories({ scope: 'project', projectId: 'prj_1' })
+    await forebrainApi.resetMemories({ scope: 'global' })
+    await forebrainApi.resetMemories({ scope: 'all' })
+
+    expect(sent.map((one) => JSON.parse(String(one.data)))).toEqual([
+      { scope: 'project', project_id: 'prj_1' },
+      { scope: 'global' },
+      { scope: 'all' },
+    ])
+  })
+})
