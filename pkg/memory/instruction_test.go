@@ -2923,3 +2923,127 @@ func TestManifestSectionsFieldStaysOutOfTheAPI(t *testing.T) {
 		t.Fatalf("manifest section accounting leaked into the API: %s", encoded)
 	}
 }
+
+// middleLinesOutcome calls middleLines and reports a panic as a test failure
+// instead of letting it abort the binary: the defect these tests pin is a
+// panic, so every case gets to report itself rather than the first one killing
+// the run.
+func middleLinesOutcome(t *testing.T, name string, lines []string, budget int) (headCount, tailStart int, marker string, ok bool) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: middleLines(%d lines, budget %d) panicked: %v", name, len(lines), budget, r)
+		}
+	}()
+	headCount, tailStart, marker = middleLines(lines, budget)
+	return headCount, tailStart, marker, true
+}
+
+// TestMiddleLinesNeverCutsOutsideItsLines pins middleLines' boundary: whatever
+// the input — no lines, every line fitting, exactly at the budget, and above
+// all a single line that alone exceeds the budget — the returned head and tail
+// index into the slice it was given. A line too long to cut leaves nothing
+// hidden between the two runs, so the whole file stays visible with no marker,
+// the same answer an overlapping cut already gets.
+func TestMiddleLinesNeverCutsOutsideItsLines(t *testing.T) {
+	long := strings.Repeat("x", 400)
+	many := make([]string, 200)
+	for i := range many {
+		many[i] = strings.Repeat("q", 40)
+	}
+	cases := []struct {
+		name       string
+		lines      []string
+		budget     int
+		wantHead   int
+		wantTail   int
+		wantMarker bool
+	}{
+		{"single line over budget", []string{long}, 5, 1, 1, false},
+		{"last line over budget", []string{"a", long}, 5, 2, 2, false},
+		{"first line over budget with a tail", []string{long, "tail"}, 5, 2, 2, false},
+		{"wide line over budget", []string{"第一行", "second\r", strings.Repeat("宽", 100)}, 5, 3, 3, false},
+		{"over budget then blank lines", []string{strings.Repeat("z", 100), "", ""}, 5, 3, 3, false},
+		{"no lines", nil, 5, 0, 0, false},
+		{"empty lines", []string{"", ""}, 5, 2, 2, false},
+		{"fits", []string{"one", "two"}, 5, 2, 2, false},
+		{"exactly at the budget", []string{strings.Repeat("y", 40)}, 10, 1, 1, false},
+		{"zero budget", []string{"a", "b"}, 0, 0, 2, true},
+		{"long file still cut", many, 20, 1, 199, true},
+	}
+	for _, tc := range cases {
+		headCount, tailStart, marker, ok := middleLinesOutcome(t, tc.name, tc.lines, tc.budget)
+		if !ok {
+			continue
+		}
+		if headCount < 0 || tailStart < 0 || headCount > len(tc.lines) || tailStart > len(tc.lines) {
+			t.Errorf("%s: headCount=%d tailStart=%d, want both inside [0,%d]", tc.name, headCount, tailStart, len(tc.lines))
+			continue
+		}
+		if headCount != tc.wantHead || tailStart != tc.wantTail || (marker != "") != tc.wantMarker {
+			t.Errorf("%s: middleLines = head=%d tail=%d marker=%q, want head=%d tail=%d marker=%v",
+				tc.name, headCount, tailStart, marker, tc.wantHead, tc.wantTail, tc.wantMarker)
+		}
+	}
+}
+
+// TestSummaryRenderSurvivesALineOverBudget pins the same boundary where the
+// turn's prompt actually reaches it: a headingless summary falls back to the
+// whole-file middle cut, and a core section is cut with the allowance the
+// section budget hands it. A single line longer than either budget used to
+// panic while the memory instruction was being assembled, aborting the turn
+// instead of rendering the line.
+func TestSummaryRenderSurvivesALineOverBudget(t *testing.T) {
+	readSummary := func(name string, root Root) (string, *ManifestEntry, bool) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("%s: reading the summary panicked: %v", name, r)
+			}
+		}()
+		content, entry, err := readSummaryWithManifest(root, ScopeProject, projectSummaryBudgets())
+		if err != nil {
+			t.Errorf("%s: readSummaryWithManifest: %v", name, err)
+			return "", nil, false
+		}
+		return content, entry, true
+	}
+	long := strings.Repeat("x", ReadPathProjectTokenBudget*approxBytesPerToken+1000)
+	roots, projectKey := newInstructionRoots(t)
+	root := roots.Scope(Scope{Kind: ScopeProject, Key: projectKey})
+	writeSummary(t, root, long)
+	content, entry, ok := readSummary("headingless single line", root)
+	if ok {
+		if entry == nil {
+			t.Errorf("headingless single line: no manifest entry, want one for the line that was shown")
+		}
+		numbers, texts, markers := injectedSummaryLines(t, content)
+		if len(numbers) != 1 || numbers[0] != 1 || texts[0] != long {
+			t.Errorf("headingless single line: rendered lines = %v, want the whole line under number 1", numbers)
+		}
+		if markers != 0 {
+			t.Errorf("headingless single line: %d cut markers, want none over a file with nothing to hide: %s", markers, content)
+		}
+	}
+
+	sectionRoots, sectionKey := newInstructionRoots(t)
+	sectionRoot := sectionRoots.Scope(Scope{Kind: ScopeProject, Key: sectionKey})
+	lines := []string{"v1 summary", "", "## User Profile", "- profile line", "", "## General Tips", strings.Repeat("g", 20000)}
+	writeSummary(t, sectionRoot, strings.Join(lines, "\n"))
+	content, entry, ok = readSummary("section with one long line", sectionRoot)
+	if ok {
+		if entry == nil {
+			t.Errorf("section with one long line: no manifest entry")
+		}
+		numbers, texts, _ := injectedSummaryLines(t, content)
+		found := false
+		for i, number := range numbers {
+			if number == 7 && texts[i] == lines[6] {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("section with one long line: line 7 was not rendered whole, rendered lines = %v", numbers)
+		}
+	}
+}

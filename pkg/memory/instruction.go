@@ -288,6 +288,14 @@ func middleLines(lines []string, budget int) (headCount, tailStart int, marker s
 		}
 		break
 	}
+	// A line that alone exceeds the budget leaves nothing to hide between the
+	// two runs: the head already covers every line, or no line starts late
+	// enough to open the tail. Cutting there would have to split a line in
+	// half, which the numbered rows below cannot express, so the whole file
+	// stays visible — the answer the overlapping cut gets below, too.
+	if headCount >= len(lines) || tailStart >= len(lines) {
+		return len(lines), len(lines), ""
+	}
 	hidden := startAt[tailStart] - startAt[headCount] - len(lines[headCount])
 	if hidden <= 0 {
 		return len(lines), len(lines), ""
