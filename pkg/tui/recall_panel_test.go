@@ -314,6 +314,48 @@ func TestMemoryRecallFooterClickIsTheEntrys(t *testing.T) {
 	r.mu.Unlock()
 }
 
+// TestMemoryRecallFooterHoverHighlightsTheEntry pins the hover feedback: like
+// ⇄ N, only the token's own cells take the shared hover background, and moving
+// away removes it cleanly.
+func TestMemoryRecallFooterHoverHighlightsTheEntry(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	span := r.vpMemoriesSpan
+	before := r.vpPainted[span.row]
+	drainCaretRequest()
+
+	r.ViewportHover(span.startCol+1, span.row)
+	hoverSeq := "\x1b[48;5;" + hoverBackgroundColor + "m"
+	token := "memories 2/4"
+	confined := "\x1b[22m" + hoverSeq + token + "\x1b[49m\x1b[2m"
+	hovered := r.vpPainted[span.row]
+	if !strings.Contains(hovered, confined) {
+		t.Fatalf("hovering the memories entry painted no background confined to it: %q", hovered)
+	}
+	if got := strings.Replace(hovered, confined, token, 1); got != before {
+		t.Fatalf("the hover changed cells outside the memories entry:\n hovered %q\n before  %q", got, before)
+	}
+
+	// Moving into the gap between the two entries clears the highlight and
+	// restores the row byte for byte.
+	if span.endCol >= r.vpPeerSpan.startCol {
+		t.Fatalf("expected a gap between memories and ⇄: %+v %+v", span, r.vpPeerSpan)
+	}
+	r.ViewportHover(span.endCol, span.row)
+	if r.vpControlHover != hoverTargetNone {
+		t.Fatalf("hovering the gap = target %d, want none", r.vpControlHover)
+	}
+	if got := r.vpPainted[span.row]; got != before {
+		t.Fatalf("leaving the memories entry left it painted as %q, want %q", got, before)
+	}
+
+	// Moving to the neighbouring ⇄ entry highlights ⇄ instead.
+	peer := r.vpPeerSpan
+	r.ViewportHover(peer.startCol+1, peer.row)
+	if r.vpControlHover != hoverTargetPeerCount {
+		t.Fatalf("hovering ⇄ after memories = target %d, want %d", r.vpControlHover, hoverTargetPeerCount)
+	}
+}
+
 // TestMemoryRecallOverlayOpensFromFooterClick pins the click's outcome: the run
 // loop opens the read-only overlay when the session answers for the recall, and
 // opens nothing when nothing was recalled.

@@ -6167,6 +6167,9 @@ func (r *Renderer) paintViewportLocked() {
 		// cell's background is dimmed too, so cancel faint inside the token.
 		rows[r.vpPeerSpan.row] = highlightCells(rows[r.vpPeerSpan.row], r.vpPeerSpan.startCol, r.vpPeerSpan.endCol, "\x1b[22m"+hoverBgSeq, "\x1b[49m\x1b[2m")
 	}
+	if r.vpControlHover == hoverTargetMemoryRecall && r.vpMemoriesSpan.row >= 0 && r.vpMemoriesSpan.row < len(rows) {
+		rows[r.vpMemoriesSpan.row] = highlightCells(rows[r.vpMemoriesSpan.row], r.vpMemoriesSpan.startCol, r.vpMemoriesSpan.endCol, "\x1b[22m"+hoverBgSeq, "\x1b[49m\x1b[2m")
+	}
 
 	var b strings.Builder
 	// Hide the caret during the repaint only when it is currently visible AND its
@@ -7628,8 +7631,8 @@ func (r *Renderer) transcriptClickLocked(s shownScreen, col, row int) (changed b
 }
 
 // ViewportHover records what the pointer is over so the next paint can apply a
-// subtle background highlight: the local control under it (the plan-progress
-// token or the drawer's close control), or the transcript row under it.
+// subtle background highlight: the local control under it (a footer entry, the
+// plan-progress token or the drawer's close control), or the transcript row under it.
 // Repaints only when that target actually changes — ?1003h reports every pointer
 // move, so a repaint per report would flood the terminal once the pointer
 // crosses cell boundaries. col/row are screen coordinates resolved against the

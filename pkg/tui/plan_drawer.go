@@ -449,6 +449,8 @@ const (
 	// hoverTargetAnchor is the session-anchor rail tick on the history
 	// region's right edge: the pointer highlights that tick (plan 549).
 	hoverTargetAnchor
+	// hoverTargetMemoryRecall is the footer's read-only memories M/N entry.
+	hoverTargetMemoryRecall
 )
 
 // latestPlanFrameLocked returns the newest plan frame of the view that is on
@@ -935,10 +937,13 @@ func planDrawerHoverTarget(s shownScreen, col, row int) int {
 }
 
 // controlHoverTarget identifies the local control under a screen cell: the
-// footer's ⇄ N entry first, then the plan drawer's own controls.
+// footer's ⇄ N or memories M/N entry first, then the plan drawer's own controls.
 func controlHoverTarget(s shownScreen, col, row int) int {
 	if s.peerCount.contains(col, row) {
 		return hoverTargetPeerCount
+	}
+	if s.memories.contains(col, row) {
+		return hoverTargetMemoryRecall
 	}
 	return planDrawerHoverTarget(s, col, row)
 }
