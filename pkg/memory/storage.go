@@ -49,6 +49,17 @@ func syncPhase2WorkspaceInputs(root string, rows []Stage1Output) error {
 // nothing to promote can be skipped rather than asked to consolidate an empty
 // list.
 func syncGlobalPhase2Inputs(roots Roots, globalRoot string) (bool, error) {
+	return syncGlobalPhase2InputsSince(roots, globalRoot, 0)
+}
+
+// syncGlobalPhase2InputsSince is syncGlobalPhase2Inputs restricted to the
+// candidates written after since, a nanosecond instant (0 keeps every one). A
+// global reset records its own instant in the global job's input watermark, and
+// what was already on disk then is consumed: the reset cleared what those
+// candidates had been promoted into, and rebuilding it from the same input
+// would undo the reset. Only a project that asserted its candidates again after
+// the reset is new input for the next global pass.
+func syncGlobalPhase2InputsSince(roots Roots, globalRoot string, since int64) (bool, error) {
 	scopes, err := roots.ListProjectScopes()
 	if err != nil {
 		return false, err
@@ -60,6 +71,18 @@ func syncGlobalPhase2Inputs(roots Roots, globalRoot string) (bool, error) {
 	found := false
 	for _, scope := range scopes {
 		path := filepath.Join(roots.Scope(scope).MemoryRoot, globalCandidatesFileName)
+		if since > 0 {
+			info, statErr := os.Stat(path)
+			if statErr != nil {
+				if os.IsNotExist(statErr) {
+					continue
+				}
+				return false, statErr
+			}
+			if info.ModTime().UnixNano() <= since {
+				continue
+			}
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			if os.IsNotExist(err) {

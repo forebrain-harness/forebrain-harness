@@ -294,18 +294,24 @@ func TestResetLeavesThreadsIntact(t *testing.T) {
 	if err := store.Reset(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var threadCount, outputCount, jobCount int
-	for query, destination := range map[string]*int{
-		`SELECT COUNT(*) FROM fb_sessions WHERE id='thread'`: &threadCount,
-		`SELECT COUNT(*) FROM fb_memory_stage1_outputs`:      &outputCount,
-		`SELECT COUNT(*) FROM fb_memory_jobs`:                &jobCount,
-	} {
-		if err := store.DB.QueryRowContext(ctx, query).Scan(destination); err != nil {
+	count := func(query string) int {
+		var n int
+		if err := store.DB.QueryRowContext(ctx, query).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
+		return n
 	}
-	if threadCount != 1 || outputCount != 0 || jobCount != 0 {
-		t.Fatalf("threads=%d outputs=%d jobs=%d", threadCount, outputCount, jobCount)
+	if threads := count(`SELECT COUNT(*) FROM fb_sessions WHERE id='thread'`); threads != 1 {
+		t.Fatalf("threads=%d, want the session left intact", threads)
+	}
+	if payloads := count(`SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE TRIM(raw_memory)<>'' OR TRIM(rollout_summary)<>''`); payloads != 0 {
+		t.Fatalf("stage-one rows with extracted payload=%d, want none left", payloads)
+	}
+	if jobs := count(`SELECT COUNT(*) FROM fb_memory_jobs`); jobs != 0 {
+		t.Fatalf("memory jobs=%d, want none left", jobs)
+	}
+	if cursors := count(`SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE thread_id='thread' AND last_message_row_id IS NOT NULL`); cursors != 1 {
+		t.Fatalf("stage-one rows keeping a transcript cursor=%d, want the reset row to keep it", cursors)
 	}
 	var title, parent, window, mode, source, cwd, branch string
 	if err := store.DB.QueryRowContext(ctx, `SELECT title,parent_session_id,initial_window_id,memory_mode,memory_source,cwd,git_branch FROM fb_sessions WHERE id='thread'`).Scan(

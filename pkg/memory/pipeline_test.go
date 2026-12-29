@@ -825,3 +825,806 @@ func TestRunStage1EmptyMergeKeepsTheAccumulatedResult(t *testing.T) {
 		t.Fatalf("cursor after the empty merge = %#v, want 2", row.LastMessageRowID)
 	}
 }
+
+// markerConsolidator writes a scope's consolidated artifacts the way a real
+// pass does: MEMORY.md carries the body of whatever generated input the pass
+// was handed (raw_memories.md for a project scope, promotion_candidates.md for
+// the global one), so any pass over stale input leaves that input's marker
+// text in the scope's stored memory.
+type markerConsolidator struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *markerConsolidator) RunMemoryConsolidation(_ context.Context, root Root, prompt ConsolidationPrompt) error {
+	if prompt.Instruction == "" {
+		return os.ErrInvalid
+	}
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	body := "# Memory\n\n"
+	for _, name := range []string{"raw_memories.md", promotionCandidatesFileName} {
+		data, err := os.ReadFile(filepath.Join(root.MemoryRoot, name))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		body += string(data)
+	}
+	if err := os.WriteFile(filepath.Join(root.MemoryRoot, "MEMORY.md"), []byte(body), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(root.MemoryRoot, "memory_summary.md"), []byte("v1\n\n## User Profile\n\n- consolidated\n"), 0o644)
+}
+
+func (c *markerConsolidator) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+// ageGlobalConsolidationJob moves the global consolidation job's finish into
+// the past, beyond the cooldown a claim enforces, so the next pass is genuinely
+// claimable: what has to hold a reset's old candidates back is the reset's
+// baseline, not the cooldown.
+func ageGlobalConsolidationJob(t *testing.T, store *Store) {
+	t.Helper()
+	agentID := store.AgentID()
+	if _, err := store.DB.ExecContext(context.Background(),
+		`UPDATE fb_memory_jobs SET finished_at=? WHERE kind=? AND job_key=? AND agent_id=?`,
+		time.Now().Unix()-phase2CooldownSeconds-60, JobKindConsolidate, consolidateJobKey(agentID, GlobalScope()), agentID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProjectResetDoesNotResurrectExtractedMemory is the F11 regression: a
+// project reset must forget the project's memory for good. The conversations
+// it had already extracted are not handed back to the next startup as fresh
+// candidates whose whole history is read again — which wrote the deleted
+// memory straight back through the same run's consolidation pass.
+func TestProjectResetDoesNotResurrectExtractedMemory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "old-thread", ThreadMemoryEnabled, SessionSourceTUI, now-8*3600)
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("remember: this user always wants tabs OLD-PREFERENCE-MARKER")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("noted")}),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"the user always wants tabs OLD-PREFERENCE-MARKER","rollout_summary":"summary","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	projectScope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	projectRoot := roots.Scope(projectScope)
+	memoryPath := filepath.Join(projectRoot.MemoryRoot, "MEMORY.md")
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(memoryPath); err != nil || !strings.Contains(string(data), "OLD-PREFERENCE-MARKER") {
+		t.Fatalf("setup: the first pass did not store the extracted memory: %v %q", err, data)
+	}
+	if model.calls != 1 || consolidator.callCount() != 1 {
+		t.Fatalf("setup: extraction calls=%d consolidation calls=%d, want one of each", model.calls, consolidator.callCount())
+	}
+
+	// The reset pair every surface runs: the store rows first, then the
+	// scope's memory folder.
+	if err := store.ResetScope(ctx, projectScope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(projectRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(memoryPath); !os.IsNotExist(err) {
+		t.Fatalf("setup: the reset left the memory file behind: %v", err)
+	}
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(memoryPath); err == nil {
+		t.Fatalf("the reset project's memory file was written again after the next startup:\n%s", data)
+	}
+	if model.calls != 1 {
+		t.Fatalf("the reset project's conversation was claimed for extraction again: model calls = %d, want the first pass only", model.calls)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("the reset project was consolidated again: consolidator calls = %d, want the first pass only", consolidator.callCount())
+	}
+	row, found, err := store.Stage1OutputForThread(ctx, "old-thread")
+	if err != nil || !found {
+		t.Fatalf("stage-one row found=%v err=%v", found, err)
+	}
+	if row.RawMemory != "" || row.RolloutSummary != "" {
+		t.Fatalf("the reset kept extracted payload: %#v", row)
+	}
+	if !row.LastMessageRowID.Valid || row.LastMessageRowID.Int64 != 2 {
+		t.Fatalf("the reset lost the transcript cursor: %#v", row.LastMessageRowID)
+	}
+}
+
+// TestResetProjectExtractsOnlyMessagesAddedAfterTheReset pins the positive
+// half of the same boundary: the reset forgets what was said before it, not
+// the conversation itself. A message added after the reset is extracted from
+// the cursor the reset kept, so the request carries nothing from the dropped
+// history.
+func TestResetProjectExtractsOnlyMessagesAddedAfterTheReset(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "old-thread", ThreadMemoryEnabled, SessionSourceTUI, now-8*3600)
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("remember: OLD-PREFERENCE-MARKER")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("noted")}),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"OLD-PREFERENCE-MARKER","rollout_summary":"old summary","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	projectScope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	projectRoot := roots.Scope(projectScope)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ResetScope(ctx, projectScope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(projectRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	// The user says something new in the reset conversation, seven hours ago:
+	// newer than the cursor the reset kept, and idle long enough to be claimed
+	// again.
+	source.messages = append(source.messages, llm.UserMessage(llm.Text("actually I now prefer NEW-PREFERENCE-MARKER")))
+	if _, err := store.DB.ExecContext(ctx, `UPDATE fb_sessions SET updated_at=? WHERE id='old-thread'`, now-7*3600); err != nil {
+		t.Fatal(err)
+	}
+	model.message = llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"the user now prefers NEW-PREFERENCE-MARKER","rollout_summary":"new summary","rollout_slug":null}`)})
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.inputs) != 2 {
+		t.Fatalf("extraction inputs = %d, want the first pass and the one after the reset", len(model.inputs))
+	}
+	second := model.inputs[1]
+	if strings.Contains(second, "OLD-PREFERENCE-MARKER") {
+		t.Fatalf("the pass after the reset re-read the forgotten history:\n%s", second)
+	}
+	if !strings.Contains(second, "NEW-PREFERENCE-MARKER") {
+		t.Fatalf("the pass after the reset did not read the new message:\n%s", second)
+	}
+	if got := source.cursors; len(got) != 2 || got[1] != 2 {
+		t.Fatalf("read cursors = %v, want a full first read then one after row 2", got)
+	}
+	row, found, err := store.Stage1OutputForThread(ctx, "old-thread")
+	if err != nil || !found {
+		t.Fatalf("stage-one row found=%v err=%v", found, err)
+	}
+	if !strings.Contains(row.RawMemory, "NEW-PREFERENCE-MARKER") || strings.Contains(row.RawMemory, "OLD-PREFERENCE-MARKER") {
+		t.Fatalf("stage-one row after the reset's next pass = %#v", row)
+	}
+	if !row.LastMessageRowID.Valid || row.LastMessageRowID.Int64 != 3 {
+		t.Fatalf("cursor after the reset's next pass = %#v, want 3", row.LastMessageRowID)
+	}
+	memory, err := os.ReadFile(filepath.Join(projectRoot.MemoryRoot, "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("the new memory was not consolidated: %v", err)
+	}
+	if !strings.Contains(string(memory), "NEW-PREFERENCE-MARKER") || strings.Contains(string(memory), "OLD-PREFERENCE-MARKER") {
+		t.Fatalf("consolidated memory after the reset =\n%s", memory)
+	}
+}
+
+// TestGlobalResetKeepsSurvivingCandidatesConsumedUntilTheyChange pins the
+// global reset boundary: the candidates the surviving projects still assert
+// were on disk when the reset landed and must not rebuild the global memory
+// that was just cleared. Only a candidate written after the reset is new input
+// for the next global pass.
+func TestGlobalResetKeepsSurvivingCandidatesConsumedUntilTheyChange(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	roots := testRoots(t)
+	alpha := roots.Scope(Scope{Kind: ScopeProject, Key: "-work-alpha"})
+	if err := os.MkdirAll(alpha.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	candidatesPath := filepath.Join(alpha.MemoryRoot, globalCandidatesFileName)
+	if err := os.WriteFile(candidatesPath,
+		[]byte("v1\n\n## Candidates\n\n- always run tests before saying you are done OLD-CANDIDATE-MARKER\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(candidatesPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	consolidator := &markerConsolidator{}
+	// SessionProjectKey is empty: this pipeline consolidates the agent's global
+	// scope only.
+	pipeline := &Pipeline{Store: store, Roots: roots, Consolidator: consolidator, Cfg: &appcfg.Root{}}
+	globalScope := GlobalScope()
+	globalRoot := roots.Scope(globalScope)
+	memoryPath := filepath.Join(globalRoot.MemoryRoot, "MEMORY.md")
+
+	// Before any reset the candidate is real input: the global pass folds it
+	// into the scope's artifacts.
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("setup: global consolidator calls = %d, want the pass over the project's candidate", consolidator.callCount())
+	}
+	if data, err := os.ReadFile(memoryPath); err != nil || !strings.Contains(string(data), "OLD-CANDIDATE-MARKER") {
+		t.Fatalf("setup: the global pass did not store the candidate: %v %q", err, data)
+	}
+
+	// The global reset pair: the store rows first, then the global memory
+	// folder.
+	if err := store.ResetScope(ctx, globalScope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(globalRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(memoryPath); !os.IsNotExist(err) {
+		t.Fatalf("setup: the global reset left the memory file behind: %v", err)
+	}
+	ageGlobalConsolidationJob(t, store)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(memoryPath); err == nil {
+		t.Fatalf("the global reset's memory came back from the surviving candidates:\n%s", data)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("the surviving candidates were consolidated again: calls = %d, want the pass before the reset only", consolidator.callCount())
+	}
+	// The epoch gate is what keeps this pass away from the sync entirely.
+	// syncGlobalPhase2InputsSince writes promotion_candidates.md (an explicit
+	// "No project currently asserts a cross-project candidate." body) whether
+	// or not it found anything, so a pass that gate had let through would leave
+	// the file behind even with nothing new to promote.
+	if _, err := os.Stat(filepath.Join(globalRoot.MemoryRoot, promotionCandidatesFileName)); !os.IsNotExist(err) {
+		t.Fatalf("a global pass with no new candidate still wrote %s: stat err=%v", promotionCandidatesFileName, err)
+	}
+
+	// A project consolidating after the reset writes its candidates again:
+	// that is new input, and the next global pass folds it in.
+	if err := os.WriteFile(candidatesPath,
+		[]byte("v1\n\n## Candidates\n\n- answer in Chinese NEW-CANDIDATE-MARKER\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := time.Now().Add(time.Minute)
+	if err := os.Chtimes(candidatesPath, fresh, fresh); err != nil {
+		t.Fatal(err)
+	}
+	ageGlobalConsolidationJob(t, store)
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 2 {
+		t.Fatalf("a candidate written after the global reset did not trigger consolidation: calls = %d, want 2", consolidator.callCount())
+	}
+	if data, err := os.ReadFile(memoryPath); err != nil || !strings.Contains(string(data), "NEW-CANDIDATE-MARKER") {
+		t.Fatalf("the new candidate did not reach the global memory: %v %q", err, data)
+	}
+}
+
+// TestAllScopesResetDoesNotResurrectProjectMemory runs the same reset across
+// every scope the way the "all" entry points do: the agent's store rows, then
+// every scope's memory folder. No conversation is extracted again and no
+// scope's memory is rewritten from what the reset dropped.
+func TestAllScopesResetDoesNotResurrectProjectMemory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "old-thread", ThreadMemoryEnabled, SessionSourceTUI, now-8*3600)
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("remember: OLD-PREFERENCE-MARKER")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("noted")}),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"the user always wants tabs OLD-PREFERENCE-MARKER","rollout_summary":"summary","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	memoryPath := filepath.Join(roots.Scope(Scope{Kind: ScopeProject, Key: testProjectKey}).MemoryRoot, "MEMORY.md")
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(memoryPath); err != nil || !strings.Contains(string(data), "OLD-PREFERENCE-MARKER") {
+		t.Fatalf("setup: the first pass did not store the extracted memory: %v %q", err, data)
+	}
+
+	if err := store.Reset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(roots.Scope(GlobalScope())); err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := roots.ListProjectScopes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range scopes {
+		if err := Clear(roots.Scope(scope)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(memoryPath); !os.IsNotExist(err) {
+		t.Fatalf("setup: the all-scope reset left the memory file behind: %v", err)
+	}
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(memoryPath); err == nil {
+		t.Fatalf("the all-scope reset's forgotten memory came back after the next startup:\n%s", data)
+	}
+	if model.calls != 1 {
+		t.Fatalf("the all-scope reset's conversation was claimed for extraction again: model calls = %d, want the first pass only", model.calls)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("the all-scope reset was consolidated again: consolidator calls = %d, want the first pass only", consolidator.callCount())
+	}
+}
+
+// TestAllScopesResetKeepsNoOutputConversationUpToDate pins the other half of
+// the consumed watermark (F11): a conversation whose extraction produced no
+// stage-1 row at all is held only by its stage-1 job's watermark. The
+// all-scope reset must keep that row — deleting it handed the conversation
+// back to the next startup, which read its whole history again and produced
+// the memory the reset had just cleared.
+func TestAllScopesResetKeepsNoOutputConversationUpToDate(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "quiet-thread", ThreadMemoryEnabled, SessionSourceTUI, now-8*3600)
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("a one-off question about OLD-TRANSCRIPT-MARKER")),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"","rollout_summary":"","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	projectScope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	projectRoot := roots.Scope(projectScope)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("setup: extraction calls = %d, want the pass that produced no output", model.calls)
+	}
+	if _, found, err := store.Stage1OutputForThread(ctx, "quiet-thread"); err != nil || found {
+		t.Fatalf("setup: a no-output pass left a stage-one row: found=%v err=%v", found, err)
+	}
+
+	if err := store.Reset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(roots.Scope(GlobalScope())); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(projectRoot); err != nil {
+		t.Fatal(err)
+	}
+	// A re-claim would now produce a memory, which is what makes the claim
+	// visible in the project's files.
+	model.message = llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"QUIET-REVIVED-MARKER","rollout_summary":"revived summary","rollout_slug":null}`)})
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(projectRoot.MemoryRoot, "MEMORY.md")); err == nil {
+		t.Fatalf("the reset conversation's history was extracted again after the reset:\n%s", data)
+	}
+	if model.calls != 1 {
+		t.Fatalf("the reset conversation was claimed for extraction again: model calls = %d, want the no-output pass only", model.calls)
+	}
+}
+
+// appendStoredTurn writes one transcript row for a thread the pipeline reads, so
+// the reset's cursor query sees the ids a real conversation has: the test's
+// transcript source serves the messages, the state database holds their rows.
+func appendStoredTurn(t *testing.T, store *Store, threadID, role, text string) {
+	t.Helper()
+	if _, err := store.DB.ExecContext(context.Background(),
+		`INSERT INTO fb_messages(session_id,role,content,created_at) VALUES(?,?,?,?)`,
+		threadID, role, text, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestResetAdvancesTheKeptCursorPastMessagesTheResetForgot pins the edge of the
+// kept cursor: a message that arrived after the extraction last read the
+// transcript but before the reset is part of the history the reset forgets, so
+// the row the reset keeps must move its cursor past it. A cursor left where the
+// last extraction stopped hands that message to the next pass, which writes it
+// back into the memory the reset just cleared.
+func TestResetAdvancesTheKeptCursorPastMessagesTheResetForgot(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "old-thread", ThreadMemoryEnabled, SessionSourceTUI, now-9*3600)
+	appendStoredTurn(t, store, "old-thread", "user", "remember: OLD-PREFERENCE-MARKER")
+	appendStoredTurn(t, store, "old-thread", "assistant", "noted")
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("remember: OLD-PREFERENCE-MARKER")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("noted")}),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"OLD-PREFERENCE-MARKER","rollout_summary":"old summary","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	projectScope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	projectRoot := roots.Scope(projectScope)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if row, found, err := store.Stage1OutputForThread(ctx, "old-thread"); err != nil || !found || row.LastMessageRowID.Int64 != 2 {
+		t.Fatalf("setup: stage-one row found=%v cursor=%#v err=%v, want a read up to row 2", found, row.LastMessageRowID, err)
+	}
+
+	// A turn the extraction had not read yet, and then the reset.
+	appendStoredTurn(t, store, "old-thread", "user", "UNREAD-BEFORE-RESET-MARKER")
+	source.messages = append(source.messages, llm.UserMessage(llm.Text("UNREAD-BEFORE-RESET-MARKER")))
+	if _, err := store.DB.ExecContext(ctx, `UPDATE fb_sessions SET updated_at=? WHERE id='old-thread'`, now-8*3600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ResetScope(ctx, projectScope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(projectRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	appendStoredTurn(t, store, "old-thread", "user", "AFTER-RESET-MARKER")
+	source.messages = append(source.messages, llm.UserMessage(llm.Text("AFTER-RESET-MARKER")))
+	if _, err := store.DB.ExecContext(ctx, `UPDATE fb_sessions SET updated_at=? WHERE id='old-thread'`, now-7*3600); err != nil {
+		t.Fatal(err)
+	}
+	model.message = llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"the user now prefers AFTER-RESET-MARKER","rollout_summary":"new summary","rollout_slug":null}`)})
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.inputs) != 2 {
+		t.Fatalf("extraction inputs = %d, want the first pass and the one after the reset", len(model.inputs))
+	}
+	second := model.inputs[1]
+	if strings.Contains(second, "UNREAD-BEFORE-RESET-MARKER") || strings.Contains(second, "OLD-PREFERENCE-MARKER") {
+		t.Fatalf("the pass after the reset re-read history from before the reset:\n%s", second)
+	}
+	if !strings.Contains(second, "AFTER-RESET-MARKER") {
+		t.Fatalf("the pass after the reset did not read the new message:\n%s", second)
+	}
+	if got := source.cursors; len(got) != 2 || got[1] != 3 {
+		t.Fatalf("read cursors = %v, want a full first read then one after the reset cursor of row 3", got)
+	}
+}
+
+// TestResetKeepsNoOutputConversationIncremental pins the conversation whose
+// extraction produced nothing at all: MarkStage1SucceededNoOutput deletes its
+// stage-1 row and leaves the job row as its only watermark. The reset must give
+// it the same cursor row it keeps for the others — without one the next claim
+// sees no cursor and reads the whole forgotten history.
+func TestResetKeepsNoOutputConversationIncremental(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "quiet-thread", ThreadMemoryEnabled, SessionSourceTUI, now-9*3600)
+	appendStoredTurn(t, store, "quiet-thread", "user", "a one-off question about OLD-TRANSCRIPT-MARKER")
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("a one-off question about OLD-TRANSCRIPT-MARKER")),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"","rollout_summary":"","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	projectScope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	projectRoot := roots.Scope(projectScope)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.Stage1OutputForThread(ctx, "quiet-thread"); err != nil || found {
+		t.Fatalf("setup: a no-output pass left a stage-one row: found=%v err=%v", found, err)
+	}
+
+	if err := store.ResetScope(ctx, projectScope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(projectRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	// One message after the reset: the pass it triggers must read that message
+	// and nothing from the history the reset forgot.
+	appendStoredTurn(t, store, "quiet-thread", "user", "and now this: NEW-QUIET-MARKER")
+	source.messages = append(source.messages, llm.UserMessage(llm.Text("and now this: NEW-QUIET-MARKER")))
+	if _, err := store.DB.ExecContext(ctx, `UPDATE fb_sessions SET updated_at=? WHERE id='quiet-thread'`, now-7*3600); err != nil {
+		t.Fatal(err)
+	}
+	model.message = llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"the user said NEW-QUIET-MARKER","rollout_summary":"new summary","rollout_slug":null}`)})
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.inputs) != 2 {
+		t.Fatalf("extraction inputs = %d, want the no-output pass and the one after the reset", len(model.inputs))
+	}
+	second := model.inputs[1]
+	if strings.Contains(second, "OLD-TRANSCRIPT-MARKER") {
+		t.Fatalf("the pass after the reset re-read the forgotten history:\n%s", second)
+	}
+	if !strings.Contains(second, "NEW-QUIET-MARKER") {
+		t.Fatalf("the pass after the reset did not read the new message:\n%s", second)
+	}
+	if got := source.cursors; len(got) != 2 || got[1] != 1 {
+		t.Fatalf("read cursors = %v, want a full first read then one after the reset cursor of row 1", got)
+	}
+}
+
+// TestResetStampsANoOutputJobWatermarkAtTheSession pins the other half of that
+// conversation's watermark: what a reset raises is the session's current
+// updated_at, not the watermark the pass was claimed at. A turn that arrived
+// after the claim would otherwise read as unread work and the conversation
+// would be extracted again — whole — right after the reset.
+func TestResetStampsANoOutputJobWatermarkAtTheSession(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Unix()
+	store := newTestStore(t)
+	insertMemoryThread(t, store, "quiet-thread", ThreadMemoryEnabled, SessionSourceTUI, now-9*3600)
+	appendStoredTurn(t, store, "quiet-thread", "user", "a one-off question about OLD-TRANSCRIPT-MARKER")
+	source := &recordingTranscriptSource{messages: []llm.Message{
+		llm.UserMessage(llm.Text("a one-off question about OLD-TRANSCRIPT-MARKER")),
+	}}
+	model := &countingStructuredLLM{message: llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"","rollout_summary":"","rollout_slug":null}`)})}
+	consolidator := &markerConsolidator{}
+	roots := testRoots(t)
+	pipeline := &Pipeline{Store: store, Roots: roots, Transcripts: source, ExtractLLM: model, Consolidator: consolidator,
+		Cfg: &appcfg.Root{}, SessionProjectKey: testProjectKey}
+	projectScope := Scope{Kind: ScopeProject, Key: testProjectKey}
+	projectRoot := roots.Scope(projectScope)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("setup: extraction calls = %d, want the pass that produced no output", model.calls)
+	}
+
+	// A turn arrived after that pass, before the reset: the conversation's
+	// updated_at is now ahead of every watermark the pass left behind.
+	appendStoredTurn(t, store, "quiet-thread", "user", "ANOTHER-BEFORE-THE-RESET-MARKER")
+	source.messages = append(source.messages, llm.UserMessage(llm.Text("ANOTHER-BEFORE-THE-RESET-MARKER")))
+	if _, err := store.DB.ExecContext(ctx, `UPDATE fb_sessions SET updated_at=? WHERE id='quiet-thread'`, now-7*3600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ResetScope(ctx, projectScope); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(projectRoot); err != nil {
+		t.Fatal(err)
+	}
+	// A re-claim would now produce a memory, which is what makes the claim
+	// visible in the project's files.
+	model.message = llm.AssistantMessage([]llm.ContentPart{llm.Text(
+		`{"raw_memory":"QUIET-REVIVED-MARKER","rollout_summary":"revived summary","rollout_slug":null}`)})
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("the reset conversation was claimed for extraction again: model calls = %d, want the no-output pass only", model.calls)
+	}
+	if data, err := os.ReadFile(filepath.Join(projectRoot.MemoryRoot, "MEMORY.md")); err == nil {
+		t.Fatalf("the reset conversation's history was extracted again after the reset:\n%s", data)
+	}
+}
+
+// TestGlobalResetDropsCandidatesNotRewrittenAfterIt pins the same boundary
+// across two projects: the pass a reset epoch lets through must still not pull
+// in a project that has not asserted its candidates since the reset. That
+// project's candidate was part of what the reset consumed, and folding it back
+// in would rebuild the global memory the reset cleared.
+func TestGlobalResetDropsCandidatesNotRewrittenAfterIt(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	roots := testRoots(t)
+	alpha := roots.Scope(Scope{Kind: ScopeProject, Key: "-work-alpha"})
+	beta := roots.Scope(Scope{Kind: ScopeProject, Key: "-work-beta"})
+	for _, root := range []Root{alpha, beta} {
+		if err := os.MkdirAll(root.MemoryRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCandidates := func(path, marker string, mod time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("v1\n\n## Candidates\n\n- "+marker+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alphaCandidates := filepath.Join(alpha.MemoryRoot, globalCandidatesFileName)
+	betaCandidates := filepath.Join(beta.MemoryRoot, globalCandidatesFileName)
+	written := time.Now().Add(-2 * time.Hour)
+	writeCandidates(alphaCandidates, "always prefer tabs ALPHA-OLD-CAND-MARKER", written)
+	writeCandidates(betaCandidates, "always run tests BETA-OLD-CAND-MARKER", written)
+
+	consolidator := &markerConsolidator{}
+	pipeline := &Pipeline{Store: store, Roots: roots, Consolidator: consolidator, Cfg: &appcfg.Root{}}
+	globalRoot := roots.Scope(GlobalScope())
+	memoryPath := filepath.Join(globalRoot.MemoryRoot, "MEMORY.md")
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(memoryPath); err != nil ||
+		!strings.Contains(string(data), "ALPHA-OLD-CAND-MARKER") || !strings.Contains(string(data), "BETA-OLD-CAND-MARKER") {
+		t.Fatalf("setup: the first global pass did not promote both projects' candidates: %v %q", err, data)
+	}
+
+	if err := store.ResetScope(ctx, GlobalScope()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clear(globalRoot); err != nil {
+		t.Fatal(err)
+	}
+	// Only beta asserts a candidate again after the reset. Alpha's file is
+	// still on disk, untouched, and was already part of what the reset
+	// consumed.
+	writeCandidates(betaCandidates, "always run tests BETA-NEW-CAND-MARKER", time.Now().Add(time.Minute))
+	ageGlobalConsolidationJob(t, store)
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 2 {
+		t.Fatalf("global consolidator calls = %d, want the pass over the candidates rewritten after the reset", consolidator.callCount())
+	}
+	promoted, err := os.ReadFile(filepath.Join(globalRoot.MemoryRoot, promotionCandidatesFileName))
+	if err != nil {
+		t.Fatalf("the global pass did not gather its input: %v", err)
+	}
+	if !strings.Contains(string(promoted), "BETA-NEW-CAND-MARKER") {
+		t.Fatalf("the candidates rewritten after the reset are missing:\n%s", promoted)
+	}
+	if strings.Contains(string(promoted), "ALPHA-OLD-CAND-MARKER") {
+		t.Fatalf("a candidate alpha never rewrote after the reset was gathered again:\n%s", promoted)
+	}
+	data, err := os.ReadFile(memoryPath)
+	if err != nil {
+		t.Fatalf("the global memory was not rewritten: %v", err)
+	}
+	if !strings.Contains(string(data), "BETA-NEW-CAND-MARKER") {
+		t.Fatalf("the candidates rewritten after the reset did not reach the global memory:\n%s", data)
+	}
+	if strings.Contains(string(data), "ALPHA-OLD-CAND-MARKER") {
+		t.Fatalf("the candidate alpha never rewrote came back into the global memory:\n%s", data)
+	}
+}
+
+// TestGlobalResetEpochComparesCandidateTimesAtNanosecondResolution pins the
+// resolution of the reset's epoch: a candidate file written in the same second
+// as the reset but before it is still part of what the reset consumed. An epoch
+// stored in whole seconds cannot tell the two apart — every candidate of that
+// second looks newer — and the reset's cleared memory is rebuilt from them.
+func TestGlobalResetEpochComparesCandidateTimesAtNanosecondResolution(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	roots := testRoots(t)
+	alpha := roots.Scope(Scope{Kind: ScopeProject, Key: "-work-alpha"})
+	if err := os.MkdirAll(alpha.MemoryRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	candidatesPath := filepath.Join(alpha.MemoryRoot, globalCandidatesFileName)
+	if err := os.WriteFile(candidatesPath,
+		[]byte("v1\n\n## Candidates\n\n- always prefer tabs SAME-SECOND-CAND-MARKER\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(candidatesPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	consolidator := &markerConsolidator{}
+	pipeline := &Pipeline{Store: store, Roots: roots, Consolidator: consolidator, Cfg: &appcfg.Root{}}
+	globalRoot := roots.Scope(GlobalScope())
+	memoryPath := filepath.Join(globalRoot.MemoryRoot, "MEMORY.md")
+
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("setup: global consolidator calls = %d, want the pass over the project's candidate", consolidator.callCount())
+	}
+
+	// The reset instant is what the global job records. A reset landing exactly
+	// on a second boundary cannot tell a second from a nanosecond apart, so
+	// take the next instant that carries a fraction.
+	var epoch int64
+	for attempt := 0; attempt < 8; attempt++ {
+		if err := store.ResetScope(ctx, GlobalScope()); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DB.QueryRowContext(ctx,
+			`SELECT COALESCE(input_watermark,0) FROM fb_memory_jobs WHERE kind=? AND job_key=? AND agent_id=?`,
+			JobKindConsolidate, consolidateJobKey(store.AgentID(), GlobalScope()), store.AgentID()).Scan(&epoch); err != nil {
+			t.Fatalf("the reset dropped the global job's row: %v", err)
+		}
+		if epoch%int64(time.Second) != 0 {
+			break
+		}
+	}
+	nowNanos := time.Now().UnixNano()
+	if epoch < nowNanos-int64(time.Minute) || epoch > nowNanos {
+		t.Fatalf("the reset recorded input_watermark=%d, want the instant it happened at in nanoseconds (%d)", epoch, nowNanos)
+	}
+	if epoch%int64(time.Second) == 0 {
+		t.Fatalf("the reset instant landed on a second boundary, so the two resolutions cannot be told apart: epoch=%d", epoch)
+	}
+	if err := Clear(globalRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	// One nanosecond before the reset: consumed, so the pass must not run.
+	stale := time.Unix(0, epoch-1)
+	if err := os.Chtimes(candidatesPath, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	ageGlobalConsolidationJob(t, store)
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 1 {
+		t.Fatalf("a candidate written one nanosecond before the reset was treated as new input: calls = %d, want the pass before the reset only", consolidator.callCount())
+	}
+	if data, err := os.ReadFile(memoryPath); err == nil {
+		t.Fatalf("the global memory was rebuilt from a candidate written before the reset:\n%s", data)
+	}
+
+	// One nanosecond after it: new input.
+	fresh := time.Unix(0, epoch+1)
+	if err := os.Chtimes(candidatesPath, fresh, fresh); err != nil {
+		t.Fatal(err)
+	}
+	ageGlobalConsolidationJob(t, store)
+	if err := pipeline.Run(ctx, "current"); err != nil {
+		t.Fatal(err)
+	}
+	if consolidator.callCount() != 2 {
+		t.Fatalf("a candidate written one nanosecond after the reset was not new input: calls = %d, want 2", consolidator.callCount())
+	}
+	if data, err := os.ReadFile(memoryPath); err != nil || !strings.Contains(string(data), "SAME-SECOND-CAND-MARKER") {
+		t.Fatalf("the candidate written after the reset did not reach the global memory: %v %q", err, data)
+	}
+}

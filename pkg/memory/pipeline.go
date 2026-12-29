@@ -495,8 +495,8 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 			return fail("failed_sync_workspace_inputs", err)
 		}
 		hasInput = len(rows) > 0
-	} else {
-		hasInput, err = syncGlobalPhase2Inputs(p.Roots, root.MemoryRoot)
+	} else if globalCandidatesChangedSince(p.Roots, claim.InputWatermark) {
+		hasInput, err = syncGlobalPhase2InputsSince(p.Roots, root.MemoryRoot, claim.InputWatermark)
 		if err != nil {
 			return fail("failed_sync_workspace_inputs", err)
 		}
@@ -648,6 +648,44 @@ func (p *Pipeline) runStage2(ctx context.Context, scope Scope, settings appcfg.M
 	}
 	_, err = p.Store.MarkGlobalPhase2Succeeded(ctx, scope, claim.OwnershipToken, watermark, rows)
 	return err
+}
+
+// globalCandidatesChangedSince reports whether any project scope asserts a
+// promotion candidate (global_candidates.md) written after the instant a global
+// reset recorded in its job's input watermark. A zero epoch is "no reset
+// recorded" — the first global pass — and every candidate counts.
+//
+// A global reset cannot remove the projects' own candidate files, so what was
+// on disk when the reset landed must not re-enter global memory on its own:
+// the reset cleared what those candidates had been promoted into, and
+// rebuilding it from the same input would undo the reset. Only a candidate
+// written after the reset — a project that consolidated again — is new input.
+// The comparison is nanosecond against nanosecond, the resolution the reset
+// records: a candidate written earlier in the same second is still part of
+// what the reset consumed. A scope listing or stat failure counts as changed:
+// consolidating a stale candidate is recoverable, silently dropping a new one
+// is not.
+func globalCandidatesChangedSince(roots Roots, epoch int64) bool {
+	if epoch <= 0 {
+		return true
+	}
+	scopes, err := roots.ListProjectScopes()
+	if err != nil {
+		return true
+	}
+	for _, scope := range scopes {
+		info, err := os.Stat(filepath.Join(roots.Scope(scope).MemoryRoot, globalCandidatesFileName))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return true
+		}
+		if info.ModTime().UnixNano() > epoch {
+			return true
+		}
+	}
+	return false
 }
 
 func seedAdHocInstructions(root string) error {

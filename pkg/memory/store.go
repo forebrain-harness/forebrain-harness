@@ -194,30 +194,75 @@ var (
 		MySQL:    `SELECT thread_id, project_key, source_updated_at FROM fb_memory_stage1_outputs WHERE agent_id=?`,
 		Postgres: `SELECT thread_id, project_key, source_updated_at FROM fb_memory_stage1_outputs WHERE agent_id=$1`,
 	}
-	memStage1AgentDeleteSQL = dbx.SQL{
-		SQLite:   `DELETE FROM fb_memory_stage1_outputs WHERE agent_id=?`,
-		MySQL:    `DELETE FROM fb_memory_stage1_outputs WHERE agent_id=?`,
-		Postgres: `DELETE FROM fb_memory_stage1_outputs WHERE agent_id=$1`,
+	memAgentConsolidateDeleteSQL = dbx.SQL{
+		SQLite:   `DELETE FROM fb_memory_jobs WHERE agent_id=? AND kind=?`,
+		MySQL:    `DELETE FROM fb_memory_jobs WHERE agent_id=? AND kind=?`,
+		Postgres: `DELETE FROM fb_memory_jobs WHERE agent_id=$1 AND kind=$2`,
 	}
-	memJobKindsDeleteSQL = dbx.SQL{
-		SQLite:   `DELETE FROM fb_memory_jobs WHERE agent_id=? AND kind IN (?,?)`,
-		MySQL:    `DELETE FROM fb_memory_jobs WHERE agent_id=? AND kind IN (?,?)`,
-		Postgres: `DELETE FROM fb_memory_jobs WHERE agent_id=$1 AND kind IN ($2,$3)`,
+	memStage1ResetRowsSQL = dbx.SQL{
+		SQLite: `SELECT o.thread_id, o.project_key, o.source_updated_at, o.last_message_row_id, COALESCE(s.updated_at, o.source_updated_at)
+	FROM fb_memory_stage1_outputs AS o
+	LEFT JOIN fb_sessions AS s ON s.id=o.thread_id AND s.agent_id=o.agent_id
+	WHERE o.agent_id=?`,
+		MySQL: `SELECT o.thread_id, o.project_key, o.source_updated_at, o.last_message_row_id, COALESCE(s.updated_at, o.source_updated_at)
+	FROM fb_memory_stage1_outputs AS o
+	LEFT JOIN fb_sessions AS s ON s.id=o.thread_id AND s.agent_id=o.agent_id
+	WHERE o.agent_id=?`,
+		Postgres: `SELECT o.thread_id, o.project_key, o.source_updated_at, o.last_message_row_id, COALESCE(s.updated_at, o.source_updated_at)
+	FROM fb_memory_stage1_outputs AS o
+	LEFT JOIN fb_sessions AS s ON s.id=o.thread_id AND s.agent_id=o.agent_id
+	WHERE o.agent_id=$1`,
 	}
-	memScopeThreadsSQL = dbx.SQL{
-		SQLite:   `SELECT thread_id FROM fb_memory_stage1_outputs WHERE agent_id=? AND project_key=?`,
-		MySQL:    `SELECT thread_id FROM fb_memory_stage1_outputs WHERE agent_id=? AND project_key=?`,
-		Postgres: `SELECT thread_id FROM fb_memory_stage1_outputs WHERE agent_id=$1 AND project_key=$2`,
+	memStage1ResetRowSQL = dbx.SQL{
+		SQLite: `UPDATE fb_memory_stage1_outputs SET source_updated_at=?, raw_memory='', rollout_summary='', rollout_slug=NULL,
+		usage_count=0, last_usage=NULL, selected_for_phase2=0, selected_for_phase2_source_updated_at=NULL, last_message_row_id=?
+	WHERE thread_id=? AND agent_id=?`,
+		MySQL: `UPDATE fb_memory_stage1_outputs SET source_updated_at=?, raw_memory='', rollout_summary='', rollout_slug=NULL,
+		usage_count=0, last_usage=NULL, selected_for_phase2=0, selected_for_phase2_source_updated_at=NULL, last_message_row_id=?
+	WHERE thread_id=? AND agent_id=?`,
+		Postgres: `UPDATE fb_memory_stage1_outputs SET source_updated_at=$1, raw_memory='', rollout_summary='', rollout_slug=NULL,
+		usage_count=0, last_usage=NULL, selected_for_phase2=0, selected_for_phase2_source_updated_at=NULL, last_message_row_id=$2
+	WHERE thread_id=$3 AND agent_id=$4`,
 	}
-	memScopeDeleteSQL = dbx.SQL{
-		SQLite:   `DELETE FROM fb_memory_stage1_outputs WHERE agent_id=? AND project_key=?`,
-		MySQL:    `DELETE FROM fb_memory_stage1_outputs WHERE agent_id=? AND project_key=?`,
-		Postgres: `DELETE FROM fb_memory_stage1_outputs WHERE agent_id=$1 AND project_key=$2`,
+	memStage1ZeroRowSQL = dbx.SQL{
+		SQLite: `INSERT INTO fb_memory_stage1_outputs(thread_id,agent_id,project_key,source_updated_at,raw_memory,rollout_summary,rollout_slug,generated_at,last_message_row_id)
+	VALUES(?,?,?,?,'','',NULL,?,?)`,
+		MySQL: `INSERT INTO fb_memory_stage1_outputs(thread_id,agent_id,project_key,source_updated_at,raw_memory,rollout_summary,rollout_slug,generated_at,last_message_row_id)
+	VALUES(?,?,?,?,'','',NULL,?,?)`,
+		Postgres: `INSERT INTO fb_memory_stage1_outputs(thread_id,agent_id,project_key,source_updated_at,raw_memory,rollout_summary,rollout_slug,generated_at,last_message_row_id)
+	VALUES($1,$2,$3,$4,'','',NULL,$5,$6)`,
+	}
+	memThreadLastMessageRowIDSQL = dbx.SQL{
+		SQLite:   `SELECT COALESCE(MAX(id),0) FROM fb_messages WHERE session_id=? AND visibility='visible'`,
+		MySQL:    `SELECT COALESCE(MAX(id),0) FROM fb_messages WHERE session_id=? AND visibility='visible'`,
+		Postgres: `SELECT COALESCE(MAX(id),0) FROM fb_messages WHERE session_id=$1 AND visibility='visible'`,
+	}
+	memStage1JobRowsSQL = dbx.SQL{
+		SQLite: `SELECT j.job_key, COALESCE(s.cwd,''), COALESCE(s.updated_at,0) FROM fb_memory_jobs AS j
+	LEFT JOIN fb_sessions AS s ON s.id=j.job_key AND s.agent_id=j.agent_id
+	WHERE j.agent_id=? AND j.kind=?`,
+		MySQL: `SELECT j.job_key, COALESCE(s.cwd,''), COALESCE(s.updated_at,0) FROM fb_memory_jobs AS j
+	LEFT JOIN fb_sessions AS s ON s.id=j.job_key AND s.agent_id=j.agent_id
+	WHERE j.agent_id=? AND j.kind=?`,
+		Postgres: `SELECT j.job_key, COALESCE(s.cwd,''), COALESCE(s.updated_at,0) FROM fb_memory_jobs AS j
+	LEFT JOIN fb_sessions AS s ON s.id=j.job_key AND s.agent_id=j.agent_id
+	WHERE j.agent_id=$1 AND j.kind=$2`,
+	}
+	memResetJobSQL = dbx.SQL{
+		SQLite: `UPDATE fb_memory_jobs SET status=?,finished_at=?,lease_until=NULL,ownership_token=NULL,retry_at=NULL,last_error=NULL,
+	last_success_watermark=MAX(COALESCE(last_success_watermark,0),COALESCE(input_watermark,0),COALESCE(?,0)),input_watermark=COALESCE(?,input_watermark)
+	WHERE kind=? AND job_key=? AND agent_id=?`,
+		MySQL: `UPDATE fb_memory_jobs SET status=?,finished_at=?,lease_until=NULL,ownership_token=NULL,retry_at=NULL,last_error=NULL,
+	last_success_watermark=GREATEST(COALESCE(last_success_watermark,0),COALESCE(input_watermark,0),COALESCE(?,0)),input_watermark=COALESCE(?,input_watermark)
+	WHERE kind=? AND job_key=? AND agent_id=?`,
+		Postgres: `UPDATE fb_memory_jobs SET status=$1,finished_at=$2,lease_until=NULL,ownership_token=NULL,retry_at=NULL,last_error=NULL,
+	last_success_watermark=GREATEST(COALESCE(last_success_watermark,0),COALESCE(input_watermark,0),COALESCE($3,0)),input_watermark=COALESCE($4,input_watermark)
+	WHERE kind=$5 AND job_key=$6 AND agent_id=$7`,
 	}
 	memStage1CountSQL = dbx.SQL{
-		SQLite:   `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE agent_id=?`,
-		MySQL:    `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE agent_id=?`,
-		Postgres: `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE agent_id=$1`,
+		SQLite:   `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE agent_id=? AND (TRIM(raw_memory)<>'' OR TRIM(rollout_summary)<>'')`,
+		MySQL:    `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE agent_id=? AND (TRIM(raw_memory)<>'' OR TRIM(rollout_summary)<>'')`,
+		Postgres: `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE agent_id=$1 AND (TRIM(raw_memory)<>'' OR TRIM(rollout_summary)<>'')`,
 	}
 	memJobCountSQL = dbx.SQL{
 		SQLite:   `SELECT COUNT(*) FROM fb_memory_jobs WHERE agent_id=? AND kind IN (?,?)`,
@@ -663,6 +708,15 @@ func (s *Store) ListStage1Versions(ctx context.Context) ([]Stage1Version, error)
 // Reset clears the memories of the owning primary agent only. Resetting one
 // tenant must not disturb another's pipeline, so the deletes are scoped the
 // same way every read is.
+//
+// What a reset forgets is the extracted memory, never how far each
+// conversation's extraction had already read. The stage-1 rows lose their
+// payload while keeping their transcript cursor and moving their source
+// timestamp to the conversation's current updated_at, and the stage-1 job rows
+// stay as the consumed watermark of conversations whose extraction produced no
+// output at all. Without that, the next startup finds every idle conversation
+// unclaimed and reads its whole history again — writing the memory the reset
+// just deleted straight back.
 func (s *Store) Reset(ctx context.Context) error {
 	if s == nil || s.DB == nil {
 		return nil
@@ -676,20 +730,30 @@ func (s *Store) Reset(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, memStage1AgentDeleteSQL.For(tx.Dialect()), agentID); err != nil {
+	if err := resetStage1(ctx, tx, agentID, nil); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, memJobKindsDeleteSQL.For(tx.Dialect()), agentID, JobKindStage1, JobKindConsolidate); err != nil {
+	if _, err := tx.ExecContext(ctx, memAgentConsolidateDeleteSQL.For(tx.Dialect()), agentID, JobKindConsolidate); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// ResetScope clears one scope's memory rows only: for a project scope, its
-// stage-1 outputs (and the stage-1 jobs that produced them) plus its
+// ResetScope clears one scope's memory rows only: for a project scope, the
+// payload of its stage-1 outputs, the stage-1 jobs that produced them, and its
 // consolidation job; for the global scope, just its consolidation job, since
 // the global scope has no stage-1 outputs of its own — its input is the
 // project scopes' promotion candidates, not raw session transcripts.
+//
+// A project's stage-1 rows keep their transcript cursors and its stage-1 jobs
+// keep their watermarks (see Reset), so a reset conversation is extracted
+// again only from what it says after the reset. The global scope has no rows
+// to keep: what a global reset must not hand back to the next pass is the
+// candidates the surviving projects still assert, so the reset instant is
+// recorded as that job's input watermark, in nanoseconds — a candidate file
+// must have been written after that instant to be new input again — and any
+// pass in flight is closed, which its heartbeat reads as lost ownership and
+// cancels.
 func (s *Store) ResetScope(ctx context.Context, scope Scope) error {
 	if s == nil || s.DB == nil {
 		return nil
@@ -704,37 +768,150 @@ func (s *Store) ResetScope(ctx context.Context, scope Scope) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if scope.Kind == ScopeProject {
-		threadIDs, err := tx.QueryContext(ctx, memScopeThreadsSQL.For(tx.Dialect()), agentID, scope.Key)
-		if err != nil {
+		if err := resetStage1(ctx, tx, agentID, &scope); err != nil {
 			return err
 		}
-		var ids []string
-		for threadIDs.Next() {
-			var id string
-			if err := threadIDs.Scan(&id); err != nil {
-				threadIDs.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		if err := threadIDs.Err(); err != nil {
-			threadIDs.Close()
+		if _, err := tx.ExecContext(ctx, memStage1JobDeleteSQL.For(tx.Dialect()), JobKindConsolidate, consolidateJobKey(agentID, scope), agentID); err != nil {
 			return err
 		}
-		threadIDs.Close()
-		if _, err := tx.ExecContext(ctx, memScopeDeleteSQL.For(tx.Dialect()), agentID, scope.Key); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if _, err := tx.ExecContext(ctx, memStage1JobDeleteSQL.For(tx.Dialect()), JobKindStage1, id, agentID); err != nil {
-				return err
-			}
-		}
+		return tx.Commit()
 	}
-	if _, err := tx.ExecContext(ctx, memStage1JobDeleteSQL.For(tx.Dialect()), JobKindConsolidate, consolidateJobKey(agentID, scope), agentID); err != nil {
+	now := time.Now()
+	if err := enqueueGlobalPhase2On(ctx, tx, agentID, scope, now.UnixNano()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, memResetJobSQL.For(tx.Dialect()), jobStatusDone, now.Unix(), 0, now.UnixNano(), JobKindConsolidate, consolidateJobKey(agentID, scope), agentID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// stage1ResetRow is one stage-1 output row a reset is about to empty, with the
+// conversation's current updated_at alongside its own cursors.
+type stage1ResetRow struct {
+	threadID         string
+	projectKey       string
+	sourceUpdatedAt  int64
+	lastMessageRowID sql.NullInt64
+	sessionUpdatedAt int64
+}
+
+// resetStage1 forgets the extracted memory of every conversation of one
+// project scope — or of the whole agent when scope is nil — while keeping how
+// far each conversation's extraction had read. The transcript cursor is what
+// makes the next pass read only the messages added after the reset, and
+// source_updated_at moves to the conversation's current updated_at so the
+// claim gate treats it as consumed up to this moment instead of claiming it
+// for a fresh full extraction.
+//
+// A conversation whose extraction produced no stage-1 row at all (an empty
+// model answer deletes it, leaving the job row as its only watermark) gets the
+// row back, empty, so it too is read from the reset onwards and not from row
+// zero; and every job row it keeps is closed, unowned, with its watermark at
+// the conversation's current updated_at.
+func resetStage1(ctx context.Context, tx *dbx.Tx, agentID string, scope *Scope) error {
+	now := time.Now().Unix()
+	rows, err := tx.QueryContext(ctx, memStage1ResetRowsSQL.For(tx.Dialect()), agentID)
+	if err != nil {
+		return err
+	}
+	var collected []stage1ResetRow
+	withRow := map[string]bool{}
+	for rows.Next() {
+		var row stage1ResetRow
+		if err := rows.Scan(&row.threadID, &row.projectKey, &row.sourceUpdatedAt, &row.lastMessageRowID, &row.sessionUpdatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		collected = append(collected, row)
+		withRow[row.threadID] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	cleared := map[string]bool{}
+	for _, row := range collected {
+		if scope != nil && row.projectKey != scope.Key {
+			continue
+		}
+		// The cursor only moves forward: a message that arrived after the last
+		// extraction but before the reset is as forgotten as the extracted
+		// ones, so the next pass must not read it back. A row written before
+		// the cursor existed has none, and sql.NullInt64.Int64 is then 0.
+		var lastRowID int64
+		if err := tx.QueryRowContext(ctx, memThreadLastMessageRowIDSQL.For(tx.Dialect()), row.threadID).Scan(&lastRowID); err != nil {
+			return err
+		}
+		cursor := max64(row.lastMessageRowID.Int64, lastRowID)
+		// The timestamp never moves backwards: the success upsert only replaces
+		// a row whose new source_updated_at is not older than the stored one, so
+		// a backwards step here would drop the next extraction.
+		source := max64(row.sessionUpdatedAt, row.sourceUpdatedAt)
+		if _, err := tx.ExecContext(ctx, memStage1ResetRowSQL.For(tx.Dialect()), source, cursor, row.threadID, agentID); err != nil {
+			return err
+		}
+		cleared[row.threadID] = true
+	}
+
+	type stage1JobRow struct {
+		jobKey           string
+		cwd              string
+		sessionUpdatedAt int64
+	}
+	jobs, err := tx.QueryContext(ctx, memStage1JobRowsSQL.For(tx.Dialect()), agentID, JobKindStage1)
+	if err != nil {
+		return err
+	}
+	var stage1Jobs []stage1JobRow
+	for jobs.Next() {
+		var job stage1JobRow
+		if err := jobs.Scan(&job.jobKey, &job.cwd, &job.sessionUpdatedAt); err != nil {
+			jobs.Close()
+			return err
+		}
+		stage1Jobs = append(stage1Jobs, job)
+	}
+	if err := jobs.Err(); err != nil {
+		jobs.Close()
+		return err
+	}
+	jobs.Close()
+	for _, job := range stage1Jobs {
+		resolved, resolvable := ProjectScopeForCwd(job.cwd)
+		// A conversation whose stage-1 payload this reset emptied is closed
+		// whether or not its current cwd still resolves to the project: the row
+		// that was emptied carries the project, and leaving its job owned would
+		// let an extraction still in flight write the forgotten memory back.
+		// The cwd exemption is only for a conversation with no stage-1 row at
+		// all (an empty-answer extraction keeps just its job row); a row that
+		// belongs to another project keeps that project's job untouched, even
+		// when the conversation's cwd now resolves to the project being reset.
+		if scope != nil && !cleared[job.jobKey] && !(resolvable && resolved.Key == scope.Key && !withRow[job.jobKey]) {
+			continue
+		}
+		if !withRow[job.jobKey] && resolvable {
+			var cursor int64
+			if err := tx.QueryRowContext(ctx, memThreadLastMessageRowIDSQL.For(tx.Dialect()), job.jobKey).Scan(&cursor); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, memStage1ZeroRowSQL.For(tx.Dialect()), job.jobKey, agentID, resolved.Key, job.sessionUpdatedAt, now, cursor); err != nil {
+				return err
+			}
+		}
+		// The job row stays, closed and unowned: its watermarks are the only
+		// record that the conversation was consumed, and clearing the ownership
+		// token is what stops an extraction still in flight when the reset
+		// landed from writing its result back. The watermark is raised to the
+		// conversation's current updated_at, not just to the claim-time input
+		// watermark, so a message that arrived after the claim does not read as
+		// unread work.
+		if _, err := tx.ExecContext(ctx, memResetJobSQL.For(tx.Dialect()), jobStatusDone, now, job.sessionUpdatedAt, nil, JobKindStage1, job.jobKey, agentID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Status(ctx context.Context) (Status, error) {
