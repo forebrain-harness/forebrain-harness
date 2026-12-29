@@ -971,6 +971,45 @@ func TestMemoriesFileWriteEchoesCleanedPath(t *testing.T) {
 	}
 }
 
+// F1 (plan 641): the reset body is one JSON document inside its wire budget,
+// the rule the settings and memory-file endpoints keep: trailing content is
+// refused instead of dropped, and a body past the budget is refused as too
+// large instead of being cut in half and answered as a malformed document.
+func TestMemoriesResetReadsOneJSONDocumentWithinItsBudget(t *testing.T) {
+	s, global, _, _ := memoriesFilesServer(t)
+	marker := filepath.Join(global.MemoryRoot, "MEMORY.md")
+	reset := func(body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/memories/reset", strings.NewReader(body))
+		s.handleMemoriesReset(rr, req)
+		return rr
+	}
+
+	// Trailing content is refused, and the refusal lands before anything is
+	// cleared: the marker memory file is still there.
+	writeMemoryFile(t, global, "MEMORY.md", "# keep", time.Time{})
+	for _, body := range []string{`{"scope":"global"}{"scope":"all"}`, `{"scope":"global"} {}`, `{"scope":"global"} tail`} {
+		rr := reset(body)
+		require.Equal(t, http.StatusBadRequest, rr.Code, body)
+		require.Equal(t, "trailing JSON content", strings.TrimSpace(rr.Body.String()), body)
+		require.FileExists(t, marker, body)
+	}
+
+	// Trailing whitespace is not a second document: the reset runs.
+	rr := reset("{\"scope\":\"global\"}\n")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.NoFileExists(t, marker)
+
+	// A body past the 64 KiB wire budget is refused as too large, and clears
+	// nothing.
+	writeMemoryFile(t, global, "MEMORY.md", "# keep", time.Time{})
+	over := `{"scope":"global","session_id":"` + strings.Repeat("x", 70<<10) + `"}`
+	rr = reset(over)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "request body too large")
+	require.FileExists(t, marker)
+}
+
 // F16 (plan 638): the batch delete reads one JSON document and nothing after
 // it, like every write endpoint beside it; trailing content is refused
 // instead of silently dropped, and a body past the wire budget is answered as

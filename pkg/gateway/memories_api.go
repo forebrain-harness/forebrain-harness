@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,18 +175,29 @@ func (s *Server) handleMemoriesReset(w http.ResponseWriter, r *http.Request) {
 		ProjectID string `json:"project_id"`
 		SessionID string `json:"session_id"`
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil {
+	// The body is measured, never cut in half: a body past this budget is
+	// refused as too large instead of being read as a malformed document, and
+	// an empty body keeps picking the default scope. One JSON document and
+	// nothing after it, the rule the settings and memory-file endpoints keep.
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	var tooLarge *http.MaxBytesError
+	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if len(bytes.TrimSpace(raw)) > 0 {
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
+		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+		return
 	}
 	scope := strings.TrimSpace(body.Scope)
 	if scope == "" {

@@ -21,15 +21,26 @@ import (
 )
 
 const (
-	// sideQuestionBodyLimit bounds the ask request's body: a question of at
-	// most sideQuestionMaxBytes plus its JSON framing.
-	sideQuestionBodyLimit = 64 << 10
+	// sideQuestionBodyLimit bounds the ask request's wire body: the content
+	// ceiling at the worst JSON escaping ratio — an encoder that spells a
+	// 3-byte rune as "\uXXXX" spends 6 bytes, and one that escapes ASCII too
+	// spends 6 on a single byte — plus its framing. The content ceiling itself
+	// is still checked below, on the decoded length, with the answer it has
+	// always given.
+	sideQuestionBodyLimit = 6*sideQuestionMaxBytes + (1 << 16)
 	// sideQuestionMaxBytes is the most a question may carry.
 	sideQuestionMaxBytes = 16 << 10
 )
 
-// errSideQuestionRequired refuses a missing or blank question.
-var errSideQuestionRequired = errors.New("question must not be blank")
+var (
+	// errSideQuestionRequired refuses a missing or blank question.
+	errSideQuestionRequired = errors.New("question must not be blank")
+	// errSideQuestionBodyTooLarge and errSideQuestionTrailingJSON keep the
+	// wire contract the settings and memory-file endpoints hold: a body past
+	// its budget is too large, and nothing follows the one JSON document.
+	errSideQuestionBodyTooLarge = errors.New("request body too large")
+	errSideQuestionTrailingJSON = errors.New("trailing JSON content")
+)
 
 // sideQuestionAPIReady answers the route's conversation id and the engine, or
 // writes the refusal. The engine is nil only in a test that built none.
@@ -65,11 +76,15 @@ func (s *Server) handleSideQuestionAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	question, err := readSideQuestion(w, r)
 	if err != nil {
+		status := http.StatusBadRequest
 		code := "invalid_body"
-		if errors.Is(err, errSideQuestionRequired) {
+		switch {
+		case errors.Is(err, errSideQuestionBodyTooLarge):
+			status, code = http.StatusRequestEntityTooLarge, "body_too_large"
+		case errors.Is(err, errSideQuestionRequired):
 			code = "invalid_question"
 		}
-		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": code, "message": err.Error()})
+		writeJSONStatus(w, status, map[string]any{"error": code, "message": err.Error()})
 		return
 	}
 	writeJSON(w, s.Core.AskSideQuestion(r.Context(), sid, question))
@@ -82,11 +97,24 @@ func readSideQuestion(w http.ResponseWriter, r *http.Request) (string, error) {
 		Question *string `json:"question"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, sideQuestionBodyLimit))
+	var tooLarge *http.MaxBytesError
 	if err := dec.Decode(&body); err != nil {
 		if errors.Is(err, io.EOF) {
 			return "", errSideQuestionRequired
 		}
+		if errors.As(err, &tooLarge) {
+			return "", errSideQuestionBodyTooLarge
+		}
 		return "", fmt.Errorf("request body is not a JSON object: %v", err)
+	}
+	// One JSON document and nothing after it, the rule the settings endpoint
+	// keeps: trailing content is refused instead of silently dropped.
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if errors.As(err, &tooLarge) {
+			return "", errSideQuestionBodyTooLarge
+		}
+		return "", errSideQuestionTrailingJSON
 	}
 	if body.Question == nil {
 		return "", errSideQuestionRequired

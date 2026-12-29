@@ -24,9 +24,12 @@ import (
 )
 
 const (
-	// processStopBodyLimit bounds the stop request body: a 4 KiB reason plus
-	// its JSON framing.
-	processStopBodyLimit = 8 << 10
+	// processStopBodyLimit bounds the stop request's wire body: the reason
+	// ceiling at the worst JSON escaping ratio — an encoder that spells a
+	// 3-byte rune as "\uXXXX" spends 6 bytes, and one that escapes ASCII too
+	// spends 6 on a single byte — plus its framing. The reason ceiling itself
+	// is still checked below, on the decoded length.
+	processStopBodyLimit = 6*processStopReasonLimit + (1 << 16)
 	// processStopReasonLimit is the most bytes a stop reason may carry.
 	processStopReasonLimit = 4 << 10
 	// processLogDefaultTail is the line count the log view returns when the
@@ -41,6 +44,11 @@ var (
 	errProcessReasonRequired = errors.New("reason must not be blank when given")
 	// errProcessReasonTooLong refuses a reason past processStopReasonLimit.
 	errProcessReasonTooLong = fmt.Errorf("reason is longer than %d bytes", processStopReasonLimit)
+	// errProcessBodyTooLarge and errProcessTrailingJSON keep the wire contract
+	// the settings and memory endpoints hold: a body past its budget is too
+	// large, and nothing follows the one JSON document.
+	errProcessBodyTooLarge = errors.New("request body too large")
+	errProcessTrailingJSON = errors.New("trailing JSON content")
 )
 
 // writeProcessError writes one processes-API refusal in the one shape the API
@@ -136,6 +144,13 @@ func (s *Server) handleProcessesStop(w http.ResponseWriter, r *http.Request) {
 	}
 	reason, err := readProcessStopReason(w, r)
 	if err != nil {
+		// A body past its wire budget answers too large, not a malformed
+		// body; the rest keep the shape they have always had, with trailing
+		// content riding the invalid_body code.
+		if errors.Is(err, errProcessBodyTooLarge) {
+			writeProcessError(w, http.StatusRequestEntityTooLarge, "body_too_large", err.Error(), nil)
+			return
+		}
 		code := "invalid_body"
 		if errors.Is(err, errProcessReasonRequired) || errors.Is(err, errProcessReasonTooLong) {
 			code = "invalid_reason"
@@ -163,11 +178,24 @@ func readProcessStopReason(w http.ResponseWriter, r *http.Request) (string, erro
 		Reason *string `json:"reason"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, processStopBodyLimit))
+	var tooLarge *http.MaxBytesError
 	if err := dec.Decode(&body); err != nil {
 		if errors.Is(err, io.EOF) {
 			return "", nil
 		}
+		if errors.As(err, &tooLarge) {
+			return "", errProcessBodyTooLarge
+		}
 		return "", fmt.Errorf("request body is not a JSON object: %v", err)
+	}
+	// One JSON document and nothing after it, the rule the settings endpoint
+	// keeps: trailing content is refused instead of silently dropped.
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if errors.As(err, &tooLarge) {
+			return "", errProcessBodyTooLarge
+		}
+		return "", errProcessTrailingJSON
 	}
 	if body.Reason == nil {
 		return "", nil

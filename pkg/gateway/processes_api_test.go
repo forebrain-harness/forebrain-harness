@@ -389,3 +389,50 @@ func TestProcessesAPIRequiresControlPlaneAuth(t *testing.T) {
 	after := decodeProcessBody(t, send(http.MethodGet, "/api/v1/processes", "", f.token))
 	require.Equal(t, float64(0), after["count"], "body %v", after)
 }
+
+// F3 (plan 641): the stop body's wire budget covers the worst JSON spelling of
+// a full-size reason, and the body is one JSON document: a reason under the
+// ceiling spelled in \uXXXX escapes is accepted, trailing content is refused,
+// and a body past the wire budget is a 413 in the API's own error shape.
+func TestProcessesAPIStopReadsOneJSONDocumentWithinItsBudget(t *testing.T) {
+	f := newProcessAPIFixture(t)
+	id := f.startProcess(f.env.Runner.Tools(), "sess-api-body-budget", "sleep 30")
+	stop := fmt.Sprintf("/api/v1/processes/%d/stop", id)
+
+	// A reason under the ceiling whose JSON spells every rune as an escape is
+	// a body the 8 KiB wire limit this endpoint used to hold refused before
+	// the reason was ever measured.
+	reason := strings.Repeat("中", processStopReasonLimit/3)
+	wire := `{"reason":"` + strings.Repeat(`\u4e2d`, processStopReasonLimit/3) + `"}`
+	require.LessOrEqual(t, len(reason), processStopReasonLimit)
+	require.Greater(t, len(wire), 8<<10, "the escaped reason did not outgrow the old wire limit")
+	rec := f.do(http.MethodPost, stop, wire, f.token)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, reason, decodeProcessBody(t, rec)["kill_reason"], "the decoded reason did not survive the wire budget")
+
+	// One JSON document and nothing after it: the refusal keeps the API's own
+	// error shape.
+	for _, body := range []string{`{"reason":"stop it"}{"reason":"again"}`, `{"reason":"stop it"} {}`, `{"reason":"stop it"} tail`} {
+		rec := f.do(http.MethodPost, stop, body, f.token)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Equal(t, "application/json", rec.Header().Get("Content-Type"), body)
+		answer := decodeProcessBody(t, rec)
+		require.Equal(t, "invalid_body", answer["error"], body)
+		require.Equal(t, "trailing JSON content", answer["message"], body)
+	}
+
+	// Trailing whitespace is not a second document.
+	rec = f.do(http.MethodPost, stop, "{\"reason\":\"bye\"}\n", f.token)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "bye", decodeProcessBody(t, rec)["kill_reason"])
+
+	// A body past the wire budget is a 413 in the same error shape, never a
+	// 400 about a malformed body.
+	huge := `{"reason":"` + strings.Repeat(`\u4e2d`, 40000) + `"}`
+	require.Greater(t, len(huge), 6*processStopReasonLimit+(1<<16))
+	rec = f.do(http.MethodPost, stop, huge, f.token)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	answer := decodeProcessBody(t, rec)
+	require.Equal(t, "body_too_large", answer["error"])
+	require.Equal(t, "request body too large", answer["message"])
+}

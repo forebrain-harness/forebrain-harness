@@ -7,6 +7,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
+	"github.com/stretchr/testify/require"
 )
 
 // gatewaySideQuestionModel is the provider a side question reaches in the
@@ -267,4 +269,75 @@ func TestSideQuestionsAPIWithoutAnEngine(t *testing.T) {
 	if out.Status != turn.SideQuestionFailed || out.Response != turn.SideQuestionNoService {
 		t.Fatalf("outcome = %+v", out)
 	}
+}
+
+// F2 (plan 641): the ask body's wire budget covers the worst JSON spelling of
+// a full-size question, and the body is one JSON document: a question at the
+// content ceiling spelled in \uXXXX escapes is answered, trailing content is
+// refused, and a body past the wire budget is a 413 rather than a bad request.
+func TestSideQuestionAskReadsOneJSONDocumentWithinItsBudget(t *testing.T) {
+	s := &Server{Core: &turn.Service{}}
+	srv := NewRestServer("")
+	s.AttachExtraRoutes(srv)
+	ask := func(body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/chat/sessions/s1/side-questions", strings.NewReader(body))
+		srv.Handler.ServeHTTP(rr, req)
+		return rr
+	}
+	errorOf := func(rec *httptest.ResponseRecorder) (string, string) {
+		t.Helper()
+		var answer struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer), "refusal is not the JSON error shape: %q", rec.Body.String())
+		return answer.Error, answer.Message
+	}
+
+	// A question at the content ceiling whose JSON spells every byte as an
+	// escape outgrows the 64 KiB wire limit this endpoint used to hold; the
+	// question itself is legal, so it is decoded and sent on.
+	full := strings.Repeat("<", sideQuestionMaxBytes)
+	escaped, err := json.Marshal(map[string]string{"question": full})
+	require.NoError(t, err)
+	require.Greater(t, len(escaped), 64<<10, "the escaped question did not outgrow the old wire limit")
+	rr := ask(string(escaped))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var out turn.SideQuestionOutcome
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out), rr.Body.String())
+	require.Equal(t, full, out.Question, "the decoded question did not survive the wire budget")
+
+	// The content ceiling itself is unchanged, and it is still a bad request.
+	tooLong, err := json.Marshal(map[string]string{"question": strings.Repeat("x", sideQuestionMaxBytes+1)})
+	require.NoError(t, err)
+	rr = ask(string(tooLong))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	code, message := errorOf(rr)
+	require.Equal(t, "invalid_body", code)
+	require.Equal(t, fmt.Sprintf("question is longer than %d bytes", sideQuestionMaxBytes), message)
+
+	// One JSON document and nothing after it.
+	for _, body := range []string{`{"question":"why?"}{"question":"again"}`, `{"question":"why?"} {}`, `{"question":"why?"} tail`} {
+		rr := ask(body)
+		require.Equal(t, http.StatusBadRequest, rr.Code, body)
+		code, message := errorOf(rr)
+		require.Equal(t, "invalid_body", code, body)
+		require.Equal(t, "trailing JSON content", message, body)
+	}
+
+	// Trailing whitespace is not a second document.
+	rr = ask("{\"question\":\"why?\"}\n")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	// A body past the wire budget answers the 413 sentence the other
+	// endpoints answer, never a 400 about a malformed body.
+	huge, err := json.Marshal(map[string]string{"question": strings.Repeat("<", 40<<10)})
+	require.NoError(t, err)
+	require.Greater(t, len(huge), 6*sideQuestionMaxBytes+(1<<16))
+	rr = ask(string(huge))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	code, message = errorOf(rr)
+	require.Equal(t, "body_too_large", code)
+	require.Equal(t, "request body too large", message)
 }
