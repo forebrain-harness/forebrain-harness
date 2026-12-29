@@ -61,6 +61,50 @@ async function mountPage(overrides: Record<string, unknown> = {}): Promise<VueWr
   return wrapper
 }
 
+/**
+ * The same page with the real Teleport in place: a dialog's body is portalled
+ * into the document, away from the page's own `.fhs`, which is the only way to
+ * see whether the dialog's markup carries the scope itself.
+ */
+function mountPortalled(overrides: Record<string, unknown> = {}): VueWrapper {
+  const wrapper = mount(MemoriesSettingsPage, {
+    props: { projectId: 'p1', hasProjectScope: true, ...overrides },
+    attachTo: document.body,
+    global: { directives: { tip } },
+  })
+  mounted.push(wrapper)
+  return wrapper
+}
+
+/** An element a dialog painted into the document, wherever it landed. */
+function portalled(testid: string): Element {
+  const found = document.body.querySelector(`[data-testid="${testid}"]`)
+  expect(found, `no [data-testid="${testid}"] in the document`).not.toBeNull()
+  return found as Element
+}
+
+/** The footer row one of a dialog's buttons sits in. */
+function footerOf(testid: string): Element {
+  const row = portalled(testid).closest('.fh-dialog-acts')
+  expect(row, `no footer row around [data-testid="${testid}"]`).not.toBeNull()
+  return row as Element
+}
+
+/** The settings sheet's rules all hang off `.fhs`, and a dialog's own frame is
+ *  the inline one: the page's height and background belong to the page. */
+function expectScoped(node: Element, what: string): void {
+  expect(node.classList.contains('fhs'), `${what} carries .fhs`).toBe(true)
+  expect(node.classList.contains('inline'), `${what} carries the inline frame`).toBe(true)
+}
+
+/** Press a button that lives in the document, outside the mounted wrapper. */
+async function pressPortalled(testid: string): Promise<void> {
+  const button = document.body.querySelector(`[data-testid="${testid}"]`) as HTMLElement | null
+  expect(button, `no [data-testid="${testid}"] to press`).not.toBeNull()
+  button!.click()
+  await flushPromises()
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('MemoriesSettingsPage', () => {
@@ -534,5 +578,78 @@ describe('MemoriesSettingsPage', () => {
     await flushPromises()
     expect(write).toHaveBeenCalledTimes(2)
     expect(write).toHaveBeenLastCalledWith('project', 'MEMORY.md', '', 'prj_A')
+  })
+
+  it('scopes what a portalled dialog paints, inline, because the page scope never reaches it', async () => {
+    const core = file({ path: 'MEMORY.md', core: true, preview: '' })
+    pageMock({ rows: [core], total: 1 })
+    vi.spyOn(forebrainApi, 'memoryFileRead').mockResolvedValue({ path: 'MEMORY.md', content: '# MEMORY\n', core: true })
+    const wrapper = mountPortalled()
+    await flushPromises()
+
+    // The editor: the title that names the path, the body that draws the
+    // textarea and the footer row that draws the buttons are all portalled out
+    // of the page, so each one carries the scope itself. Without it the
+    // textarea is a bare box, the title loses its monospace, the buttons are
+    // the browser's own and the footer row loses its flex right alignment.
+    await wrapper.get('[data-testid="memories-open-MEMORY.md"]').trigger('click')
+    await flushPromises()
+    // This is what makes the rest of the case mean anything: the dialog really
+    // is in the document, away from the page's own `.fhs`. Put the Teleport
+    // stub back and the page root would answer the scopes below for a dialog
+    // that paints unstyled in the app.
+    expect(portalled('memories-editor').parentElement?.closest('.fhs'), 'the dialog leaves the page scope').toBeNull()
+    expectScoped(portalled('memories-editor'), 'the editor body')
+    expectScoped(footerOf('memories-editor-clear'), 'the editor footer')
+    // The title slot's path is painted by the same sheet, and the sheet's
+    // monospace rule hangs off a `.fhs` ancestor: the span has to sit inside
+    // the scope, not merely be named `mono`.
+    const titlePath = document.querySelector('.forebrain-modal-title .mono')
+    expect(titlePath, 'the editor title names the path').not.toBeNull()
+    expect(titlePath?.closest('.fhs'), 'the dialog title sits inside the page scope').not.toBeNull()
+    expect(titlePath?.matches('.fhs .mono'), 'the title path keeps the sheet monospace').toBe(true)
+    await pressPortalled('memories-editor-cancel')
+
+    // The New note dialog is the same shell.
+    await wrapper.get('[data-testid="memories-new-note"]').trigger('click')
+    await flushPromises()
+    expectScoped(portalled('memories-new-note-dialog'), 'the new note body')
+    expectScoped(footerOf('new-note-cancel'), 'the new note footer')
+    await pressPortalled('new-note-cancel')
+
+    // And so is the reset dialog.
+    await wrapper.get('[data-testid="memories-reset-all"]').trigger('click')
+    await flushPromises()
+    expectScoped(portalled('memories-reset-dialog'), 'the reset body')
+    expectScoped(footerOf('memories-reset-cancel'), 'the reset footer')
+    await pressPortalled('memories-reset-cancel')
+  })
+
+  it("draws a row's time and size as two parts, with no punctuation of its own, in either language", async () => {
+    pageMock({ rows: [file()], total: 1 })
+    const wrapper = await mountPage()
+    const meta = () => wrapper.get('[data-testid="memories-row"] .mrow-meta')
+    const parts = () => meta().findAll('.mrow-sub').map((part) => part.text())
+
+    setLocale('zh')
+    await nextTick()
+    expect(wrapper.find('[data-testid="memories-row"] .mrow-meta').exists(), 'one meta line per row').toBe(true)
+    expect(parts()).toHaveLength(2)
+    expect(parts()[0]).toMatch(/^更新于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+    expect(parts()[1]).toBe('24 B')
+    // The gap between the two is the layout's: no language's punctuation is
+    // written into the template, so the English page never reads a 「，」.
+    expect(meta().text()).not.toMatch(/[，,、；;]/)
+
+    try {
+      setLocale('en')
+      await nextTick()
+      expect(parts()).toHaveLength(2)
+      expect(parts()[0]).toMatch(/^Updated \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+      expect(parts()[1]).toBe('24 B')
+      expect(meta().text()).not.toMatch(/[，,、；;]/)
+    } finally {
+      setLocale('zh')
+    }
   })
 })

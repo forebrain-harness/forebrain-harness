@@ -87,7 +87,10 @@
                 <span v-if="row.core" class="tag tag-plain" data-testid="memories-core-tag">{{ t('memories.coreBadge') }}</span>
               </span>
               <span v-if="row.preview" class="mrow-sub">{{ row.preview }}</span>
-              <span class="mrow-sub">{{ t('memories.updatedAtLabel', { time: formatDateTime(row.updatedAt) }) }}，{{ sizeLabel(row.sizeBytes) }}</span>
+              <span class="mrow-meta">
+                <span class="mrow-sub">{{ t('memories.updatedAtLabel', { time: formatDateTime(row.updatedAt) }) }}</span>
+                <span class="mrow-sub">{{ sizeLabel(row.sizeBytes) }}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -116,9 +119,9 @@
            here offers to remove a core file. -->
       <ForebrainModal :open="editing !== null" size="xl" @close="closeEditor">
         <template #title>
-          <span class="mono">{{ editing?.path }}</span>
+          <span class="fhs inline"><span class="mono">{{ editing?.path }}</span></span>
         </template>
-        <div data-testid="memories-editor">
+        <div class="fhs inline" data-testid="memories-editor">
           <p v-if="editing?.core" class="fhint">{{ t('memories.coreFileHint') }}</p>
           <p v-if="editorError" class="ferr" data-testid="memories-editor-error">{{ editorError }}</p>
           <div class="field">
@@ -134,7 +137,7 @@
           </div>
         </div>
         <template #footer>
-          <div class="fh-dialog-acts">
+          <div class="fhs inline fh-dialog-acts">
             <button
               v-if="editing?.core"
               type="button"
@@ -179,7 +182,7 @@
           </div>
         </div>
         <template #footer>
-          <div class="fh-dialog-acts">
+          <div class="fhs inline fh-dialog-acts">
             <button type="button" class="btn" data-testid="new-note-cancel" @click="closeNewNote">{{ t('common.cancel') }}</button>
             <button
               type="button"
@@ -203,7 +206,7 @@
           <p v-if="resetError" class="ferr" data-testid="memories-reset-error">{{ resetError }}</p>
         </div>
         <template #footer>
-          <div class="fh-dialog-acts">
+          <div class="fhs inline fh-dialog-acts">
             <button ref="resetCancelRef" type="button" class="btn" data-testid="memories-reset-cancel" @click="resetOpen = false">
               {{ t('common.cancel') }}
             </button>
