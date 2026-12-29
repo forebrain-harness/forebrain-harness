@@ -447,7 +447,11 @@ func (s *Server) handleAuthLoginCallback(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		URL string `json:"url"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil || strings.TrimSpace(body.URL) == "" {
+	if err := decodeJSONBody(w, r, 8<<10, &body); err != nil {
+		writeJSONBodyError(w, err, "bad_request")
+		return
+	}
+	if strings.TrimSpace(body.URL) == "" {
 		http.Error(w, "bad_request", http.StatusBadRequest)
 		return
 	}

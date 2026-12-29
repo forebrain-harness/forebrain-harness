@@ -74,8 +74,8 @@ func (s *Server) handleSkillPublishWith(launch safety.ProjectContext, projectID 
 		Note string `json:"note"`
 	}
 	if r.Body != nil {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, 16<<10, &body); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -151,8 +151,8 @@ func (s *Server) handleSkillVersionRestoreWith(launch safety.ProjectContext, w h
 		ReplaceDraft bool `json:"replace_draft"`
 	}
 	if r.Body != nil {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, 16<<10, &body); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}
@@ -189,8 +189,8 @@ func (s *Server) handleSkillPullWith(launch safety.ProjectContext, projectID str
 		ReplaceDraft bool `json:"replace_draft"`
 	}
 	if r.Body != nil {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, 16<<10, &body); err != nil {
+			writeJSONBodyError(w, err, "")
 			return
 		}
 	}

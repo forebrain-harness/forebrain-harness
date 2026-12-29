@@ -11,10 +11,8 @@
 package gateway
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,11 +42,6 @@ var (
 	errProcessReasonRequired = errors.New("reason must not be blank when given")
 	// errProcessReasonTooLong refuses a reason past processStopReasonLimit.
 	errProcessReasonTooLong = fmt.Errorf("reason is longer than %d bytes", processStopReasonLimit)
-	// errProcessBodyTooLarge and errProcessTrailingJSON keep the wire contract
-	// the settings and memory endpoints hold: a body past its budget is too
-	// large, and nothing follows the one JSON document.
-	errProcessBodyTooLarge = errors.New("request body too large")
-	errProcessTrailingJSON = errors.New("trailing JSON content")
 )
 
 // writeProcessError writes one processes-API refusal in the one shape the API
@@ -147,7 +140,7 @@ func (s *Server) handleProcessesStop(w http.ResponseWriter, r *http.Request) {
 		// A body past its wire budget answers too large, not a malformed
 		// body; the rest keep the shape they have always had, with trailing
 		// content riding the invalid_body code.
-		if errors.Is(err, errProcessBodyTooLarge) {
+		if errors.Is(err, errJSONBodyTooLarge) {
 			writeProcessError(w, http.StatusRequestEntityTooLarge, "body_too_large", err.Error(), nil)
 			return
 		}
@@ -177,25 +170,13 @@ func readProcessStopReason(w http.ResponseWriter, r *http.Request) (string, erro
 	var body struct {
 		Reason *string `json:"reason"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, processStopBodyLimit))
-	var tooLarge *http.MaxBytesError
-	if err := dec.Decode(&body); err != nil {
-		if errors.Is(err, io.EOF) {
-			return "", nil
-		}
-		if errors.As(err, &tooLarge) {
-			return "", errProcessBodyTooLarge
+	// An empty body reads as no body at all, the way it always has: the caller
+	// turns it into the panel's default sentence.
+	if err := decodeJSONBody(w, r, processStopBodyLimit, &body, jsonBodyAllowEmpty()); err != nil {
+		if errors.Is(err, errJSONBodyTooLarge) || errors.Is(err, errJSONTrailing) {
+			return "", err
 		}
 		return "", fmt.Errorf("request body is not a JSON object: %v", err)
-	}
-	// One JSON document and nothing after it, the rule the settings endpoint
-	// keeps: trailing content is refused instead of silently dropped.
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		if errors.As(err, &tooLarge) {
-			return "", errProcessBodyTooLarge
-		}
-		return "", errProcessTrailingJSON
 	}
 	if body.Reason == nil {
 		return "", nil

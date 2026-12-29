@@ -330,8 +330,8 @@ func (s *Server) handleSkillsDownloadBatchWith(launch safety.ProjectContext, w h
 	var body struct {
 		Names []string `json:"names"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 64<<10, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	if len(body.Names) == 0 {
@@ -842,25 +842,8 @@ func (s *Server) handleSkillFileWriteWith(launch safety.ProjectContext, w http.R
 	// checked below, on the decoded length, with the answer it has always
 	// given.
 	limit := int64(6*workshopFileMaxBytes + (1 << 16))
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	var tooLarge *http.MaxBytesError
-	if err := decoder.Decode(&body); err != nil {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// One JSON document and nothing after it, the rule the memories write
-	// endpoint keeps: trailing content is refused instead of silently dropped.
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, limit, &body); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	if len(body.Content) > workshopFileMaxBytes {

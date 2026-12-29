@@ -1730,3 +1730,41 @@ func TestModelsAPINamesACustomRowByItsDataProvider(t *testing.T) {
 		}
 	}
 }
+
+// decodeLLMModelBody keeps the models page's own error shape and its sentence
+// for a body the decoder could not read, while a body past its 1 MiB wire
+// budget is too large and a second document is trailing content.
+func TestDecodeLLMModelBodyClassifiesOversizeAndTrailing(t *testing.T) {
+	decode := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/models", strings.NewReader(body))
+		var into map[string]any
+		require.False(t, decodeLLMModelBody(rec, req, &into), "decodeLLMModelBody accepted %q", body)
+		return rec
+	}
+	errorOf := func(rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		var answer struct {
+			Error string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer), "refusal is not the JSON error shape: %q", rec.Body.String())
+		return answer.Error
+	}
+
+	// A body the decoder could not read keeps the sentence this page has
+	// always answered with.
+	rec := decode(`not json`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, "请求格式不正确", errorOf(rec))
+
+	// One JSON document and nothing after it.
+	rec = decode(`{"id":"m1"}{"id":"m2"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, "trailing JSON content", errorOf(rec))
+
+	// A body past the 1 MiB wire budget is too large, not malformed.
+	rec = decode(`{"id":"` + strings.Repeat("x", 1<<20+16) + `"}`)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	require.Equal(t, "request body too large", errorOf(rec))
+}

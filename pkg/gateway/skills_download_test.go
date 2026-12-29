@@ -108,6 +108,27 @@ func TestSkillDownloadBatchCapsNames(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rr.Code)
 }
 
+// The batch download body is one JSON document within a 64 KiB wire budget:
+// trailing content is refused instead of downloaded, and a body past the
+// budget is too large rather than a parse failure.
+func TestSkillDownloadBatchRefusesTrailingAndOversizeBody(t *testing.T) {
+	s, _, workspace := rulesServer(t)
+	writeGatewaySkill(t, filepath.Join(workspace, "skills"), "one")
+
+	// A second document does not silently become the list that is downloaded.
+	rr := httptest.NewRecorder()
+	s.handleSkillsDownloadBatch(rr, httptest.NewRequest(http.MethodPost, "/api/skills/download",
+		strings.NewReader(`{"names":["one"]}{"names":["two"]}`)))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Equal(t, "trailing JSON content", strings.TrimSpace(rr.Body.String()))
+
+	rr = httptest.NewRecorder()
+	s.handleSkillsDownloadBatch(rr, httptest.NewRequest(http.MethodPost, "/api/skills/download",
+		strings.NewReader(`{"names":["`+strings.Repeat("x", 64<<10)+`"]}`)))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Equal(t, "request body too large", strings.TrimSpace(rr.Body.String()))
+}
+
 func TestSkillListCarriesOriginEditableAndDownloadURL(t *testing.T) {
 	s, home, workspace := rulesServer(t)
 	writeGatewaySkill(t, filepath.Join(workspace, "skills"), "agent-skill")

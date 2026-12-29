@@ -264,3 +264,32 @@ func TestWorkspaceTreeHidesVersionStore(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.NotContains(t, rr.Body.String(), ".versions")
 }
+
+// The version write routes read one JSON document within a 16 KiB wire budget:
+// trailing content is refused instead of dropped by the decoder, and a body
+// past the budget is too large rather than a parse failure.
+func TestSkillVersionWritesRefuseTrailingAndOversizeBody(t *testing.T) {
+	s, _ := newSkillVersionsServer(t, t.TempDir())
+
+	// Publish: a second document does not become the note of a publish.
+	rr := httptest.NewRecorder()
+	s.handleSkillPublish(rr, versionRouteReq(http.MethodPost, "/api/skills/gateway-ops/publish",
+		map[string]string{"name": "gateway-ops"}, `{"note":"v2"}{"note":"another"}`))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Equal(t, "trailing JSON content", strings.TrimSpace(rr.Body.String()))
+
+	// Pull: the same rule on the other body that carries replace_draft.
+	rr = httptest.NewRecorder()
+	s.handleSkillPull(rr, versionRouteReq(http.MethodPost, "/api/skills/gateway-ops/pull",
+		map[string]string{"name": "gateway-ops"}, `{"replace_draft":true} tail`))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Equal(t, "trailing JSON content", strings.TrimSpace(rr.Body.String()))
+
+	// Restore: a body past the 16 KiB wire budget is too large.
+	rr = httptest.NewRecorder()
+	s.handleSkillVersionRestore(rr, versionRouteReq(http.MethodPost, "/api/skills/gateway-ops/versions/1/restore",
+		map[string]string{"name": "gateway-ops", "v": "1"},
+		`{"replace_draft":true,"pad":"`+strings.Repeat("x", 20<<10)+`"}`))
+	require.Equal(t, http.StatusRequestEntityTooLarge, rr.Code, rr.Body.String())
+	require.Equal(t, "request body too large", strings.TrimSpace(rr.Body.String()))
+}

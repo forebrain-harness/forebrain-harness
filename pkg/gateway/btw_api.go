@@ -10,10 +10,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -35,11 +33,6 @@ const (
 var (
 	// errSideQuestionRequired refuses a missing or blank question.
 	errSideQuestionRequired = errors.New("question must not be blank")
-	// errSideQuestionBodyTooLarge and errSideQuestionTrailingJSON keep the
-	// wire contract the settings and memory-file endpoints hold: a body past
-	// its budget is too large, and nothing follows the one JSON document.
-	errSideQuestionBodyTooLarge = errors.New("request body too large")
-	errSideQuestionTrailingJSON = errors.New("trailing JSON content")
 )
 
 // sideQuestionAPIReady answers the route's conversation id and the engine, or
@@ -79,7 +72,7 @@ func (s *Server) handleSideQuestionAsk(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadRequest
 		code := "invalid_body"
 		switch {
-		case errors.Is(err, errSideQuestionBodyTooLarge):
+		case errors.Is(err, errJSONBodyTooLarge):
 			status, code = http.StatusRequestEntityTooLarge, "body_too_large"
 		case errors.Is(err, errSideQuestionRequired):
 			code = "invalid_question"
@@ -96,25 +89,13 @@ func readSideQuestion(w http.ResponseWriter, r *http.Request) (string, error) {
 	var body struct {
 		Question *string `json:"question"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, sideQuestionBodyLimit))
-	var tooLarge *http.MaxBytesError
-	if err := dec.Decode(&body); err != nil {
-		if errors.Is(err, io.EOF) {
-			return "", errSideQuestionRequired
-		}
-		if errors.As(err, &tooLarge) {
-			return "", errSideQuestionBodyTooLarge
+	// An empty body reads as no body at all, the way it always has: it is the
+	// missing question it has always been answered as, not a malformed body.
+	if err := decodeJSONBody(w, r, sideQuestionBodyLimit, &body, jsonBodyAllowEmpty()); err != nil {
+		if errors.Is(err, errJSONBodyTooLarge) || errors.Is(err, errJSONTrailing) {
+			return "", err
 		}
 		return "", fmt.Errorf("request body is not a JSON object: %v", err)
-	}
-	// One JSON document and nothing after it, the rule the settings endpoint
-	// keeps: trailing content is refused instead of silently dropped.
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		if errors.As(err, &tooLarge) {
-			return "", errSideQuestionBodyTooLarge
-		}
-		return "", errSideQuestionTrailingJSON
 	}
 	if body.Question == nil {
 		return "", errSideQuestionRequired

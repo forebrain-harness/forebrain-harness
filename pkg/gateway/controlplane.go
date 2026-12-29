@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -582,15 +581,11 @@ type webSessionRequest struct {
 func (s *Server) handleWebSessionCreate(w http.ResponseWriter, r *http.Request) {
 	cfg := s.liveCfg() // liveCfg: runtime snapshot (plan 217) — must not be persistedConfig
 	var req webSessionRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		http.Error(w, "trailing JSON content", http.StatusBadRequest)
+	// One JSON document and no unknown field, the rule this sign-in endpoint
+	// has always held: the wire budget bounds the body, a body past it is too
+	// large, and whatever follows the document is trailing content.
+	if err := decodeJSONBody(w, r, 4096, &req, jsonBodyStrict()); err != nil {
+		writeJSONBodyError(w, err, "")
 		return
 	}
 	expected := strings.TrimSpace(cfg.Gateway.Auth.Token)

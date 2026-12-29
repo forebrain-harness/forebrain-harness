@@ -13,7 +13,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -1405,12 +1404,15 @@ func llmBaseURLLooksHTTP(raw string) bool {
 	return strings.TrimSpace(parsed.Host) != ""
 }
 
-// decodeLLMModelBody reads one JSON body, answering a malformed one itself.
+// decodeLLMModelBody reads one JSON body, answering a malformed one itself. A
+// body past its 1 MiB wire budget is a 413, a second document is a 400
+// trailing JSON content, and a body the decoder could not read keeps the
+// sentence this page has always answered with. The refusal keeps the page's
+// own error shape.
 func decodeLLMModelBody(w http.ResponseWriter, r *http.Request, into any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(into); err != nil {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]any{
-			"error": llmText(r, "请求格式不正确", "the request body is not valid JSON"),
-		})
+	if err := decodeJSONBody(w, r, jsonBodyLimitDefault, into); err != nil {
+		status, message, _ := jsonBodyStatus(err, llmText(r, "请求格式不正确", "the request body is not valid JSON"))
+		writeJSONStatus(w, status, map[string]any{"error": message})
 		return false
 	}
 	return true

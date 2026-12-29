@@ -766,8 +766,26 @@ func TestAuthLoginPastedCallbackNeedsAPendingChatGPTLogin(t *testing.T) {
 		big, err := json.Marshal(map[string]string{"url": strings.Repeat("x", 9<<10)})
 		require.NoError(t, err)
 		rec := do(http.MethodPost, "/api/auth/login/"+authLoginChatGPT+"/"+id+"/callback", string(big))
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.Equal(t, "request body too large", strings.TrimSpace(rec.Body.String()))
+	})
+
+	t.Run("a body with a second document", func(t *testing.T) {
+		loginStubs(t)
+		_, do := loginAPIServer(t)
+		id := startLogin(t, do, authLoginChatGPT)
+		awaitPending(t, do, authLoginChatGPT, id)
+
+		// One JSON document and nothing after it: the second document is
+		// refused, and the refused paste never reaches the flow.
+		body := `{"url":"http://localhost:1455/auth/callback?code=c&state=st-1"}{"url":"second"}`
+		rec := do(http.MethodPost, "/api/auth/login/"+authLoginChatGPT+"/"+id+"/callback", body)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Equal(t, "bad_request", strings.TrimSpace(rec.Body.String()))
+		require.Equal(t, "trailing JSON content", strings.TrimSpace(rec.Body.String()))
+
+		code, status := loginStatus(t, do, authLoginChatGPT, id)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, authLoginPending, status.Status, "a refused paste must not end the login")
 	})
 }
 

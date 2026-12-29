@@ -405,8 +405,11 @@ func TestWebSessionCreateRejectsOversizedBody(t *testing.T) {
 	rr := httptest.NewRecorder()
 	handler(rr, req)
 
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rr.Code)
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", rr.Code)
+	}
+	if body := strings.TrimSpace(rr.Body.String()); body != "request body too large" {
+		t.Fatalf("body = %q, want %q", body, "request body too large")
 	}
 }
 
