@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -151,5 +152,25 @@ BEGIN SELECT RAISE(ABORT, 'attempt to write a readonly database'); END`); err !=
 	}
 	if recall.Counts.Recalled != 1 || recall.Counts.Cited != 0 || len(recall.Cited) != 0 {
 		t.Fatalf("counts must stay honest without the repair: %+v cited=%+v", recall.Counts, recall.Cited)
+	}
+}
+
+// TestCitationBackfillWritesThroughTheConditionalStatement pins the write the
+// row repair goes through. The store's UpdateMessageParts carries no condition
+// on the old bytes, so the row a concurrent writer commits between the
+// repair's fresh read and its UPDATE would be overwritten; the repair must
+// hand its write the bytes that read saw and take the store's conditional
+// statement instead.
+func TestCitationBackfillWritesThroughTheConditionalStatement(t *testing.T) {
+	src, err := os.ReadFile("citation_backfill.go") // go test runs in pkg/memory
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)
+	if n := strings.Count(body, "store.UpdateMessagePartsIfUnchanged("); n != 1 {
+		t.Fatalf("conditional writes = %d, want 1: an unconditional write overwrites a concurrent writer's commit", n)
+	}
+	if n := strings.Count(body, "store.UpdateMessageParts("); n != 0 {
+		t.Fatalf("unconditional writes = %d, want 0: the repair must not overwrite a row another writer changed", n)
 	}
 }
