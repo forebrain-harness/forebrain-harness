@@ -1901,3 +1901,11 @@ wc -l < /tmp/p629_boundary.txt; cat /tmp/p629_boundary.txt
 - **CR629-05 CLOSED**：Scope 中 `pkg/tui/reducer.go` 已改为「零改动（守护项，见 STOP 3）」，全量回放后 `diff -q` 与基线逐字节相同。
 
 评审复跑：18 块、K_red=2、目标 ⊆ In scope 4 文件（`reducer.go` 零 diff）；红态 `--upto-block 2` 5 FAIL / 0 PASS / 0 no-tests（行号 1564/1612/1631/1669/1705）；中间态 `--upto-block 11` 26 PASS / 3 FAIL、`--upto-block 17` 29 PASS / 0 FAIL；绿态焦点 10 PASS / 0 FAIL、`^TestMemoryRecall` 34 PASS / 0 FAIL、`gofmt -l` 3 文件空、`go vet -tags fts5 ./pkg/tui` exit 0；Done criteria 新增计数实跑全对（`renderer.SetMemoryRecallCounts(0, 0)`(run.go)=1、新测试 10、`maxConcurrentReads`=3、`^func TestMemoryRecall` 33/34 等）；STOP 1–9 编号闭合。未跑（本轮）：整包 `./pkg/tui`（作者报 235.549s 全绿；评审跑了 34 条 `^TestMemoryRecall` + 10 焦点子集 + 静态回归面）、`./pkg/architecture`、`-race`、89 条回归与 `Resume|Switch`（上轮已跑过 87/`Resume|Switch` 全绿，本轮只加一处清零调用且已静态核）、Windows/Linux 与真机 tmux 交互。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 10 条 10 PASS（逐名核过）、`^TestMemoryRecall` 35 PASS、回归前缀 106 PASS、整包 `./pkg/tui` `ok 236.232s`、`pkg/architecture` 1 条 ok、**`-race` 11 PASS 且 `WARNING: DATA RACE` = 0**；符号/grep 门全中（8 个新函数/类型各 1、`memoryRecallReadingLine` / `memoryRecallErrorNotice` 3、`memoryRecallReadTimeout` 4、`context.Background()` 2 且无裸调 `source.MemoryRecall(context.Background()`、`SetMemoryRecallCounts(0, 0)` 2、`·` 0、两文件 `TODO:` 0；`run.go` 字段/调用/换会话清零各按期望；测试侧 10 新测试 + 9 + 7 helpers、`maxConcurrentReads` 3、`^func TestMemoryRecall` 34 / 包内 35）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-629-recall-async-state`，提交 `25955e89`（`fix(tui): read the memory recall view off the loop and keep its figures`）。
+- **收口**：ff-only 落 dev `25955e89`（未 push）；worktree/分支已删。
+- **计数对账**：`^TestMemoryRecall` 34→35 是已合入的 `0918662c`（footer hover 用例）、回归 89→106 的 +17 同属 605–628，零失败。
+- **环境事故（如实记录）**：执行器运行中数据卷满（可用 312 MiB）导致编译失败，它只执行了 `go clean -cache`（清 25G 可再生构建缓存），未删仓库/用户数据；后续磁盘约 18–22 GiB 可用。

@@ -1224,3 +1224,10 @@ git diff --stat
 - **Mutation 反证（3 条，恢复后复绿）**：①删第二次 `decoder.Decode(&trailing)` → `TestMemoriesFileWriteRefusesTrailingJSON` 1 FAIL；②线缆预算改回 1× → `TestMemoriesFileWriteAcceptsEscapedNonASCIIContent` 1 FAIL；③`api.ts` 无参 reject 改回 `{}` → vitest `memory reset requests` 首条 FAIL。
 - **评审结论**：`APPROVE`（full round = 1，无 finding，无需闭环轮）。未跑项：全仓 `./...`、Windows 真机、真实模型会话（与作者自验的未跑项一致）。
 - **批级顺手修正（626 冷读 CR626-01 同型）**：worktree 准备循环原为 `third_party/*`，会在被跟踪的 `third_party/silk/` 真实目录内落出 `third_party/silk/silk` 未跟踪软链；已改为只对取回件 `libtokenizers`/`pdfium` 做 `[ -e ] || ln -sfn`（不改任何回放块与红绿计数）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。F15 焦点 7 PASS、F16 焦点 3 PASS、`-run '^TestMemories'` 21 PASS；`pkg/gateway` `ok 18.642s`、`pkg/architecture` `ok 3.131s`；前端 `vitest` 4 文件 60 passed、`vue-tsc --noEmit` 零报错、tsbuildinfo 未污染；11 项 grep 门全中，`api.test.ts` 纯追加（删除行 0）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-610-memories-reset-api`，提交 `4c498d68`（`fix(memory): require session_id on session reset and budget escaped file writes`）。
+- **收口**：ff-only 落 dev `4c498d68`（未 push）；worktree/分支已删。
+- **裁决**：执行器报告 `banned` grep = 1，reviewer 核实是 git hunk 头标签（`@@ … func writeMemoriesSettings(...)`），`^[+-]` 改动行 0 命中，不算越界。

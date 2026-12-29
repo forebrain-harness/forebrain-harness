@@ -644,3 +644,9 @@ git diff --name-only                                                            
 - **CR635-02（MINOR，`middleLines` 文档注释旧口径）**：选方案 ①（不改函数级文档注释，保留守卫上方 5 行内联注释的承重说明），避免为纯注释更动生产行与 Done criteria 多处 `wc -l` 计数；已在此记录理由。
 - **CR635-03（MINOR，守卫第一个析取被第二个蕴含）**：保持现状（与文档化的两个越界读点 `startAt[headCount]`/`lines[headCount]`、`startAt[tailStart]` 一一对应，且 Done criteria grep 串依赖完整条件）；评审穷举实测 `headCount == len(lines) && tailStart < len(lines)` 出现 0 次，无功能影响。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮；3 条均为文档级/说明性。未跑项：`./...` 全仓、`-race`（不改并发结构）、真机 TUI/Web（只改 `pkg/memory` 摘要渲染）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。两条新测试 2 PASS 且 `panicked:` 0（红态时正是 `index out of range`）、`pkg/memory` `ok 8.722s`、`pkg/architecture` `ok 2.571s`、两条分层摘要回归 2 PASS、`pkg/run -run '^TestMemoryInstruction.*$'` 5 PASS；计数全中（守卫行 1、`func middleLines` 1、`middleLines(` 3（调用点未变）、原式 1、`if hidden <= 0` 1、`instruction.go` 855→863 行、`instruction_test.go` `func Test` 63）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-635-middle-lines-panic`，提交 `602ee7a7`（`fix(memory): keep every summary line when one line alone exceeds the cut budget`）。
+- **收口**：ff-only 落 dev `602ee7a7`（未 push）；worktree/分支已删。

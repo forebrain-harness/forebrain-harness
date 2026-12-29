@@ -833,3 +833,9 @@ echo "STEP4-OK"
 
 （后续 reviewer/advisor 记录在此追加）
 - **CR622-01 / CR622-02 focused 闭环（同一评审员）**：`VERDICT: APPROVE`，两条均 `CLOSED`。实跑：嵌套 `<span class="fhs inline"><span class="mono">{{ editing?.path }}</span></span>`（块 3 同块、仍 8 块 K_red=2）；F40 用例加标题三断言（`matches('.fhs .mono')` 为 true——单元素 `fhs inline mono` 写法 m10 实测 `expected false to be true` 红，证明包一层是必要形状）与 `closest('.fhs') toBeNull` 挂载断言（m11 加回 teleport stub 红 `the dialog leaves the page scope`）；m9 去外层 `fhs inline` 红 `the dialog title sits inside the page scope: expected null not to be null`；红 `--upto-block 2` `Tests 2 failed | 21 passed (23)`、中间态 `1 failed | 22 passed (23)`、绿 8 块 `23 passed (23)`、回归 `54 passed`、全 webview `245 passed`、Step 4 脚本 `STEP4-OK`；Done 21 条 grep 在绿态树逐条实测相符（`class="fhs inline"`=4、`fhs inline`=7、`<span class="mono">`=1、`class="fhs inline mono"`=0 等）；Scope 3 文件 diff 无越界。未跑项：scratch 树无 `.git` 的 `git status/diff` 两行（真实 worktree 可跑）、scratch `vue-tsc` 环境错（0 条涉本计划文件；临时 tsconfig 方案上轮已验 exit 0）、真实 VS Code 像素。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 23 PASS、相邻 54 PASS、`vue-tsc` 无输出；20 条 grep 门全中（标题槽 `fhs inline` 包住 `.mono` 1 且 `class="fhs inline mono"` 0、`fhs inline` 7 / `class="fhs inline"` 4、三个 footer 改 `fhs inline fh-dialog-acts` 且旧类 0、文件内全角逗号 0、`mrow-meta` 1 + `mrow-sub` 2、CSS 新规则 1 且既有 `.fhs .mono {` 1、`it(` 23、`mountPortalled` 2、既有 `stubs: { teleport: InlineTeleport }` 1）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-622-vscode-settings-dialog`，提交 `2303c8b3`（`fix(vscode): keep the memories dialogs and row meta inside the settings sheet`）。
+- **收口**：ff-only 落 dev `2303c8b3`（未 push）；worktree/分支已删。

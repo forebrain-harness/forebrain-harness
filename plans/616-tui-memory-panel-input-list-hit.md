@@ -1629,3 +1629,9 @@ git ls-files --others --exclude-standard -- pkg frontend editors | wc -l
 - **修订**：块 8 `saveEditor` 两处写入成功后清 `m.errMsg` 再 `refresh()`，仅刷新无错且 `indexOfFile >= 0` 才 `notice`+`openDetail`/设 `cursor`，否则回列表 + `clampCursor()`；块 1 增 `failingListLibrary` 夹具，在既有 F32 测试内补两大类断言（不新增测试函数，保持 12/35）；Done 改 `editorPanel` awk 抽取 36 行 `cmp -s` 判据、边界白名单 diff（3 In scope + 6 Excerpt + README + 616 三文件 + 617 render.go）与未跟踪文件判据 6b；Owner decision 10 改「4 个管道 + 11 个 `TestMemoriesPanel*`」；CR616-03 由 617 修订闭环。
 - **闭环复核（新独立评审员）**：`VERDICT: APPROVE`，**CR616-01/02/04/05 全部 CLOSED，无新 finding**；CR616-03 确认 616 块 15 保持原样且与 617 修订两态兼容（跨文件 `panelHitsAt` 计数基线 1 / 616 后 0）。实跑：19 块/K_red=2；红 `--upto-block 2` 14 FAIL（非编译红）；绿 12 PASS + 回归 35 PASS；`gofmt` 空、`go vet` exit 0、`./pkg/architecture` ok；两组 mutation（刷新失败分支回旧 `openDetail` → 1 FAIL；新笔记删 `m.errMsg=""` → 1 FAIL）；Done 5/6/6b 在临时 git 仓库四态全过、越界改文件/未跟踪文件判红；`editorPanel` 比对 36 行 `editorPanel_same=0`、加空格 mutation → 1；`^func Test` 仅追加 12 个新测试无其它变动。
 - **评审轮次**：full round = 1（第 1 轮 REVISE），闭环复核 1 次（不计新 full round），最终 `APPROVE`。未跑项：`go test ./pkg/tui` 全包（约 4 分钟，超评审范围；计划未跑项已声明）、617+616 合并态全包（617 侧已证两态）、Windows 真机等。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。12 条焦点 12 PASS、回归 35 PASS、`pkg/architecture` `ok 3.221s`；10 条源码断言全中（`listAllMemoryFiles` 1 且两处调用点各 1、旧单页 `Page: 1, PageSize: …` = 0、`m.noteTitle[:m.caret]` = 0、`^	return 0$` = 0、`discard:keep` / `discard:discard` 各 1、`placeFieldClick` = 3、`IsViewportMode` = 1、`shifted` = 0）；`editorPanel` 函数块逐字节相同（36 行）；无未跟踪新文件。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-616-tui-memory-panel`，提交 `04019821`（`fix(tui): serve the whole /memories listing and fix its panel input, hits and state`）。
+- **收口**：ff-only 落 dev `04019821`（未 push）；worktree/分支已删。

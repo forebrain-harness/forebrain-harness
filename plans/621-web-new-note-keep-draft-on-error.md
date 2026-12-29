@@ -1177,3 +1177,10 @@ test "$rc" = 0 && grep -qF "Test Files  3 passed (3)" /tmp/plan621-test.log && g
 - **闭环复核（同一评审员）**：`VERDICT: APPROVE`，**CR621-01..05 全部 CLOSED**。实跑证据：干净树红 `--upto-block 4` `8 failed | 21 passed (29)`（失败用例名与断言原文逐条一致，非编译错/no tests）、绿 18 块 `29 passed (29)`、回归 `4 files / 36 passed`；两条 mutation：删 `close()` 守卫 → `1 failed | 28 passed (29)`（`expected [ [], [] ] to be undefined`）；删两宿主 `openNewNote()` 的 `noteError.value=''` → `2 failed | 19 passed (21)`（`expected true to be false`）；Step 4 `GREEN-OK` 链三态实跑（绿、tsc=1、tsc=0 但日志 1 行）语义正确；Done grep 全对（`it(` 8/10/11、`new-note-error`=1、`creating`=7、`noteError` 6/7 等）；块 18/K_red=4/目标 ⊆ 6 In scope；STOP 1–8 闭合；无 `/Users/` 硬编码执行命令。
 - **闭环新增 MINOR（CR621-06，文档级，已修）**：红态 prose 行号引用串位，实测为 `MemoriesView.test.ts:212`（keeps the draft 标题值断言）、`:239`（retry 的 `new-note-error` 存在）、`:273`（twice 标题值断言）；已把计划三处行号校正为 212/239/273。
 - **评审轮次**：full round = 1（第 1 轮 REVISE），闭环复核 1 次（不计新 full round），最终 `APPROVE`。未跑项：真 worktree 完整 `node_modules` 的 `vue-tsc` 绿态（scratch 环境错 0 条落 6 文件；临时 tsconfig exit 0/0 error）、真实浏览器端到端、全仓 `pnpm test`、Windows 真机。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。三文件 `vitest` 29 passed（NewNoteDialog 8 + MemoriesView 10 + ProjectMemory 11）、相邻回归 18 passed、`vue-tsc` 无输出；grep 门全中（`it(` 8/10/11、`new-note-error` 1、`title.value = ''` / `content.value = ''` 各 2、`creating` 7、`:disabled="creating` 2、`if (props.creating) return` 2、`noteError` 6/7、`openNewNote` 2/2）；out-of-scope 六文件零改动。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-621-new-note-draft`，提交 `11649f63`（`fix(memory): keep the new note draft and show the write error inside the dialog`）。
+- **收口**：ff-only 落 dev `11649f63`（未 push）；worktree/分支已删。
+- **计划陈旧数字**：`GREEN-OK` 链里嵌的「相邻回归 36」是旧数（613 给 `MemoryFilesPanel` 加了 7 条，现 43）——零失败即非 STOP 6，实际数已记录。

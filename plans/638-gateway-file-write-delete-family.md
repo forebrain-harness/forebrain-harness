@@ -1146,3 +1146,9 @@ cd "$TREE" && go_env go vet -tags fts5 ./pkg/gateway                  # exit 0�
 - **CR638-05 CLOSED**：grep 模式改为 `files/delete\|workspace.Put("/file"\|skills.Put("/:name/file"`，基线实跑命中 3 行 `:63` / `:121` / `:152`。
 
 评审复跑：6 块/K_red=3/K_total=6/目标 ⊆ 6 文件未变；红态 exit=1 PASS 9 / FAIL 5（原文逐字一致）；绿态同族 14 PASS / 0 FAIL、`./pkg/gateway` ok 15.651s、`./pkg/architecture` ok 2.693s、`go vet` exit 0、六文件 `gofmt` 空；Done criteria 新计数（`7200000` 各 1、`request body too large` 各 2）实跑一致；生产三文件被删行仍各 1 行。未跑（focused，未扩大）：全仓 `./...`、Windows/Linux、真实浏览器会话。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 A 2 PASS、B 1 PASS、C 2 PASS、同族 D 14 PASS，`pkg/gateway` `ok 14.735s`、`pkg/architecture` `ok 2.583s`；逐条 grep 门全中，含三个「只删一行」证据（`git diff -U0 | grep -c '^-[^-]'` 在三个生产文件各 1，即那条 `io.LimitReader(...)` 的 `if`）；`io.LimitReader` 在新改两处归 0、`memories_api.go` 仍 1（reset 那处留给 641）；610/620 定稿锚点与常量/路由未动。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-638-file-write-delete`，提交 `8a8a0567`（`fix(gateway): budget escaped file writes and refuse trailing request bodies`）。
+- **收口**：ff-only 落 dev `8a8a0567`（未 push）；worktree/分支已删。

@@ -1249,3 +1249,10 @@ echo "STEP5-OK"
 - **闭环复核（新独立评审员）**：`VERDICT: APPROVE`，**CR614-01/02/03 全部 CLOSED**。实跑：7 块/K_red=1；红 `--upto-block 1` `Tests 9 failed | 12 passed (21)`（含新增两例原文）；绿 `Tests 21 passed (21)`；回归 `54 passed`；mutation 把 `clearCore`+`deleteNote` 改回实时 → 恰新增 2 条红（`2 failed | 19 passed (21)`）；Step 1–5 Verify 块与 Done 自包含门逐字实跑通过（`RED-OK`/`STEP2-OK`/…/`done-test-chain=0`）；Done grep 计数逐条一致；`vue-tsc` scratch 树 291 条环境错 0 条落在 in-scope 文件（主检出只读基线 exit 0）。
 - **评审新增 MINOR CR614-04（worktree 准备缺口，已按评审修法补齐）**：原 Commands 未写 worktree 侧 `node_modules` 软链准备（`frontend/node_modules`、`editors/vscode/webview/node_modules`、`ai-elements-vue/packages/{elements,shadcn-vue}/node_modules`）→ 本条已在上方 `## Commands you will need` 增补准备片段及 `../ai-elements-vue/**` 环境错说明（不写死 `/Users/...`）。
 - **评审轮次**：full round = 1（第 1 轮 REVISE），闭环复核 1 次（不计新 full round），最终 `APPROVE`。未跑项：真实 VS Code webview 端到端（由 `setProps` 语义覆盖）、真实 worktree 完整 node_modules 的 `vue-tsc` 绿态（评审只读边界；执行器照 Commands 在真 worktree 跑）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 21 PASS、相邻 `App.test.ts + SettingsWorkbench.test.ts` 54 PASS、`./node_modules/.bin/vue-tsc` exit 0 无输出；11 条 grep 门全中（`watch(` = 3、`userPickedScope` = 1、`openedContext` 声明 1、`openSeq` 1、`resetError` 与 `memories-reset-error` 各 1、622 区域 4 条计数原样）；out-of-scope 五文件零改动。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-614-vscode-settings-guards`，提交 `7e9c0c0e`（`fix(vscode): keep the memories settings page on the window's project and its editor on its own scope`）。
+- **收口**：ff-only 落 dev `7e9c0c0e`（未 push）；worktree/分支已删。
+- **环境备注**：`pnpm exec` 会对软链的 `node_modules` 打 `ERR_PNPM_CATALOG_ENTRY_NOT_FOUND_FOR_SPEC` 提示（环境噪声），直接调 `./node_modules/.bin/vue-tsc` 可绕开。

@@ -1387,3 +1387,10 @@ go test -tags fts5 ./pkg/tool -run '^TestMemoriesReadCapsOneCallAtToolReadMaxTok
 - **CR630-08（新增 MINOR，主控已修）**：Done criteria 原写 `grep -c 'TestMemoriesReadCapsOneCallAtToolReadMaxTokens' pkg/tool/session_tools_test.go` = `1`，实跑为 **2**（`:1931` 测试上方文档注释也含测试名）；已改为锚 `func ` 前缀的 `grep -c 'func TestMemoriesReadCapsOneCallAtToolReadMaxTokens' pkg/tool/session_tools_test.go` = `1`（与 Step 0 同型）。
 
 评审复跑：11 块、`K_red = 2`、目标 ⊆ 7 个 In scope 文件；红态 `--upto-block 2` exit=1 / `--- FAIL:` 4 / `--- PASS:` 0 / `no tests to run` 0（行号 99/130/2050/2168）；全量绿焦点 `--- PASS:` 7 / `--- FAIL:` 0；`gofmt -l` 7 文件无输出、`go vet -tags fts5 ./pkg/memory ./pkg/tool` 无输出；`./pkg/memory` ok(7.306s)、`./pkg/tool` ok(33.201s)、`./pkg/architecture` ok(2.673s)、`./pkg/cardview` ok(0.309s)；check_plan `ok=true`（11 块、7 文件、untouched 空）；未跑：`./...` 全仓全量、前端 `pnpm test`（本计划不碰 `.ts`/`.vue`）、`go clean -cache`（规则禁止）、Windows 真机。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 7 PASS、`pkg/memory` `ok 9.992s`、`pkg/tool` 整包 `ok 36.842s`、`pkg/architecture` `ok 3.872s`、`pkg/cardview` `ok 0.323s`；18 项契约 grep 全中（`cutReadLines` 定义 1 / `backend.go` 生产调用 1、`MiddleTokens` 在 `backend.go` 0 而在 `pipeline.go` 与 `truncate.go` 各保留 1、`OmittedFromLine` 4 + 两个 `omitempty` 各 1、`recall.go` 读线上字段各 1、旧计数器写法 0、`snapshotFromNumbered(numbered)` 2、标记按索引判定 1/1 且 `number == omittedFrom` 0、两条标记文案各 1、工具测试旧断言 0 / 新 `…lines 14-17 omitted…` 1）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-630-read-line-truncation`，提交 `a69fbad5`（`test(memory): pin line-aligned memories_read truncation`）+ `e4c77487`（`fix(memory): cut memories_read by whole lines and report omitted line numbers`）。
+- **收口**：ff-only 落 dev `e4c77487`（未 push）；worktree/分支已删。
+- **`./pkg/run` SAME-SET 独立复验**：主树（未含 630 的基线）与 worktree 各跑一次，`--- FAIL` 名字集合逐条相同（5 条既有环境失败），确认与本计划无关。

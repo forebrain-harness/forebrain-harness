@@ -1120,3 +1120,9 @@ git status --porcelain -- pkg/memory frontend/src/lib/memoryRecall.ts frontend/s
 - **CR631-03 CLOSED**：`grep -c 'mktemp -d'` = 1 且唯一命中在修订记录描述句里；13 条 Go 命令 + 1 处说明已改 `FOREBRAIN_HOME="$PWD/.home"`；评审在删掉 `.home` 的树里按计划原样实跑，红/绿判据照旧成立（该目录无需预建）。
 
 评审复跑（focused，仅改文档/命令、块内容与第 1 轮同锚）：`--list-blocks` 仍 5 块、目标 ⊆ 4 个 In scope 文件；`Review rounds: 1`；STOP 1–7 闭合、无新增 `/Users/` 可执行硬编码；干净树 A `--upto-block 2` 红态 Go `1 FAIL / 1 PASS`（`recall_panel_test.go:1987`）+ FE `1 failed | 17 passed (18)`；干净树 B 全量 5 块绿 Go 焦点 2 PASS、`^TestMemoryRecall` 36 PASS、`head-declared=2 window-label=0 avail-branch=0 window-startline=2 func-test=35 it=18 sourcerange-vif=1`、`gofmt` 空。未跑（focused 未扩大，第 1 轮已跑）：`./pkg/tui` 全包（作者报 236.163s ok）、91 组合回归、`./pkg/architecture`、FE 焦点绿/相邻回归 98、`vue-tsc`（第 1 轮补软链后 exit 0）、mutation。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。两条焦点 2 PASS、`^TestMemoryRecall` 37 PASS、整包 `./pkg/tui` `ok 236.385s`、`pkg/architecture` `ok 2.728s`、前端 `vitest`（popover + chip）27 passed、`vue-tsc` 无输出；锚点全中（`head-declared` 2、`window-label` 0、`available-branch` 0、`window-startline` 2、`range-label-def` 1；Vue 侧 `sourceRange` 1、`v-if="sourceRange"` 1、新 `rangeLabel(sourceRange.start, sourceRange.end)` 1 且旧 `rangeLabel(sourceWindow.startLine, …)` 0、`memrec-src-range` span 仍在 1、`it(` 18）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-631-recall-source-label`，提交 `cb82efea`（`fix(recall): name the range a citation declared in the source head`）。
+- **收口**：ff-only 落 dev `cb82efea`（未 push）；worktree/分支已删。

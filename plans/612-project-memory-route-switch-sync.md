@@ -690,3 +690,10 @@ grep -c '×' /tmp/plan612-done-reg.log
 
 （后续冷读评审记录由 reviewer/advisor 追加）
 - **CR612-03 focused 闭环（同一评审员）**：`CR612-03 | CLOSED`，`VERDICT: APPROVE`。实跑：块 4 已无 `if (nextPid === prevPid) return` 且签名收窄为 `(nextPid) =>`（`frontend/tsconfig.json:16` `noUnusedParameters: true` 配套成立）；5 块回放（K_red=2/K_total=5）；红态 `--upto-block 2` `Tests 3 failed | 6 passed (9)`、绿态 `Tests 9 passed (9)`、相邻回归 `Tests 14 passed (14)`，均 `×`=0；绿树 grep `watch(`=2、`prevPid`=0、`:key="projectId"`=1；`diff -rq` 仅两 In scope 文件变化。未跑项（focused 豁免）：`vue-tsc`（scratch 环境噪声，前轮两文件 0 条命中）、mutation、613 叠加树。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。`vitest` 三文件 23 passed、`vue-tsc --noEmit` 无输出；六条 grep 门全中（`watch(` = 2、解构含 `filters` = 1、`filters.value = { scope:'project', projectId: nextPid }` = 1、`:key="projectId"` = 1、`createNote(input` = 1、`<NewNoteDialog …>` 原样）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-612-project-memory-route`，提交 `b70301bc`（`fix(web): re-ask the project memory listing when the route moves to another project`）。
+- **收口**：ff-only 落 dev `b70301bc`（未 push）；worktree/分支已删。
+- **环境备注**：前端 worktree 需软链 `frontend/node_modules` **加** `ai-elements-vue/packages/{shadcn-vue,elements}/node_modules` 才能跑 vitest（否则 import 解析失败）——已写进后续每份派发简报。

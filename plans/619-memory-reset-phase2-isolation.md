@@ -1795,3 +1795,11 @@ grep -c 'dbx.SQL{' pkg/memory/storage.go pkg/memory/pipeline.go                 
 
 （后续冷读评审记录 / 闭环复核由 reviewer/advisor 追加）
 - **第 1 轮评审闭环（同一评审员）**：`VERDICT: APPROVE`，**CR619-01..04 全部 CLOSED**。实跑：Step 0 19 条 grep `1,1,2,1,3,14,0,1,1,1,1,1,1,1,1,1,0,2,4` 全中（`root.MemoryRoot` 基线 14、落地 5）；块 11 `late.md` 断言生效（镜像删除 mutation → `storage_test.go:182 publish removed a note the pass never saw` 红，恢复后 7 PASS）；`--upto-block 7` 红 6 FAIL/0 PASS、全量 22 块绿 `MEM619` 7 PASS、`./pkg/memory` ok(10.0s)、`./pkg/architecture` 整包（不带 skip，含 `TestSQLiteStatementsUnchanged`）ok(3.2s)、`gofmt` 空、`go vet` exit 0；删发布前所有权确认 mutation → `pipeline_test.go:1858 the pass the reset interrupted returned <nil>, want a lost-ownership error` 红；Done 计数（`root.MemoryRoot`=5、`RunMemoryConsolidation(agentCtx, isolated`=2、`validateConsolidationArtifacts(workspace.dir)`=3、`memoryWorkspaceDiff(ctx, workspace.dir)`=1 等）全对；仅 4 个 In scope 文件变更；STOP 1–8 闭合、无 `/Users/` 硬编码执行命令。未跑项：`./pkg/run -run Mem`、`./pkg/gateway ./pkg/tui -run Memor`、Step 2 中间态复跑（上一轮已过、块 8–11 未变）、Windows/Linux 真机、真实模型会话。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。7 条焦点 7 PASS、`pkg/memory` `ok 11.106s`、`pkg/architecture` `ok 2.967s`（整包，含 `TestSQLiteStatementsUnchanged`）、`pkg/run -run Mem` `ok 2.519s`、`pkg/gateway` / `pkg/tui -run Memor` ok；生产守卫锚点全中（`newIsolatedMemoryWorkspace(root.MemoryRoot)` 1、`defer workspace.discard()` 1、`workspace.publish(ctx)` 1、`RunMemoryConsolidation(agentCtx, isolated` 2、`…(agentCtx, root` 0、`SummaryPath(isolated)` 1、`validateConsolidationArtifacts(workspace.dir)` 3、`memoryWorkspaceDiff(ctx, workspace.dir)` 1、`root.MemoryRoot` 5、`dbx.SQL{` 两文件均 0）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-619-reset-phase2-isolation`，提交 `8f0cdfd4`（`fix(memory): consolidate in an isolated workspace and publish only while the pass owns its job`）。
+- **收口**：ff-only 落 dev `8f0cdfd4`（未 push）；worktree/分支已删。
+- **已上报未修（另立 634）**：`pkg/memory/jobs.go` 的 `MarkGlobalPhase2Failed` SQL 缺 ` AND `，按计划 STOP 3 保留原样。
+- **快照**：计划正文的「298 语句」在派发时按当前 303 条重新界定为「只看 `TestSQLiteStatementsUnchanged` 绿、不自行再生」。

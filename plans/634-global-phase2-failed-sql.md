@@ -804,3 +804,10 @@ git diff --name-only                                                            
 - **CR634-03（MINOR，只读引用行号偏差）**：已改 `dbx.go:44`→`:49`、`jobs_test.go:161-176`→`:163-194`、`store.go:771-790`→`:772-790`。
 - **CR634-04（MINOR，编译错误/无测试挂 STOP 5 的语义）**：Step 1 Verify 与 STOP 5 条目均补「编译错误、`no tests to run`、或红态失败关键字不是预期三条，属第一次就无效的红态，第一次即可停下、不必先修再重跑」。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮；4 条均为文档级。未跑项：MySQL/PostgreSQL 真库（本机无服务，PG 序号由静态断言覆盖）、`-race`、全仓 `./...`、真实模型会话。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。`-run 'MarkGlobalPhase2Failed|Phase2Fail'` 4 PASS、`pkg/memory` `ok 8.872s`、`pkg/architecture` `ok 2.920s`、`pkg/run` 指定 2 条 PASS；形状 grep 全中（`func memPhase2FailQuery` 1、`ownershipClause` 0、`ownership_token=?` 14、`AND status=? AND ownership_token` 9、`memPhase2FailQuery(` 2、`MarkGlobalPhase2Failed` 定义 1、`dbx.Placeholder(d, 9)` 1；测试侧 2/1/1/1/8）；reviewer 独立再生快照（`wrote 305 statements`）与提交零差异。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-634-phase2-failed-sql`，提交 `311b2013`（`fix(memory): join the phase-2 failure statement and its ownership guard`），快照同提交。
+- **收口**：ff-only 落 dev `311b2013`（未 push）；worktree/分支已删。
+- **快照计数**：基线 304 → 再生 305（`+1/−0`）。原因是快照是「去重后的 SQLite 字面量集合」，本计划把 `memPhase2FailSQL.SQLite` 改成新文本而旧文本仍被 `memJobMarkFailedSQL` 使用 → 净增 1 条；与计划 Owner decision 5 预言的同形态增量一致（它写 299→300）。`TestSQLiteStatementsUnchanged` 随整包绿。

@@ -2395,3 +2395,10 @@ git diff --name-only 7d193fea -- pkg/state/schema.sql pkg/state/schema_mysql.sql
 
 （后续冷读评审记录由 reviewer/advisor 追加）
 - **CR611-06 / CR611-07 focused 闭环（同一评审员）**：`VERDICT: APPROVE`，两条均 `CLOSED`。实跑：块 3 新断言在回放树测试体内（`pipeline_test.go:1101`），mutation `epoch <= 0 || true` → 唯一失败 `TestGlobalResetKeepsSurvivingCandidatesConsumedUntilTheyChange`（14 条中 FAIL=1/PASS=13），恢复后 14/14；块 6 条件 `!withRow[job.jobKey]` 在 `store.go:891`，mutation 去掉它 → 唯一失败 `TestResetClosesTheJobOfARowWhoseCwdNoLongerResolves`（`jobs_test.go:146` `status="done" ownership=""`），原有 `cleared`/同 scope 关闭路径仍绿；`--list-blocks` 9 块/K_red=4、红 `--upto-block 4` 14 FAIL、绿 `MEM14` 14 PASS、`./pkg/memory` ok(35.0s)、`gofmt` 空、`go vet` exit 0、快照 `wrote 298 statements`（8 增/5 删/13 行）与 `TestSQLiteStatementsUnchanged` PASS×1；测试函数计数 +13 新函数 +1 既有 = 仍 14 条；正文条件文本 5 处与代码块一致；无 `/Users/`、STOP 1–7 无悬空。未跑项：`--upto-block 5` 编译失败态（上一轮已核实、块 5 未改）、`./pkg/run` MEMRUN 与 gateway/tui Memor（上一轮同一 9 块树已绿）、整包 `./pkg/run`、MySQL/PG 真库、全仓 `./...`。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。`$MEM14` 14 PASS、`$MEMRUN` 14 PASS、`pkg/memory` `ok 12.841s`、`pkg/architecture` `ok 5.324s`（含 `TestSQLiteStatementsUnchanged`）、`pkg/gateway` / `pkg/tui -run Memor` ok；源码断言全中（`globalCandidatesChangedSince` = 1、`resetStage1` 单一 helper = 1、`syncGlobalPhase2InputsSince` = 1 且 2 参版保留 = 1、已删的死 SQL = 0、`ModTime().After` = 0）；schema 五文件零改动。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-611-reset-watermark`，提交 `ecc47ee7`（`fix(memory): keep extraction watermarks across memory reset so forgotten memories stay forgotten`）。
+- **收口**：ff-only 落 dev `ecc47ee7`（未 push）；worktree/分支已删。
+- **快照裁决（STOP 7）**：计划写「语句数不是 298 即 STOP」，实测基线 295（`7d193fea`）、本批基线 `4c498d68` 已是 300（早于本批的 `3d6939ce`/`6909bc3a` 加了 5 条），本计划 diff 恰 `+8/−5`（13 内容行且都是自己的 SQL）→ `300+3=303` 成立，判**不触发**，按计划 intent 放行。

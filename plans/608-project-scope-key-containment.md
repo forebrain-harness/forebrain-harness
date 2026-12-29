@@ -948,3 +948,10 @@ git diff --name-only -- pkg/memory pkg/state pkg/gateway pkg/architecture
 - **评审亲自实跑**：8 块回放（K_red=2/K_total=8）目标严格在 4 个 In scope 文件内；`--upto-block 2` 红态 `FAIL=3 / PASS=3`（非编译/no tests）；全量后焦点 6 PASS、4 文件 `gofmt` 空、`go vet` exit 0；`./pkg/state`（17.7s）、`./pkg/memory`（22.5s）、`./pkg/migrate`（23.6s）、`./pkg/gateway` 全包（32.6s）、`./pkg/architecture`（10.7s）全包全绿。
 - **偏离独立复核（空 ProjectKey 不派生、保持 `""`）**：评审实读网关测试 `:426-430` 与 `memories_api.go:284-288`，证实若强派生 key 会把「无 key 项目 `scope=project` 回 400」变 200 打红网关既有测试；空 key 在 `ProjectScope("")` 处 false 不是越界通道，接受该偏离。`TestMemoriesFilesProjectScopeBoundaries` 与 `TestMemoriesResetGlobalAndProjectScopes` 均 PASS；全仓 `FindOrCreateByRoot` 与写 `project_key` 点逐一核对无回归。
 - **跨平台与 mutation**：读 Go `path_windows.go` 验证 `projects/C:` 拼接不逃逸父目录，`denseProjectKey` 合法派生键全放行；两组 mutation 精确变红预期测试；Done 全部 grep 实测等于期望，STOP 1..7 闭合。Windows 真机未跑。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 6 PASS、`pkg/memory` `ok 6.140s`、`pkg/state` `ok 6.783s`、`pkg/architecture` `ok 3.368s`、网关两条契约 `ok 0.729s`；形状 grep 全中（两包各一处 `isProjectKeySegment`、错误文案 = 2、`Create` 只校验非空 key、`key = ProjectKeyForRoot(root)` = 0）；快照零改动。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-608-project-scope-key`，提交 `7441184c`（`fix(memory): refuse project keys that leave one path segment`）。
+- **收口**：ff-only 落 dev `7441184c`（未 push）；worktree/分支已删。
+- **接受的口径**：谓词在两包各写一份属分层限制（`pkg/state` 不能 import `pkg/memory`），计划里已定死。

@@ -1573,3 +1573,10 @@ wc -l < /tmp/plan625_boundary.txt; cat /tmp/plan625_boundary.txt
 
 （待 reviewer 闭环复核后追加结论）
 - **第 1 轮修订闭环（同一评审员）**：`VERDICT: APPROVE`，**CR625-01/02/03 全部 CLOSED**。实跑：20 块（新块 8 `applyMemoryRecallClick` 点击分支补 `st.sourceTop = -1`，与 `open`/`stepCitation` 三条复位齐备）；`grep -c 'st.sourceTop = -1'` = 3、`sourceTop` = 7；红 `--upto-block 2` 5 FAIL/0 PASS、中间态 `--upto-block 14` 焦点 2 PASS/2 FAIL + 回归 64/2、全量 20 块焦点 4 PASS + 回归 66 PASS、`./pkg/tui` 全包 ok（234.9s）、`gofmt` 空、`go vet` exit 0；三组反证均恰红对应测试（去 click 复位 → `…PaneScrollsWithArrowKeys` 红 `recall_panel_test.go:1223`；回退 excerpt 清洗 → `should not contain "\x1b[31m"` + `the excerpt's own colour must not reach the terminal`；非引用续行去 `hang` → `a non-cited line's continuation hangs under the text's first column as well`）；Done grep 全对；块号/累计引用（Step1=2/Step2=14/累计=20）无旧数字残留。文档小瑕（Current state 旧句「两处复位/两行」）已改为「三处复位点/三行 `st.sourceTop = -1`」。评审未跑项：`./pkg/architecture` 本轮未重跑（上轮同基线整包 ok；本轮仅加 1 行无 import 变化）、Windows/Linux 真机与 tmux 真机互动。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。4 条焦点 4 PASS（逐名核过）、回归 83 PASS、整包 `./pkg/tui` `ok 239.808s`（后台跑+轮询）、`pkg/architecture` 1 条 ok；16 项符号/测试 grep 全中（`recallSourceText` / `recallWrapSourceText` / `recallSourceColumn` / `const recallTabStop = 8` 各 1、`sourceTop` 7、`st.sourceTop = -1` 3、`recallScrollSource` 1、`sideMaxScroll` 7、`panelSideWindow` 1 / 调用 3 含 2 处带 `p.side.scroll`、617 的 `room := tailStart - headLines - 1` 仍在 1、4 个新测试 + 3 个 helper、三文件 `TODO:` 0）；无新文件、无越界。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-625-recall-source-window`，提交 `ad9febda`（`fix(tui): wrap, scroll and clean the memory recall source block`）。
+- **收口**：ff-only 落 dev `ad9febda`（未 push）；worktree/分支已删。
+- **计数对账**：回归 66→83 是计划允许的「616/628 同前缀用例已合入」态，零失败。

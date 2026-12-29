@@ -1345,3 +1345,9 @@ func TestMemoryRecallLooksLikeGrepCommand(t *testing.T) {
 - **闭环复核（新独立评审员，未参与起草/修订）**：`VERDICT: APPROVE`，CR618-01/02 均 `CLOSED`。实跑证据：/tmp 临时 git 仓库回放 9 块后旧写法输出 1、新三条判据输出 0/0/0（exit 0），人为追加含相关符号的 `+` 行后三条分别打印 1/1/1（非恒绿，还原后复测 0/0/0）；红态 `6 FAIL / 1 PASS (7 组)`、绿态 8 PASS、兼容 2 PASS、`gofmt` 空、`go vet` exit 0、`./pkg/memory` ok（5.56s）、`./pkg/architecture` ok（3.18s）、`./pkg/tool` 语义 4 条 PASS（整包 `./pkg/tool` 因只改文本未重跑，沿用上一轮整包 ok 结论）；9 块目标 ⊆ 3 In scope；STOP 1..9 引用闭合；无 `/Users/` 硬编码或 `git stash`。
 - **评审新增 MINOR（可选、不阻塞 APPROVE）**：CR618-03 —— 建议在 Done 代码形状条与 Step 0 测试名计数条补一句「`grep -c` 期望 0 时退出码为 1，只看打印数字」的说明（判据本身按打印数字 0 判定，实测三条均打印 0，不构成假红）。本次未改判据，留作后续措辞优化。
 - **评审轮次**：full round = 1（第 1 轮 REVISE），闭环复核 1 次（不计新 full round），最终 `APPROVE`。未跑项：`./pkg/tool` 整包（仅文本修订后未重跑；上一轮评审已全包 ok 803 PASS）、全仓 `./...`、Windows 真机、真实模型会话。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。8 条新测试 8 PASS、`pkg/memory` `ok 11.507s`、`pkg/tool` `ok 37.603s`、`pkg/architecture` `ok 3.486s`；16 条形状 grep 全中（`LooksLikeGrepCommand` 定义 1 / 旧名 0、三个私有 helper 与 `pkg/tool` 侧三个都在、`shellGrepOutput` 1、Tokens 守卫 1、`Snapshot: &RecallSnapshot{StartLine: lines[0].Number, Lines: lines}` 1、`strings.Contains(file, " ")` = 0）；兄弟边界三条判据均 0、零 SQL 字面量。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-618-shell-grep-envelope`，提交 `09903630`（`fix(memory): collect shell grep hits from the JSON result envelope`）+ `8d29151e`（`refactor(tool): share the grep command predicate with the recall collector`）。
+- **收口**：ff-only 落 dev `8d29151e`（未 push）；worktree/分支已删。

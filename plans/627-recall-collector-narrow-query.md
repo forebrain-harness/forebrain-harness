@@ -1194,3 +1194,10 @@ cd "$TREE" && grep -c 'cwds := map\[string\]\*sessionDir{sessionID: {loaded: tru
 - **Done/静态**：临时 git 仓库实跑 5 文件 `git status`/`git diff --name-only` 恰 5 个；`git diff -U0` 四条 0/0/0/空；13 条 grep 形状判据全中；`citation_backfill.go` 仍 1 处 `ListAllMessages`（未越界）；无第二份计划撞名 `ListRecallMessages`；STOP 1..10 闭合；`line 301 -run in table` 警告核实为误报（正则无裸 `|`）。
 - **评审新增 MINOR**：① **CR627-01（已修）**：Step 3「14 行差异」分支改写——此形态只出现在手工回放补丁、未跑 611 快照再生的口径树；正式 worktree 只会看到 1 行差异；295 快照但源码无 611 语句 → 按 STOP 3/4 上报；② **CR627-02（可选、未改）**：两条源码计数断言（`state.ParseMessage(` 等）若以后有人在 `recall.go` 注释里写到同名字符串会假红——可收窄为代码形态锚点（如 `state.ParseMessage(row.Role,`）或计数前剥 `//`；当前实跑成立、不影响本次验收，记为后续措辞优化。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮。未跑项：MySQL/PostgreSQL 真库（仅由 `TestStatementsHaveDialectArms`/`TestEveryDBXSQLArmIsFilled` 兜底）、Windows/Linux 真机、全仓 `./...`。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。4 条新 memory 测试 4 PASS、新 state 测试 1 PASS、`pkg/memory` `ok 12.050s`、`pkg/state` `ok 7.317s`、`pkg/architecture` `ok 3.725s`；13 条形状 grep 全中（`c.store.ListAllMessages(` 0、`c.store.ListRecallMessages(` 1、`state.ParseMessage(` 1、`func toolResultsOf(` 0、旧 cwds 写法 0 / 新 seed 形式 1、`collectSession` 新签名 1、`ListAllMessages` 原方法 1 且新 `ListRecallMessages` 1、`citation_backfill.go` 旧调用点未动）；兄弟边界 0 行、零 schema/DDL、无新增 import。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-627-recall-narrow-query`，提交 `e48a976c`（`perf(memory): read only the recall rows once and share the working-dir cache`），快照同提交。
+- **收口**：ff-only 落 dev `e48a976c`（未 push）；worktree/分支已删。
+- **快照**：reviewer 独立再生一次（`wrote 304 statements`）与提交逐字节一致；基线 303 → 304（+1，本计划唯一新 SQL）。

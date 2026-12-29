@@ -718,3 +718,10 @@ cd frontend && pnpm exec vue-tsc --noEmit --incremental false > /tmp/plan628-tsc
 - **残留核对**：`memories.reset'`/`resetConfirm` 在 `frontend/src` 与 `editors/vscode/webview/src` 均 0；`memories.resetDone` 保留（MemoriesView/ProjectMemory/VS Code 三处使用）；`forebrainApi.resetMemories()` 零参调用为 0；`pkg/memory/files.go` 无 version 概念（Write 原子 rename 覆盖、Delete 直接 os.Remove），F47「不实文案」成立；后端未触碰。
 - **评审新增 MINOR（CR628-01..05，文档级，已全部修净）**：① CR628-01 F38 的"数据丢失"证据更正为真实链路：零参 `scope=session` + 无 `session_id` → 网关 400 并把原始报错显示在 tab 内；确认框承诺"全部"与请求不符（Why this matters / Root cause #4/#5 同步改）；② CR628-02 Commands 表红/绿态日志分清（红态读 Step 1 的 `/tmp/plan628-red.log` 标签 `exit=`，绿态读 `/tmp/plan628-test.log` 标签 `vitest-exit=`）；③ CR628-03 Git workflow 删二选一，固定一条逻辑提交；④ CR628-04 VS Code webview 实为经 `@` alias 共享同一 `frontend/src/locales`（但无待删 key 引用）→ 两处理由改写；⑤ CR628-05 Drift/Planned at 更新：Excerpt 修复已随 `d8c3e842` 落 dev，612/621 仍未在 dev（缺则 STOP 2）。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮；5 条文档级 MINOR 已随收口编辑修净（不改任何回放块、不改红/绿数字）。未跑项：真 worktree 完整 node_modules 的 `vue-tsc`（临时 tsconfig exit 0 等价验证）、起网关实跑零参 POST 400（源码链核实）、Playwright e2e（读码确认只比 group 标题/row 名，不含 memory 场景）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。三文件 `vitest` 58 passed、`src/components/settings` 整目录 21 文件 128 passed、`vue-tsc` exit 0 且日志 0 字节；grep 门全中（开关页 23 行、重置相关符号 0、`Button|forebrainApi|useI18n|notice` 0、`<SettingsTabForm … />` 1；测试 4/10、`memory-switches-reset` 1、`vi.spyOn(...,'resetMemories')` 1、「重置记忆」2；locale 两条版本承诺 0、`memories.reset` / `resetConfirm` 键 0 且引用 0、`resetDone` 保留 2）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-628-switches-reset-copy`，提交 `e75c8632`（`fix(memory): drop the reset button from the memory switches tab and the version promise in the note`）。
+- **收口**：ff-only 落 dev `e75c8632`（未 push）；worktree/分支已删。
+- **判据裁决**：`grep -rn "forebrainApi.resetMemories()"` 得 1（`api.test.ts:916`，610 已合入的「零参被客户端拒绝」用例）而非 0；reviewer 用 `git grep` 对比基线与 HEAD 的生产路径确认删除前唯一生产调用点是 `MemorySwitchesTab.vue`、删除后生产调用点为 0 → 判据实质成立。

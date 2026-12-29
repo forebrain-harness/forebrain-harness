@@ -1202,3 +1202,9 @@ go test -tags fts5 ./pkg/architecture -count=1
 - **CR633-03 CLOSED**：Maintenance「延迟 / 资源」已重写为如实表述（三方言 SQL 无 `LIMIT`、`signals` 收下全部 MATCH 命中行、floor 在 `searchFile` 之后 `backend.go:623-627`；评审第 1 轮实测数字与「不加 SQL LIMIT」边界均已写入），评审复核源码事实一致，不实前提已删。
 
 评审复跑：9 块、`K_red = 3`、目标 ⊆ 4 个 In scope 文件；红态 `--upto-block 3` exit=1 / `--- PASS:` 0 / `--- FAIL:` 3 / `no tests to run` 0（断言行号 `backend_test.go:1044`、`ftsindex_test.go:538`、`ftsindex_test.go:581` 未变）；全量绿焦点 3 PASS / 0 FAIL、既有 12 条 PASS、`./pkg/memory` ok(7.723s)、`./pkg/architecture` ok(4.234s，含 `TestSQLiteStatementsUnchanged`)、`./pkg/cardview` ok(0.314s)；`gofmt -l` 4 文件空、`go vet` exit 0；SQL 快照 `diff -q` SAME；Done grep 计数在绿树复核一致；`ftsindex.go`/`backend.go` 无新增导出符号。未跑：`./pkg/tool` 本轮未重跑（唯一变更是加一条测试断言，第 1 轮在同实现上 `ok 35.222s`）、`./pkg/gateway`/`./pkg/run`/全仓 `./...`/前端、MySQL/PostgreSQL 真库与 Windows 真机。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。3 条新测试 3 PASS、既有检索/索引回归 12 PASS、`pkg/memory` `ok 9.380s`、`pkg/cardview` `ok 0.307s`、`pkg/tool` `ok 34.332s`、`pkg/architecture` `ok 3.069s`；grep 门全中（`mtime_unix` 9（SQL 字面量未动）、`func indexMtime(` 1 / `indexMtime(` 3、旧 `modTime.Unix()` 0 且 `UnixNano()` 1、`scanTerm` / `termOccursIn` / `carriedTerms` 定义各 1 且调用 3/2、`shared := signal.terms` 0、三个新测试各 1）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-633-fts-mtime-nanos`，提交 `2a20fc08`（`test(memory): pin same-second index staleness and live term recheck`）+ `a78c19af`（`fix(memory): keep index mtime in nanoseconds and recheck reported terms`）。
+- **收口**：ff-only 落 dev `a78c19af`（未 push）；worktree/分支已删。

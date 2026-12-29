@@ -631,3 +631,10 @@ Replace:
 - **CR636-04 CLOSED**：Git workflow 与 Done criteria 两处改为 `Executed-by: <你的 UI footer 模型显示名>@<effort>`（Done 注明与执行器 UI footer 一致），全文无 `Executed-by: qkey/deepseek-flash@max`。
 
 评审复核：`replay.py --list-blocks` 2 块/目标 ⊆ 2 文件；`:475` 累计 1、`:516` 累计 2 未变；`## Done criteria` 仍 11 条 `- [ ]`；头部 `Review rounds: 1`；修订记录在位；`/Users/` 仅禁令句；STOP 1–7 闭合。本轮未重建 /tmp 树（块字节未变、Find 各命中 1 次，第 1 轮红/绿/mutation/整包 `ok` 0 FAIL 结论沿用）；`git status/rev-parse` 类判据需在真 worktree 跑。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。三条新测试 3 PASS、回归前缀 98 PASS、`pkg/architecture` `ok 2.516s`；grep 门全中（`tailStart(len(body))` 1、`tailStart(len(body)+1)` 0、`panelHitsAt(` 调用点 diff 恰 2 行（一减一加，只改 `rows<=0` 那处实参）、3 个新测试函数）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-636-panel-hits-rows-zero`，提交 `3537c3a5`（`fix(tui): place unpinned panel tail hits on the tail row`）。
+- **收口**：ff-only 落 dev `3537c3a5`（未 push）；worktree/分支已删。
+- **计数对账**：回归 97→98，多出的 1 条是 617 合入的 `TestMemoryRecallScrollNoteAndHintCarryNoClick`，零失败。

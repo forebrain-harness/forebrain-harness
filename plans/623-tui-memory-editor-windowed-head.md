@@ -934,3 +934,10 @@ python3 /tmp/memory-plans-gen/replay.py --plan <计划> --tree /tmp/dry-623b
 - **实现与 mutation**：`diff -u` 仅 +25/−2（`memoryEditorHeadLineCap = 2` 常量 + `editorPanel` head 组装；body/hint/field 一字未改、无新 import）；reviewer 探针边界验证 head/cursor/body（首行/第 2 行/第 3 行/文件末尾/空/单/2/3 行）；整帧实测 80x24 painted=24、caretScreenRow=19、`vpBodyHeight=11`；120x40 `↓ 2 more` 等与手算一致；mutation 4 组（`if len(above) > cap` → false 5 FAIL；cap 2→3 4 FAIL；删 `panelHintStyle` 1 FAIL；另有去指示行/去 body 循环）均按预期红；10k 行文件 100× `editorPanel()` 158–212ms（≈1.6–2.1ms/键），`layout` 由 10k 行降到 12 行。Done grep 全中（`memoryEditorHeadLineCap`=5、`more line%s above`=1、`^func TestMemoriesPanel`=27 等）；STOP 1..9 闭合；无 `/Users/` 硬编码执行命令；`overlays.go` 的 `multilineEditorPanel` 同型缺陷已在 Out of scope/Maintenance 记为延后（属给定 F23 范围之外）。
 - **评审新增 MINOR（CR623-01/02/03，文档级，已全部修净）**：① CR623-01 新建笔记屏 head 含既有 `Saves to …` subtitle → 不变量按屏拆写（已有文件 ≤ 4、新笔记 ≤ 5；窗口只约束上下文行）；② CR623-02 Maintenance「无界输入 ①」补量化实测阈值（≳1.1 KB 单逻辑行在 80x24 下 headRows=21/painted=31/cursorScreenRow=26，caret 可再次落屏外，另立计划）；③ CR623-03 Maintenance「无界输入 ②」改为「固定地板 + room 下限使任何 <~24 行终端都高于 panelRows；实测 h=12 painted=14，属既有、未放大」。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮；3 条文档级 MINOR 已随收口编辑修净（不改任何回放块、不改红/绿数字）。未跑项：Windows/Linux 真机、真实终端 tmux 手动验证（`Paint` 测试已用真实 `paintViewportLocked`）、全仓 `./...`。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。5 条新测试 5 PASS、回归 29 PASS、`pkg/architecture` `ok 2.689s`；5 条 grep 门全中（`memoryEditorHeadLineCap` 5、`more line%s above` 1、`^const memoryEditorHeadLineCap = 2$` 1、新测试 5、`^func TestMemoriesPanel` 27）；diff 无新增 import。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-623-memory-editor-head`，提交 `91eb5fab`（`fix(tui): bound the /memories editor head to a window around the caret`）。
+- **收口**：ff-only 落 dev `91eb5fab`（未 push）；worktree/分支已删。
+- **流程补记**：本轮 reviewer 的合并命令一度漏执行（dev 停在 `2303c8b3`、worktree/分支仍在），下一轮开工前按 `git worktree list` / `git branch --list` 发现并补齐 ff-only + 清理。

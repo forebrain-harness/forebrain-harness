@@ -2880,3 +2880,11 @@ grep -rn "writeJSONBodyError(" pkg/gateway/*.go | grep -v _test | wc -l
 - **CR642-02 CLOSED**：Scope 标题/正文/Done 一致为 25 文件（Step 0 列 23 个既有路径 = 25−2 新建），`Out of scope` 钉死 `api_routes_test.go` 除该断言外一行不改；忽略站点判据改 `grep -rn "_ = decodeJSONBody("` = 4（实跑 4）。
 - **CR642-03 CLOSED**：mutation 以代码块 B 的 16 条判据实跑：删尾随 `Decode` 段 → `PASS=8 FAIL=8`，8 条名单与修订记录逐一对应；三组数字 8/7/7 与实跑一致。
 - **评审复跑**：85 块（83 EDIT + 2 NEW）回放触及 25 文件 ⊆ In scope、无清单外；红态 `--upto-block 3` exit=1 / FAIL 5 / PASS 0 / 0 no-tests；块 80 红态 `json_body_test.go:159 oversize: 400 "internal run-op body: http: request body too large\n"`；绿态 A=9 PASS、B=16 PASS、C=26 PASS、`^TestCronSettings.*$`=2 PASS、`./pkg/gateway` ok 17.516s、`./pkg/architecture` ok 2.936s、gofmt/vet 空；Step 累计块数 3/5/8/18/24/29/33/43/47/51/53/56/59/66/69/74/75/77/81/82/85；STOP 1–7 闭合、`\|` 0、`Users/` 0。未跑（focused）：mutation 2/3 未重跑（第 1 轮已实跑同类，判据集合已扩为 16 条）、全仓 `./...`、前端/VS Code 构建、跨平台真机。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。代码块 A（helper 单测）9 PASS、B（新增/更新回归）16 PASS、C（610/620/638/641 家族 + workspace 写）26 PASS，`pkg/gateway` `ok 15.333s`、`pkg/architecture` `ok 2.518s`；收口计数与计划逐字一致（裸/`LimitReader` 站点 0、`json.NewDecoder(` 13、`decodeJSONBody(` 65、`writeJSONBodyError(` 57、`_ = decodeJSONBody(` 4）；两个新文件在位、25 个 in-scope 文件、越界目录零改动；reviewer 通读新增的 `json_body.go` 全文并抽查多个站点转换（每个 handler 原句/响应形状都保留）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-642-gateway-json-body`，提交 `95910ceb`（`fix(gateway): route every configuration body through one JSON decoder`）。
+- **收口**：ff-only 落 dev `95910ceb`（未 push）；worktree/分支已删。
+- **行为变更（发版须知，计划自带）**：① 全部配置型 JSON 请求体要求「一个 JSON 文档」，第二份文档或尾随字节 → `400 trailing JSON content`（此前 57 处静默接受）；② 超线缆预算 → `413 request body too large`；③ 34 处原无上限的解码获得 64 KiB / 1 MiB 上限——若线上有客户端发 >1 MiB 的 `run input` 或 `config.yaml` PUT 会看到新的 413；④ 唯一被改写的既有断言是 `api_routes_test.go` 的 `TestCronSettingsPutBoundsRequestBody` 400→413（同一拒绝、更准确的状态码）。
+- **执行插曲**：执行器首轮回放把块 1–3 在已改过的测试文件上重复应用（脚本不幂等），它在 vet 阶段发现、`git checkout --` 还原后重新单次应用；reviewer 核过每个新测试函数各出现一次、红态仍是干净 5 失败。

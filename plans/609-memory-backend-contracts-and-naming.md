@@ -1691,3 +1691,9 @@ func lineStart(content string, line int) (int, bool) {
 - **Verdict**：**APPROVE**（非作者 `plan` 评审员 `qoqo/Kimi-K3.2-Flash`；Findings = NONE）。full review round = 1；主控 `check_plan.py` / `run_go_mech.py` 亦 PASS（9 个测试块触碰函数全在绿态 PASS、红态断言红）。
 - **评审亲自实跑**：16 块（K_red=3/K_total=16）全量与各中间 K（3/6/8/10/12/16）逐树回放与 Verify 全符（K=6 PASS 3、K=8 PASS 3、K=10 PASS 2、K=12 PASS 6、K=16 PASS 4）；前缀 3 块红态 10 FAIL / 0 PASS（非编译）；全量焦点 10 PASS、`gofmt`/`vet` 干净；`./pkg/memory`（29.1s）、`./pkg/migrate`（20.9s）、`./pkg/architecture`（12.1s 及 SQL 快照守卫）全包绿；`./pkg/tool` 首轮 1 条墙钟预算测试负载下超时（10.47s>10s），单跑 PASS、安静环境整包复跑 `ok`（与计划无关）。
 - **边界与 mutation**：F08 `Read` 绝对全局路径返回 `global/MEMORY.md` 与相对一致；F20 `canonicalMemoryPath` 精确优先/`EqualFold` 回退、`scope` 与 `WalkDir` 同用 `displayPath(b.Root,...)` 无 `/tmp` vs `/private/tmp` 前缀混用、Linux 精确命中不走路径折叠；F21 内容判等核对 `writeAndClose` 原样写盘字节、无循环 `defer` 句柄堆积、slug≤80/文件名≤128；`lineStart` 与 `textLines` 口径一致；Done 11 条 grep 全中。4 组评审 mutation（含自创漏 `path == b.Root` 与仅 `matches` 改 nil）全精确变红；另自写边界探针（软链祖先根、不可读父目录回退、4 种 80 字节极端 slug×100 候选、16 并发写入唯一路径、7 组换行矩阵）全部 PASS；F21 纯后缀 mutation 同时打红 `pkg/migrate` 3 个幂等测试证明内容判等分支承重。Windows/Linux 真机未跑（逻辑已逐行核对）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。10 条焦点 10 PASS；`pkg/memory` `ok 8.139s`、`pkg/migrate` `ok 11.566s`（幂等外部尺）、`pkg/architecture` `ok 5.051s` 且 `TestSQLiteStatementsUnchanged` PASS；11 项 grep 门全中（`canonicalMemoryPath` / `adHocNoteCandidate` / `maxAdHocNoteAttempts = 100` 各 1、绝对路径挂载路由守卫 1、`path == b.Root && len(b.mounts) > 0` 1、空切片两处各 1、`index+1 < len(content)` 1、`^func Test` = 25）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-609-backend-contracts`，提交 `f87eb489`（`fix(memory): route absolute mount paths and keep backend list/search/note contracts`）。
+- **收口**：ff-only 落 dev `f87eb489`（未 push）；worktree/分支已删。

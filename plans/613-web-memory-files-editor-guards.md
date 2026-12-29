@@ -883,3 +883,9 @@ grep -cF "if (editing.value?.path === file.path)" frontend/src/components/memory
 - **原评审闭环（同一评审员查 CR613-01..06）**：`VERDICT: APPROVE`，6 条全部 `CLOSED`。闭环实跑证据：全量 8 块干净回放树 `MemoryFilesPanel.test.ts` `Tests  14 passed (14)`；只还原 `deleteFromEditor` 生产块 → `1 failed | 13 passed (14)`（唯一失败为删除在飞用例）；save/delete 收尾改回 `closeEditor()` → `2 failed | 12 passed (14)`；`editorAnswerIsLive` 改 `return true` → `2 failed | 12 passed (14)`；10 条 Done grep 在最终回放树逐条实测与计划期望相等；Done 目标门与相邻回归门（`Tests  (12 passed \(12\)|15 passed \(15\))`；612 第 1 轮修订后 `ProjectMemory` 变 9 个用例，本计划已把回归门正则同步为 `(12 passed \(12\)|16 passed \(16\))`）代入 scratch config 实跑 exit 0。
 - **评审轮次**：full round = 1（第 1 轮 REVISE），同评审闭环 1 次（不计新 full round），最终 `APPROVE`。未跑项：真实 FileEditor 浏览器交互、Windows 真机（纯前端状态逻辑）、全量 `pnpm test`。
 - **后序对齐备注（612 第 1 轮修订后）**：612 修订后 `ProjectMemory.test.ts` 由 5 个用例增至 9 个（新增切项目关编辑器用例）；本计划相邻回归期望同步为含/不含 612 两种值 `12 passed (12)` / `16 passed (16)`（Done 回归门正则同步）。本计划自身 8 块与 14 passed 不变。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。目标门 14 PASS、相邻门 16 PASS、`vue-tsc` 无输出；11 条 grep 门全中；reviewer 打开源码核对压缩 diff 里看似重复的两条 `editorAnswerIsLive` 守卫分别在 `try` 与 `catch` 两支（非重复写入）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-613-web-file-guards`，提交 `6947e531`（`fix(web): guard the memory file editor against late reads and closes while saving`）。
+- **收口**：ff-only 落 dev `6947e531`（未 push）；worktree/分支已删。

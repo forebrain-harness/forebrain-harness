@@ -573,3 +573,10 @@ grep -c 'memories: usage /memories' pkg/gateway/memories_api.go           # 1（
 - **mutation**：A 描述改回旧串 → turn 焦点 1 FAIL；B 无参句改回旧串 → tui 焦点 1 FAIL；C 带参分支改回旧串 → 第二断言 FAIL。Step 0 13 计数全中；Done grep 全中；3 条 `-run in table` warning 核实为启发式误报（表格里只写 `$R_*` 变量，正则定义在围栏代码块）。
 - **评审新增 MINOR（CR624-01/02/03，文档级，已全部修净）**：① CR624-01 Done 第 1 条改路径限定 diff（`git diff --name-only -- <4 文件> | grep -c ''` = 4 / 提交后 `git show --name-only --format= HEAD | sort` 核对）并明示允许 616 前置文件存在于树中；② CR624-02 Step 1 首次编译错误引用由 `STOP 5` 改指 `STOP 1`（与 STOP 5「修一次后第二次仍失败」语义对齐）；③ CR624-03 Step 0 增「派发前提」段：worktree 起点须已含 616（`listAllMemoryFiles`=1），当前 dev tip `d8c3e842` 尚无 616（计数 0），派发方须先叠加 616 再派，否则命中 `STOP 2`。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮；3 条文档级 MINOR 已随收口编辑修净（不改任何回放块、不改红/绿数字）。未跑项：`./pkg/tui` 全包（计划已声明）、`./pkg/gateway` 全包、真机 TUI 敲 `/`（由 CommandCatalog 单测钉住）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。两条焦点各 1 PASS、`pkg/tui -run '^TestMemoriesPanel|^TestChatSession'` 38 PASS、`pkg/turn` 整包 502 PASS、`pkg/architecture` 53 PASS，全 0 FAIL；grep 门全中（新描述 1 / 旧描述在 `slash.go` 0、新回复 1 / 旧回复 0、`memories: usage /memories` 在 TUI 0、`turn.InlineArgsRefusal("memories", args)` 1）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-624-memories-slash-copy`，提交 `3adc2f0b`（`fix(tui): align the /memories catalogue entry with the panel it opens`）。
+- **收口**：ff-only 落 dev `3adc2f0b`（未 push）；worktree/分支已删。
+- **计数对账**：`pkg/turn` 491→502（区间新增 12 个 `func Test` 减本计划自己 1 个）、`pkg/tui` 33→38（623 新加 5 个 `TestMemoriesPanelEditor*`），均零失败。

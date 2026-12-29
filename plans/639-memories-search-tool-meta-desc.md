@@ -445,3 +445,9 @@ grep -c 'searching memories for a substring' pkg/tool/session_tools.go   # 期�
 - **CR639-01（MINOR，非阻塞，不改）**：`pkg/gateway/api_extra_workspace.go:289-295` 注释口径不准（`toolMetaMatches` 实际读 `event.ToolMeta.Description`）——属既有注释问题，Out of scope 已排除 `pkg/gateway`，本计划不动；如需修另立计划。
 - **CR639-02（MINOR，非阻塞，不改）**：`memoryMeta` desc 与 `:1306` `llm.NewTool` 描述是同一事实的两份文本（无集中校验守卫）——Maintenance notes 已如实说明并刻意不加守卫；若后续再改检索语义另起关联校验测试。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮。未跑项：`./pkg/tui`、`./pkg/gateway` 全量（全仓无测试钉住旧文案，改动不改渲染/匹配代码）、全仓 `./...`、前端、真机界面（纯常量字符串）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。新测试 1 PASS、`pkg/tool` `ok 34.467s`、`pkg/architecture` `ok 2.944s`、schema tag 守卫 `TestJSONSchemaDescriptionTagsSurviveReflection` PASS（`./pkg/llm` `ok 0.450s`）；grep 门全中（`^func Test` 47、旧文案全仓 0、新句源码与测试各 1、`memories_search` 2、`not an exact phrase` 1（模型可见描述原样）、删行 `session_tools.go` 恰 1 / 测试 0）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-639-search-tool-desc`，提交 `ce796384`（`fix(tool): describe memories_search as a word search in its tool meta`）。
+- **收口**：ff-only 落 dev `ce796384`（未 push）；worktree/分支已删。

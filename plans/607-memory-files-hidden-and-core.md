@@ -784,3 +784,9 @@ Replace:
 - **闭环证据（复核员独立建树 for-626 = w1-src + 610 前置，回放 607 全量 7 块）**：`TestMemoriesFileWriteEchoesCleanedPath` PASS（`notes//double.md`/`notes/./dot.md`/`notes/plain.md` 三条全 200 且回显清洗路径，0.723s）；`./pkg/gateway -run Memories` 25 PASS / 0 FAIL；`./pkg/memory` `ok` 4.488s；`./MEMORY.md` 仍拒（`TestMemoryFileServiceDeleteRefusesCoreFile` + 新增 Read/Write 断言 + 网关 `{"paths":["./MEMORY.md","alias.md"]}` → `deleted:0`）。
 - **反证**：删除 `if segment == "." && index > 0` 放宽点 → 内存焦点 `PASS=1 FAIL=2` 且网关 `TestMemoriesFileWriteEchoesCleanedPath` 复现原症状 `expected: 200 actual: 400 notes/./dot.md path must stay inside the memory root`（610 测试是真探测器、607 新断言钉住放宽）；mutation A（`.` 段无条件放行）→ `PASS=1 FAIL=2`（`Read("./MEMORY.md")` 被放行、`./MEMORY.md` 隐藏断言红）。
 - **直接回归**：`--list-blocks` 仍 7 块、K_red=2、目标 ⊆ 2 个 In scope 文件；红态 `--upto-block 2` 3 FAIL/0 PASS/0 no-tests（行号 298/347/454 与计划逐字一致）；中间态 `--upto-block 4` 2 PASS/1 FAIL；绿态焦点 3 PASS、`gofmt` 空、`go vet` exit 0；Done 14 条 grep 实测 `1,1,1,0,0,1,1,1,1,4,1,1,1,1` 全符；STOP 1–7 闭合；无越界改动；对抗探针（17 谓词向量、11 种点拼写、隐藏子树 6 拼写、`notes/././dot.md` → `notes/dot.md`、`Write("notes/.")` 报扩展名错）全过。备注（不判红）：for-626 树上 `-run Memories` 为 25 PASS 而非 Done 记录的 18（18 是 w1-src 树的数），均 0 FAIL。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 3 PASS、`pkg/memory` `ok 5.283s`、`pkg/gateway -run Memories` 18 PASS、`pkg/architecture` `ok 2.681s`；14 条形状 grep 全中（`segment == "." && index > 0` = 1、`memoryHiddenEntry(` = 4、`Core:` 改按身份判定）；反斜杠向量因 reviewer 首轮转义写错得 0，按计划原文重跑得 1（核验命令问题，非改动问题）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-607-memory-files-hidden-core`，提交 `fd743f3c`（`fix(memory): judge hidden memory path segments and core file identity consistently`）。
+- **收口**：ff-only 落 dev `fd743f3c`（未 push）；worktree/分支已删。

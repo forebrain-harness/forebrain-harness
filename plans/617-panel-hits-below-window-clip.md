@@ -699,3 +699,10 @@ wc -l < /tmp/plan617_boundary.txt; cat /tmp/plan617_boundary.txt
 - **修订**：3 个回放块内容未改；Step 0 记录 `START_SHA`；Done 第 5/7 条改为相对 `START_SHA` 的白名单 diff（允许 In scope 两文件 + Excerpt 6 文件 + README + 616 三文件；其余出现即红）并补未跟踪文件判据；架构门禁改 `grep -E '^ok[[:space:]]+github.com/…/pkg/architecture'` 计数 1；Step 0 跨文件 `panelHitsAt` 计数改 0 或 1 皆可（≥2 才 STOP 1）；Owner decision 3 / Maintenance 两态表述、`:186` 收窄为 Owner decision 5。
 - **闭环复核（新独立评审员，未参与起草/修订）**：`VERDICT: APPROVE`，**CR617-01 / CR617-02 / CR617-03 / CR616-03 全部 CLOSED**。实跑证据：合成 git 仓库 S1–S6 场景（纯 7d193fea、Excerpt 未提交、HEAD=3d6939ce、叠加 616 三文件）新判据全判 0，改 `overlays.go`/`commands.go`/`cache_test.go`/`files.go` 或新建未跟踪文件全判红；缺 `START_SHA` 非静默；架构 `grep -E` 计数 1、旧字面 0；跨文件计数基线 1、616 先合入后 0；`replay.py --list-blocks` 3 块/K_red=2；红 4 FAIL、绿 4 PASS + 回归 62 PASS；mutation `room` 少减 1 → 3 FAIL 钉住；617 单独全包 `./pkg/tui` ok（261s）；`gofmt`/`go vet`/架构门禁通过；STOP 1–7 闭合；无 `/Users/` 硬编码或 `git stash`。
 - **评审轮次**：full round = 1（第 1 轮 REVISE），闭环复核 1 次（不计新 full round），最终 `APPROVE`。未跑项：全仓 `go test ./...`、Windows/Linux 真机、真实终端手工点击（已由 `HandleMouse` 真实绘制用例覆盖）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。4 条焦点全 PASS（逐名核过）、回归 74 PASS（计划允许「616 已合入」态，实际数已记录）、`pkg/architecture` 1 条 ok；5 条源码断言全中（新条件 1、`room := tailStart - headLines - 1` 1、旧 `start < top` 仅剩条件里那次 1、`^func panelHitsAt` 1、`panelHitsAt(` 5）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-617-panel-hits-clip`，提交 `b1feb552`（`fix(tui): clip panel hits to the visible body window`）。
+- **收口**：ff-only 落 dev `b1feb552`（未 push）；worktree/分支已删。
+- **执行插曲**：执行器在 Step 1 之后断流（worktree 里仅测试文件未提交）；reviewer 按实际状态用 `subagent_continue` 续跑而非重派，随后按序完成 Step 2、Done 判据与提交。

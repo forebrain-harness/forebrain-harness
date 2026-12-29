@@ -932,3 +932,10 @@ Replace:
 - **CR605-01 CLOSED**：跨 scope manifest 跳过分支已有真实反例测试（`gs-mismatch|` variant `ScopeGlobal` + `Path:"MEMORY.md"`，断言 `Recalled==1`、失败消息 `cross-scope manifest entry must be skipped`）；评审亲做删守卫 mutation → 恰 1 红该测试，恢复 `cmp` 一致；`--upto-block 2` 红态仍精确 6 FAIL；含 Excerpt 修复与纯 `7d193fea` 两棵树上全量回放六测 PASS=6、整包 `./pkg/memory` 全绿（29.2s / 17.6s）。
 - **CR605-02 CLOSED**：路径限定 `git status` 与仅限独立 worktree 的全仓 `git diff` 拆开写清，共享树不跑全仓 diff 判据，假红消除。
 - **CR605-03 CLOSED**：指子用例数的 7 处 `36` 全改为 `34`，残留 `36` 仅为 `pathClean` 行号引用（`:336-350`），无误指。Done 新增 `cross-scope manifest entry must be skipped` grep 两树实测=1，STOP 闭合。
+
+## 执行记录（2026-12-29）
+
+- **评审**：reviewer 在该 worktree 亲跑全部 Done 判据 → **APPROVE**（0 修订轮）。`gofmt` 空、`go vet ./pkg/memory` 0；六条回归 `exit=0` / 6 PASS / 0 FAIL；整包 `ok 5.591s`；11 项代码形状 grep 与期望逐一相同（`is preserved and` = 0、`path.Clean` / `parseNumberedLines` 新签名各 1、`seed(` 签名未变、兄弟函数未碰）；`git diff -U0` 零 SQL 字面量；改动文件集恰为两个 in-scope 文件。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-605-recall-path`（分支同名），提交 `d2a44615`（`fix(memory): normalize manifest keys and parse read_file budget notes`）。
+- **收口**：`git merge --ff-only` 落 dev `d2a44615`（未 push）；worktree 与同名分支已删。
+- **一处 reviewer 修正（非源码）**：执行器写的 footer `Executed-by: Qoder/Qoder@max` 违反「照抄 UI footer 模型显示名」的项目约定，reviewer 用 `git commit --amend` 改为 `qkey/deepseek-flash@max` 并过 `scripts/check-commit-message.sh`。

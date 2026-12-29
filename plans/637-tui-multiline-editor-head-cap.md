@@ -811,3 +811,9 @@ func multilineEditorPanel(title string, value []rune, cursor int, esc string, op
 - **CR637-03 CLOSED**：块 1 边界表新增第 7 例 `caret at the head of the 20th line of a 30 line text`（`wantHead` = Prompt + `… 17 more lines above` + line 18/19 + label，`wantField` = line 20，`wantBelow` = lines 21…30）；评审实跑红态该子用例 `should have 5 item(s), but has 21`、绿态缩进子用例 10 PASS、M3（`above[hidden:]`→`above[:cap]`）新例红 `expected "line 18 of the prompt" / actual "line 01 of the prompt"`。
 
 评审复跑：2 块/K_red=1/K_total=2、目标 ⊆ 2 文件、Find 各唯一；红态 `--upto-block 1` exit=1 / PASS=1 / FAIL=3 / 0 no-tests（失败子用例 2 个）；绿态焦点 4 PASS（缩进子用例 10）、回归 247 PASS、`gofmt`/`go vet -tags fts5 ./pkg/tui` 空、`./pkg/architecture` exit 0；Done grep 复核一致（`const`=1、`more line%s above`=1、旧注释=0、`multilineEditorPanel(`=2、`func TestMultilineEditor*`=4、`memoryEditorHeadLineCap`=5）；`memory_panel.go`/`memory_panel_test.go`/`render.go` 与基线逐字节相同。未跑（focused，未扩大）：`./pkg/tui` 整包（作者报 ok 237.191s）、Windows/真机、`-race`。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。4 条新测试 4 PASS、回归 `^TestMultilineEditor|^TestEditor|^TestConfigPanel|^TestApproval` 247 PASS、`pkg/architecture` `ok 2.579s`；grep 门全中（`^const multilineEditorHeadLineCap = 2` 1、`more line%s above` 1、旧注释句 0、`multilineEditorPanel(` 2、`overlays.go` diff 恰 3 个 hunk 且 hunk 头与计划预言逐字相同（`@@ -6431,0 +6432,6 @@` / `@@ -6436 +6442,6 @@` / `@@ -6446,3 +6457,13 @@`）、`memoryEditorHeadLineCap` 在 `memory_panel.go` 仍 5）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-637-multiline-editor-head`，提交 `cad26750`（`fix(tui): bound the multiline editor's head window`）。
+- **收口**：ff-only 落 dev `cad26750`（未 push）；worktree/分支已删。

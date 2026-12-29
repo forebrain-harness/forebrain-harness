@@ -1328,3 +1328,9 @@ cd "$TREE" && gofmt -l pkg/gateway/memories_api.go pkg/gateway/memories_api_test
 - **CR641-02 CLOSED**：Drift check 允许项已补列 638 已合入时 Step 0 允许 `io.LimitReader`=1、`^func TestMemories`=29、`trailing JSON content`=3、`request body too large`=4、`MaxBytesReader`=2、`^func TestMemoriesReset`=7；Done 允许 `io.LimitReader`=0、`trailing JSON content`=4、`request body too large`=6、`MaxBytesReader`=3、`^func TestMemories`=30；Step 0 的 `:577`/`:580`/`:581`/`:582`/`:583` 各行加 638 允许括注（`^func TestMemoriesReset` 638 允许值 7，改后 8）；Done `:1246`/`:1249` 与 STOP 1 同步括注；修订记录追加「第二轮补正（CR641-02 余项）」。评审实测 638-only 树 1/29/3/4/2/7、638+641 树 0/4/6/3/30 与 `^func TestMemoriesReset`=8 逐条相等；638→641 顺序回放 clean（`edits=6`→`edits=12`）且六文件 `gofmt` 空。
 
 评审复跑：12 块/K_red=4/K_total=12/目标 ⊆ 6 文件未变；STOP 1–7 闭合、全文仅引 `STOP 1`(×7)/`STOP 3`(×2)；无 `/Users/`；表格 `-run` 未变。第 1 轮已实跑验证的块/契约/用例/红绿/mutation 因块内容逐字未变而沿用；本轮未重跑整包（纯文档级数字对账）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。焦点 A/B/C 各 1 PASS、同族回归 D 12 PASS、`pkg/gateway` `ok 15.326s`、`pkg/architecture` `ok 2.707s`；逐条 grep 门全中且都落在计划为「638 已合入」预写的期望值上（`^func TestMemories` 30、`^TestMemoriesReset` 8、btw/processes 测试 3/6/6；`memories_api.go` `io.LimitReader` 0 / `trailing JSON content` 4 / `request body too large` 6 / `MaxBytesReader` 3；btw 与 processes 的新预算公式各 1、旧预算字面量各 0、内容上限保留、两个哨兵 5 与 3、`body_too_large` 1；删行 8/7/3、三个测试文件 0）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-641-gateway-body-read`，提交 `68ac4232`（`fix(gateway): read one JSON body within budget for memories reset, side questions and stop`）。
+- **收口**：ff-only 落 dev `68ac4232`（未 push）；worktree/分支已删。

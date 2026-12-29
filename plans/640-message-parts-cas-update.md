@@ -995,3 +995,11 @@ git status --porcelain
 - **CR640-02（MINOR，MySQL RowsAffected 语义）**：已在 Owner decisions 返回值语义、块 4 方法文档注释、Maintenance 跨平台各补一句：MySQL 驱动未开 `clientFoundRows`，相同字节改写在该方言返回 `false`（SQLite/Postgres 返回 `true`），本计划调用方每次改变字节故三方言一致；另注明 `utf8mb4_bin` 为 PAD SPACE（`parts` 写前 TrimSpace、无尾随空格，无实际影响）。
 - **CR640-03（MINOR，条件失败成因措辞）**：Maintenance 的「行已删/已隐藏/归属不符/字节已被别人改」改为「行已删/归属不符/字节已被别人改」并注明 WHERE 不含 visibility（重读后被隐藏但 parts 未变的行仍会被写入，无害，recall 只读可见行）。
 - **评审轮次**：full round = 1（首次冷读直接 APPROVE），无需闭环轮；3 条均为文档级（块 4 只改 Go 文档注释文字，不影响行为/计数/回放）。未跑项：`./...` 全仓、MySQL/PostgreSQL 真库（三方言由 `TestStatementsHaveDialectArms`/`TestEveryDBXSQLArmIsFilled` 与快照守住，占位符已人工核对）、前端、真机。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。架构 SQL 三件门禁 3 PASS（含 `TestSQLiteStatementsUnchanged`）、`^TestCitationBackfill` 5 PASS、state 两条焦点 2 PASS、`pkg/state` `ok 3.948s`、`pkg/memory` `ok 9.502s`、`pkg/architecture` `ok 3.029s`、`pkg/run -run TestMemoryCitationReminder` 8 PASS；契约 grep 全中（`updateMessagePartsIfUnchangedSQL` 3、`UpdateMessagePartsIfUnchanged` 2、`AND parts=?` 2、旧常量与旧签名各 1、新方法 1、新调用 1 / 旧无条件调用 0、测试 5/1/1、`^func Test`(state) 68）；无新增文件、`go.mod` / `go.sum` 零改动；reviewer 独立再生快照（`wrote 306 statements`）零差异。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-640-message-parts-cas`，提交 `9814061e`（`test(memory): pin the conditional write the citation backfill must go through`）+ `f73601c7`（`fix(state): add UpdateMessagePartsIfUnchanged and write citation repairs through it`），快照与 fix 同提交。
+- **收口**：ff-only 落 dev `f73601c7`（未 push）；worktree/分支已删。
+- **快照计数**：基线 305 → 306（`+1/−0`，本计划唯一新语句）。
+- **执行器自证**：它另做 mutation（把两条 `?` 臂改成 `OR 1=1`）→ 两处断言转红、还原后复绿。

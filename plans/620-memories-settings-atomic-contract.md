@@ -1195,3 +1195,10 @@ func threadMemoryModeStatus(err error) int {
 
 （后续冷读评审记录由 reviewer/advisor 追加）
 - **CR620-01..03 focused 闭环（同一评审员）**：`VERDICT: APPROVE`，三条均 `CLOSED`。实跑：块 7 条件写回 `if cfg.Features.Memories != nil && *cfg.Features.Memories == *req.FeatureEnabled { cfg.Features.Memories = previous }` 在回放树 `memories_api.go:101-104`（解引用安全：同分支前有 `req.FeatureEnabled == nil → 400` 守卫）；`context.WithoutCancel(r.Context())` 在补偿调用与回放树中各 1 处、无新 import、`go vet` exit 0；Git workflow 定死两提交无二选一残留；红 7 FAIL/0 PASS、绿代码块 A 9 PASS + B 4 PASS、`./pkg/memory` ok(8.5s)、`./pkg/gateway` ok(22.3s)、`./pkg/architecture` ok(4.0s)、`gofmt` 空；M1 去补偿写回 → 3 条原子测试红（其余 6 PASS）；Done 15 项 grep + `WithoutCancel`=1 全对；仅 5 个 In scope 文件变化；无 `/Users/` 硬编码。评审未跑项：M2/M3（守卫不可确定性单测，作者已如实记录）、MySQL/PG 真库、真机 TUI。
+
+## 执行记录（2026-12-29）
+
+- **评审**：**APPROVE**（0 修订轮）。代码块 A `^TestMemoriesSettings` 9 PASS、代码块 B 线程模式 4 PASS、`pkg/gateway` `ok 20.720s`、`pkg/memory` `ok 11.926s`、`pkg/architecture` `ok 3.928s`；16 条 grep 门全中（`memThreadModeSQL` 方言 SQL 行 diff 为空、`liveCfg` = 0、`threadMemoryModeStatus` 定义与调用各 1）；`git stash list` 0。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-620-memories-settings-atomic`，提交 `4905b3d7`（`test(memory): pin the settings atomic contract`）+ `9500a9f7`（`fix(memory): refuse unknown threads in SetThreadMemoryMode and keep settings atomic`）。
+- **收口**：ff-only 落 dev `9500a9f7`（未 push）；worktree/分支已删。
+- **环境坑（已写入后续简报）**：`GOTMPDIR` 设在 git worktree 内会让 git-aware 的项目测试把临时目录判成 worktree 而假红；reviewer 复跑用 `/tmp` 下的私有 GOTMPDIR 全绿。

@@ -489,3 +489,10 @@ Replace:
   - 两组 mutation（去 `Scope|` 去重键；去掉 `global/` 前缀分支）→ 分别精确变红预期测试，恢复后 `cmp -s` 相同。
   - 在 `/tmp` 真实 `git clone` + `git worktree`（`7d193fea`）上核了「干净基线」「带 Excerpt 修复」「提交前」「`-s` 提交后」四种状态下 scoped `git status`/`git diff` 与 Done 判据全部成立；临时 clone/worktree 已清理。
 - **未跑**：Windows 真机（纯字符串与 map 逻辑，跨平台无系统调用分支）；`./...` 全仓其余包（Out of scope 包未改）。
+
+## 执行记录（2026-12-29）
+
+- **评审**：reviewer 亲跑 → **APPROVE**（0 修订轮）。`gofmt` / `go vet` 干净；五条焦点 `exit=0` / 5 PASS；`pkg/memory` `ok 5.497s`、`pkg/architecture` `ok 2.754s`；四条形状 grep 全中（`seed.entry.Scope == RecallScopeGlobal` = 1、`seen[seed.entry.Path]` = 0、`key := seed.entry.Scope + "|" + seed.entry.Path` = 1、`paths[1] != "global/MEMORY.md"` = 1）。
+- **执行者**：`qkey/DeepSeek-Flash@max`，worktree `.worktrees/exec-606-turn-memory-reads`，提交 `dae2fff5`（`fix(memory): keep the global/ prefix and scope the dedupe in TurnMemoryReads`）。
+- **收口**：ff-only 落 dev `dae2fff5`（未 push）；worktree/分支已删。
+- **偏差**：执行器报告 `git diff --name-only 7d193fea -- pkg/run …` 非空——对账为 `7d193fea..d2a44615` 之间已合入的他人提交（603/604 等），非本计划改动。
