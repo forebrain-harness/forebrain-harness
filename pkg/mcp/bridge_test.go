@@ -81,12 +81,13 @@ func TestStdioStartFailureReclaimsTheChildProcess(t *testing.T) {
 		// established when the server answers with an unsupported protocol
 		// version, so this is the case that used to leave the child behind.
 		{name: "unsupported protocol version", mode: fixtureModeBadProtocol},
-		// The deadline is generous on purpose: this asserts that the child is
-		// reclaimed, and it learns the child's pid from a file the child itself
-		// writes. A deadline tight enough to fire before the fixture has started
-		// (a loaded machine, a cold binary) would assert that a process which
-		// never ran was killed. The deadline path itself is covered by the
-		// per-server timeout test in pkg/run, which starts no long-lived child.
+		// The silent case must never fire its 3s startup budget before the
+		// process it reclaims has been identified: on a cold build a fresh Go
+		// binary's first exec can take longer than 3s before main() runs. Its
+		// config therefore records the child's pid in a shell wrapper before
+		// exec (see pidRecordingServerConfig), which runs in milliseconds and
+		// keeps the same pid across exec. The 3s budget then tests handshake
+		// timeout reclamation rather than racing cold process startup.
 		{name: "server never answers the handshake", mode: fixtureModeSilent, timeout: 3},
 	}
 	for _, tc := range cases {
@@ -95,12 +96,14 @@ func TestStdioStartFailureReclaimsTheChildProcess(t *testing.T) {
 			// The startup deadline is applied by the context, exactly as a load
 			// applies one per server before calling Start with it.
 			budget := 20 * time.Second
+			srvCfg := fixture.serverConfig(tc.timeout)
 			if tc.timeout > 0 {
 				budget = time.Duration(tc.timeout * float64(time.Second))
+				srvCfg = fixture.pidRecordingServerConfig(t, tc.timeout)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			defer cancel()
-			sess, err := Start(ctx, t.TempDir(), nil, t.TempDir(), fixture.serverConfig(tc.timeout))
+			sess, err := Start(ctx, t.TempDir(), nil, t.TempDir(), srvCfg)
 			if err == nil {
 				_ = sess.Close()
 				t.Fatal("Start succeeded against a server that cannot complete a handshake")
@@ -352,6 +355,34 @@ func (f *processFixture) serverConfig(timeoutSeconds float64) appcfg.MCPServerCo
 			fixtureModeEnv: f.mode,
 		},
 	}
+}
+
+// pidRecordingServerConfig is serverConfig for a short startup-deadline run
+// that still has to name the child process it expects reclaimed. The freshly
+// built Go fixture binary writes its pid only inside main(), after exec, dyld
+// and OS first-run checks — under load that can exceed a short budget and get
+// the child killed before any pid file exists. On POSIX a tiny shell wrapper
+// writes its own pid first and then execs the binary: exec keeps the pid, so
+// the file names the exact child Start spawned from the moment the shell ran,
+// milliseconds into the launch rather than after Go runtime startup.
+func (f *processFixture) pidRecordingServerConfig(t *testing.T, timeoutSeconds float64) appcfg.MCPServerConfig {
+	t.Helper()
+	srv := f.serverConfig(timeoutSeconds)
+	if runtime.GOOS == "windows" {
+		return srv
+	}
+	const realExeEnv = "FOREBRAIN_TEST_MCP_FIXTURE_REAL_EXE"
+	script := filepath.Join(filepath.Dir(f.exe), "record-pid-and-exec.sh")
+	content := "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$" + fixturePidEnv + "\"\nexec \"$" + realExeEnv + "\"\n"
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
+		t.Fatalf("write pid launcher: %v", err)
+	}
+	if err := os.Chmod(script, 0o700); err != nil {
+		t.Fatalf("chmod pid launcher: %v", err)
+	}
+	srv.Command = script
+	srv.Env[realExeEnv] = f.exe
+	return srv
 }
 
 func (f *processFixture) waitForPid(t *testing.T) int {
