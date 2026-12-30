@@ -45,14 +45,23 @@ func ListenForOAuthCode(
 		switch {
 		case code == "":
 			http.Error(w, "authorization code not found", http.StatusBadRequest)
-			ch <- result{err: fmt.Errorf("authorization code not found")}
+			select {
+			case ch <- result{err: fmt.Errorf("authorization code not found")}:
+			default:
+			}
 		case state != expectedState:
 			http.Error(w, "invalid state", http.StatusBadRequest)
-			ch <- result{err: fmt.Errorf("invalid state")}
+			select {
+			case ch <- result{err: fmt.Errorf("invalid state")}:
+			default:
+			}
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("authorization received"))
-			ch <- result{code: code}
+			select {
+			case ch <- result{code: code}:
+			default:
+			}
 		}
 	})
 	srv := &http.Server{

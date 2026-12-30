@@ -49,6 +49,36 @@ func TestListenForOAuthCodeRejectsWrongState(t *testing.T) {
 	}
 }
 
+func TestOAuthCallbackDuplicateDoesNotBlock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var secondErr error
+	code, err := ListenForOAuthCode(ctx, "/cb", "expected-state", func(callbackURL string) {
+		resp, getErr := http.Get(callbackURL + "?code=abc123&state=expected-state")
+		if getErr != nil {
+			t.Errorf("first callback: %v", getErr)
+			return
+		}
+		resp.Body.Close()
+		// Buffer is now full and the main goroutine is still in onReady.
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp2, getErr2 := client.Get(callbackURL + "?code=abc123&state=expected-state")
+		secondErr = getErr2
+		if resp2 != nil {
+			resp2.Body.Close()
+		}
+	})
+	if err != nil {
+		t.Fatalf("ListenForOAuthCode: %v", err)
+	}
+	if code != "abc123" {
+		t.Fatalf("code = %q, want abc123", code)
+	}
+	if secondErr != nil {
+		t.Fatalf("duplicate callback blocked: %v", secondErr)
+	}
+}
+
 func TestOAuthRefreshPersistsAccessTokenAndPreservesRefreshToken(t *testing.T) {
 	tokenServer := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
