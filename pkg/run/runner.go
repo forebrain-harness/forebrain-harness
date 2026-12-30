@@ -1031,6 +1031,15 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 		llmClient = wrapMemoryInstructionLLM(llmClient, r.workspaceRoot(), r.ProjectKey, r.Config(), r.SessionStore, r.ProjectMemoryOnly())
 	}
 	llmClient = wrapTypedSubagentToolFilterLLM(llmClient)
+	// request_permissions asks for what the approval policy would otherwise
+	// refuse. A conversation in full access — the posture --yolo pins — asks
+	// nothing, so the tool is not offered to it: not to the main agent and not
+	// to a subagent acting for the conversation. The question is the one the
+	// permission layer asks of each call, on the conversation the call belongs
+	// to, so the table and the decision can never disagree.
+	llmClient = wrapFullAccessToolFilterLLM(llmClient, func(ctx context.Context) bool {
+		return r.fullAccessEnabled(tool.ConversationSessionIDFromContext(ctx))
+	})
 	// Everything wrapped so far shapes the start of a request — system prompt,
 	// injected context, the tools a typed subagent sees. A compaction's summary
 	// request is sent through exactly this, so it starts byte for byte like the
