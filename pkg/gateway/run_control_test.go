@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -3936,4 +3938,95 @@ func TestWatchRunQueuePublishesProcessExitCard(t *testing.T) {
 	require.Contains(t, delivered[0].ProcessExitBody, "`make test`")
 	require.NotContains(t, delivered[0].ProcessExitBody, "system-reminder")
 	require.Contains(t, delivered[0].Text, "Background process 9 exited", "the model's own copy is the note it read")
+}
+
+type gatewayRunWriteLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *gatewayRunWriteLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *gatewayRunWriteLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *gatewayRunWriteLogBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func captureGatewayRunWriteLogs(t *testing.T) *gatewayRunWriteLogBuffer {
+	t.Helper()
+	buf := &gatewayRunWriteLogBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+func TestFinishRunLogsStatusWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	s := newRunInputTestServer(t)
+	rr, err := s.RunRT.CreateRun(ctx, "sid", "work")
+	require.NoError(t, err)
+	_, err = s.RunRT.DB.ExecContext(ctx, "CREATE TRIGGER trg_plan479_gw_finish BEFORE UPDATE ON fb_runs WHEN OLD.id = '"+rr.ID+"' AND NEW.status = 'done' BEGIN SELECT RAISE(FAIL, 'injected gateway finish status failure'); END")
+	require.NoError(t, err)
+	if err := s.RunRT.SetStatus(ctx, rr.ID, state.RunStatusDone); err == nil || !strings.Contains(err.Error(), "injected gateway finish status failure") {
+		t.Fatalf("positive control: trigger did not reject SetStatus, got %v", err)
+	}
+	gotBefore, err := s.RunRT.GetRun(ctx, rr.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.RunStatusRunning, gotBefore.Status)
+	require.True(t, s.runController().Track(rr.ID, "sid", func() {}))
+
+	logs := captureGatewayRunWriteLogs(t)
+	logs.Reset()
+	s.finishRun(ctx, "sid", rr.ID, state.RunStatusDone)
+
+	_, tracked := s.runController().Get(rr.ID)
+	require.False(t, tracked, "finishRun must still release and finish the run after a failed SetStatus")
+	gotAfter, err := s.RunRT.GetRun(ctx, rr.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.RunStatusRunning, gotAfter.Status, "injected failure must have blocked the status UPDATE")
+	out := logs.String()
+	if !strings.Contains(out, "set run status") || !strings.Contains(out, "run_id="+rr.ID) || !strings.Contains(out, "session_id=sid") || !strings.Contains(out, "status=done") || !strings.Contains(out, "injected gateway finish status failure") || strings.Count(out, "level=ERROR") != 1 {
+		t.Fatalf("finishRun swallowed SetStatus error without error log (want one set run status line):\n%s", out)
+	}
+}
+
+func TestFinishRunDoesNotLogWhenStatusWriteSucceedsOrAlreadyTerminal(t *testing.T) {
+	ctx := context.Background()
+	s := newRunInputTestServer(t)
+	rr, err := s.RunRT.CreateRun(ctx, "sid", "work")
+	require.NoError(t, err)
+	logs := captureGatewayRunWriteLogs(t)
+	logs.Reset()
+
+	s.finishRun(ctx, "sid", rr.ID, state.RunStatusDone)
+	got, err := s.RunRT.GetRun(ctx, rr.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.RunStatusDone, got.Status)
+	if out := logs.String(); out != "" {
+		t.Fatalf("successful finishRun SetStatus logged an error:\n%s", out)
+	}
+
+	rr2, err := s.RunRT.CreateRun(ctx, "sid", "second turn")
+	require.NoError(t, err)
+	require.NoError(t, s.RunRT.SetStatus(ctx, rr2.ID, state.RunStatusDone))
+	logs.Reset()
+	s.finishRun(ctx, "sid", rr2.ID, state.RunStatusCancelled)
+	got2, err := s.RunRT.GetRun(ctx, rr2.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.RunStatusDone, got2.Status, "run ends once: 0-row refusal leaves terminal status alone")
+	if out := logs.String(); out != "" {
+		t.Fatalf("already-terminal 0-row SetStatus refusal must not log an error:\n%s", out)
+	}
 }

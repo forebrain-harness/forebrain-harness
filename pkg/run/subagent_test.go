@@ -12623,3 +12623,188 @@ func TestSubagentSteerMergingUnionsSkillsInOrder(t *testing.T) {
 		t.Fatalf("single-pair mergeSteers skills = %#v", got)
 	}
 }
+
+func TestSyncGeneralSubagentRunStateLogsClearWaitFailure(t *testing.T) {
+	ctx := context.Background()
+	runs := newRunWriteTestStore(t)
+	rr := createPrimaryRunForWriteTest(t, runs, "sid-sub-clear-fail")
+	parkRunForWriteTest(t, runs, rr.ID, "sid-sub-clear-fail")
+	execRunWriteSQL(t, runs, "CREATE TRIGGER trg_plan479_sub_clear BEFORE DELETE ON fb_run_waits WHEN OLD.run_id = '"+rr.ID+"' BEGIN SELECT RAISE(FAIL, 'injected subagent clear wait failure'); END")
+	if err := runs.ClearWait(ctx, rr.ID); err == nil || !strings.Contains(err.Error(), "injected subagent clear wait failure") {
+		t.Fatalf("positive control: trigger did not reject ClearWait, got %v", err)
+	}
+
+	logs := captureRunWriteLogs(t)
+	logs.Reset()
+	fac := Factory{Owner: &Runner{Deps: &Deps{RunRT: runs}}}
+	syncGeneralSubagentRunState(fac, ctx, agent.HistoryEntry{RunID: rr.ID, SessionID: "sid-sub-clear-fail", Status: agent.StatusOK})
+	assertRunStatusForWriteTest(t, runs, rr.ID, state.RunStatusDone)
+	if w, err := runs.GetWaitForRun(ctx, rr.ID); err != nil || w == nil {
+		t.Fatalf("failed ClearWait should leave wait row present: w=%v err=%v", w, err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "clear subagent run wait") || !strings.Contains(out, "run_id="+rr.ID) || !strings.Contains(out, "injected subagent clear wait failure") || strings.Count(out, "level=ERROR") != 1 {
+		t.Fatalf("swallowed run state write left no error log (want one clear subagent run wait line):\n%s", out)
+	}
+}
+
+func TestSyncGeneralSubagentRunStateLogsSetStatusFailure(t *testing.T) {
+	ctx := context.Background()
+	runs := newRunWriteTestStore(t)
+	rr := createPrimaryRunForWriteTest(t, runs, "sid-sub-set-fail")
+	parkRunForWriteTest(t, runs, rr.ID, "sid-sub-set-fail")
+	execRunWriteSQL(t, runs, "CREATE TRIGGER trg_plan479_sub_done BEFORE UPDATE ON fb_runs WHEN OLD.id = '"+rr.ID+"' AND NEW.status = 'done' BEGIN SELECT RAISE(FAIL, 'injected subagent done status failure'); END")
+	if err := runs.SetStatus(ctx, rr.ID, state.RunStatusDone); err == nil || !strings.Contains(err.Error(), "injected subagent done status failure") {
+		t.Fatalf("positive control: trigger did not reject done SetStatus, got %v", err)
+	}
+
+	logs := captureRunWriteLogs(t)
+	logs.Reset()
+	fac := Factory{Owner: &Runner{Deps: &Deps{RunRT: runs}}}
+	syncGeneralSubagentRunState(fac, ctx, agent.HistoryEntry{RunID: rr.ID, SessionID: "sid-sub-set-fail", Status: agent.StatusOK})
+	if w, err := runs.GetWaitForRun(ctx, rr.ID); err != nil || w != nil {
+		t.Fatalf("expected ClearWait before SetStatus to have removed wait row, got w=%v err=%v", w, err)
+	}
+	assertRunStatusForWriteTest(t, runs, rr.ID, state.RunStatusWaitingAction)
+	out := logs.String()
+	if !strings.Contains(out, "set subagent run status") || !strings.Contains(out, "run_id="+rr.ID) || !strings.Contains(out, "status=done") || !strings.Contains(out, "injected subagent done status failure") || strings.Count(out, "level=ERROR") != 1 {
+		t.Fatalf("swallowed run state write left no error log (want one set subagent run status done line):\n%s", out)
+	}
+}
+
+func TestStartSubagentContinuationLogsRunningStatusFailure(t *testing.T) {
+	ctx := context.Background()
+	runs := newRunWriteTestStore(t)
+	rr := createPrimaryRunForWriteTest(t, runs, "sid-sub-start-cont")
+	if err := runs.SetStatus(ctx, rr.ID, state.RunStatusWaitingAction); err != nil {
+		t.Fatalf("seed waiting_action: %v", err)
+	}
+	execRunWriteSQL(t, runs, "CREATE TRIGGER trg_plan479_start_run BEFORE UPDATE ON fb_runs WHEN OLD.id = '"+rr.ID+"' AND NEW.status = 'running' BEGIN SELECT RAISE(FAIL, 'injected start continuation running failure'); END")
+	if err := runs.SetStatus(ctx, rr.ID, state.RunStatusRunning); err == nil || !strings.Contains(err.Error(), "injected start continuation running failure") {
+		t.Fatalf("positive control: trigger did not reject running SetStatus, got %v", err)
+	}
+	assertRunStatusForWriteTest(t, runs, rr.ID, state.RunStatusWaitingAction)
+
+	record := agent.HistoryEntry{
+		RunID: rr.ID, SessionID: "sid-sub-start-cont", TaskID: "task-start-cont",
+		Status: agent.StatusRunning, Model: "test-model", ModelID: "test-model-id",
+		ModelProvider: "test-prov", ReasoningEffort: "medium",
+		Worktree: filepath.Join(t.TempDir(), "missing-worktree"),
+	}
+	fac := Factory{
+		Owner:         &Runner{Deps: &Deps{RunRT: runs}, SubagentExecutor: noopSubagentExecutor{}},
+		WorkspaceRoot: t.TempDir(),
+		Home:          t.TempDir(),
+	}
+	logs := captureRunWriteLogs(t)
+	logs.Reset()
+	startSubagentContinuation(ctx, fac, &subagentChannel{}, record, Input{Text: "continue"})
+	// Tail syncGeneralSubagentRunState settles the failed execution to failed after
+	// the running write failed, proving control flow continued past SetStatus.
+	assertRunStatusForWriteTest(t, runs, rr.ID, state.RunStatusFailed)
+	out := logs.String()
+	if !strings.Contains(out, "set subagent run status") || !strings.Contains(out, "run_id="+rr.ID) || !strings.Contains(out, "status=running") || !strings.Contains(out, "injected start continuation running failure") || strings.Count(out, "level=ERROR") != 1 {
+		t.Fatalf("swallowed run state write left no error log (want one start continuation set subagent run status running line):\n%s", out)
+	}
+}
+
+func TestOpenSubagentContinuationRunLogsRunningStatusFailure(t *testing.T) {
+	ctx := context.Background()
+	runs := newRunWriteTestStore(t)
+	rr := createPrimaryRunForWriteTest(t, runs, "sid-sub-open-cont")
+	if err := runs.SetStatus(ctx, rr.ID, state.RunStatusWaitingAction); err != nil {
+		t.Fatalf("seed waiting_action: %v", err)
+	}
+	execRunWriteSQL(t, runs, "CREATE TRIGGER trg_plan479_open_run BEFORE UPDATE ON fb_runs WHEN OLD.id = '"+rr.ID+"' AND NEW.status = 'running' BEGIN SELECT RAISE(FAIL, 'injected open continuation running failure'); END")
+	if err := runs.SetStatus(ctx, rr.ID, state.RunStatusRunning); err == nil || !strings.Contains(err.Error(), "injected open continuation running failure") {
+		t.Fatalf("positive control: trigger did not reject running SetStatus, got %v", err)
+	}
+	assertRunStatusForWriteTest(t, runs, rr.ID, state.RunStatusWaitingAction)
+
+	record := agent.HistoryEntry{
+		RunID: rr.ID, SessionID: "sid-sub-open-cont", TaskID: "task-open-cont",
+		Status: agent.StatusRunning, Model: "test-model", ModelID: "test-model-id",
+	}
+	prep := subagentContinuation{record: record, lifecycle: record}
+	fac := Factory{
+		Owner:         &Runner{Deps: &Deps{RunRT: runs}},
+		WorkspaceRoot: t.TempDir(),
+		Home:          t.TempDir(),
+	}
+	logs := captureRunWriteLogs(t)
+	logs.Reset()
+	cr := openSubagentContinuationRun(ctx, fac, prep, nil)
+	defer func() {
+		cr.cancelRun(context.Canceled)
+		cr.handle.Finish(record)
+	}()
+	assertRunStatusForWriteTest(t, runs, rr.ID, state.RunStatusWaitingAction)
+	out := logs.String()
+	if !strings.Contains(out, "set subagent run status") || !strings.Contains(out, "run_id="+rr.ID) || !strings.Contains(out, "status=running") || !strings.Contains(out, "injected open continuation running failure") || strings.Count(out, "level=ERROR") != 1 {
+		t.Fatalf("swallowed run state write left no error log (want one open continuation set subagent run status running line):\n%s", out)
+	}
+}
+
+func TestSubagentRunStateWritesDoNotLogWhenSucceedOrAlreadyTerminal(t *testing.T) {
+	ctx := context.Background()
+	runs := newRunWriteTestStore(t)
+	logs := captureRunWriteLogs(t)
+	fac := Factory{
+		Owner:         &Runner{Deps: &Deps{RunRT: runs}, SubagentExecutor: noopSubagentExecutor{}},
+		WorkspaceRoot: t.TempDir(),
+		Home:          t.TempDir(),
+	}
+
+	r1 := createPrimaryRunForWriteTest(t, runs, "sid-sub-ok-sync")
+	parkRunForWriteTest(t, runs, r1.ID, "sid-sub-ok-sync")
+	syncGeneralSubagentRunState(fac, ctx, agent.HistoryEntry{RunID: r1.ID, SessionID: "sid-sub-ok-sync", Status: agent.StatusOK})
+	assertRunStatusForWriteTest(t, runs, r1.ID, state.RunStatusDone)
+	if w, err := runs.GetWaitForRun(ctx, r1.ID); err != nil || w != nil {
+		t.Fatalf("expected wait cleared, got w=%v err=%v", w, err)
+	}
+	if out := logs.String(); out != "" {
+		t.Fatalf("successful syncGeneralSubagentRunState logged an error:\n%s", out)
+	}
+
+	r2 := createPrimaryRunForWriteTest(t, runs, "sid-sub-terminal")
+	if err := runs.SetStatus(ctx, r2.ID, state.RunStatusDone); err != nil {
+		t.Fatalf("seed done: %v", err)
+	}
+	logs.Reset()
+	syncGeneralSubagentRunState(fac, ctx, agent.HistoryEntry{RunID: r2.ID, SessionID: "sid-sub-terminal", Status: agent.StatusOK})
+	assertRunStatusForWriteTest(t, runs, r2.ID, state.RunStatusDone)
+	if out := logs.String(); out != "" {
+		t.Fatalf("already-terminal subagent SetStatus 0-row write logged an error:\n%s", out)
+	}
+
+	r3 := createPrimaryRunForWriteTest(t, runs, "sid-sub-ok-open")
+	if err := runs.SetStatus(ctx, r3.ID, state.RunStatusWaitingAction); err != nil {
+		t.Fatalf("seed waiting_action for open: %v", err)
+	}
+	rec3 := agent.HistoryEntry{RunID: r3.ID, SessionID: "sid-sub-ok-open", TaskID: "task-ok-open", Status: agent.StatusRunning, Model: "test-model", ModelID: "test-model-id"}
+	logs.Reset()
+	cr := openSubagentContinuationRun(ctx, fac, subagentContinuation{record: rec3, lifecycle: rec3}, nil)
+	cr.cancelRun(context.Canceled)
+	cr.handle.Finish(rec3)
+	assertRunStatusForWriteTest(t, runs, r3.ID, state.RunStatusRunning)
+	if out := logs.String(); out != "" {
+		t.Fatalf("successful openSubagentContinuationRun SetStatus logged an error:\n%s", out)
+	}
+
+	r4 := createPrimaryRunForWriteTest(t, runs, "sid-sub-ok-start")
+	if err := runs.SetStatus(ctx, r4.ID, state.RunStatusWaitingAction); err != nil {
+		t.Fatalf("seed waiting_action for start: %v", err)
+	}
+	rec4 := agent.HistoryEntry{
+		RunID: r4.ID, SessionID: "sid-sub-ok-start", TaskID: "task-ok-start",
+		Status: agent.StatusRunning, Model: "test-model", ModelID: "test-model-id",
+		ModelProvider: "test-prov", ReasoningEffort: "medium",
+		Worktree: filepath.Join(t.TempDir(), "missing-worktree"),
+	}
+	logs.Reset()
+	startSubagentContinuation(ctx, fac, &subagentChannel{}, rec4, Input{Text: "continue"})
+	assertRunStatusForWriteTest(t, runs, r4.ID, state.RunStatusFailed)
+	if out := logs.String(); out != "" {
+		t.Fatalf("successful startSubagentContinuation writes logged an error:\n%s", out)
+	}
+}

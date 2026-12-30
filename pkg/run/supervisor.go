@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -71,17 +72,27 @@ func (o Options) settleRunError(runCtx context.Context, runID string, err error)
 		o.suspendRun(runID)
 		return err
 	}
-	_ = o.RunRT.ClearWait(bg, runID)
+	if clearErr := o.RunRT.ClearWait(bg, runID); clearErr != nil {
+		slog.ErrorContext(runCtx, "clear run wait", "run_id", runID, "err", clearErr)
+	}
 	// A refusal without words ends the turn the way a user cancel does: the
 	// refusal is already recorded on the parked call, and the run says
 	// cancelled rather than failed (plan 129).
 	if errors.Is(err, context.Canceled) || errors.Is(err, ErrTurnStoppedByRejection) {
-		_ = o.RunRT.SetStatus(bg, runID, state.RunStatusCancelled)
-		_ = o.RunRT.CancelRunningDescendants(bg, runID)
+		if statusErr := o.RunRT.SetStatus(bg, runID, state.RunStatusCancelled); statusErr != nil {
+			slog.ErrorContext(runCtx, "set run status", "run_id", runID, "status", string(state.RunStatusCancelled), "err", statusErr)
+		}
+		if cancelDescErr := o.RunRT.CancelRunningDescendants(bg, runID); cancelDescErr != nil {
+			slog.ErrorContext(runCtx, "cancel running descendants", "run_id", runID, "err", cancelDescErr)
+		}
 		return err
 	}
-	_ = o.RunRT.SetStatus(bg, runID, state.RunStatusFailed)
-	_ = o.RunRT.FailRunningDescendants(bg, runID)
+	if statusErr := o.RunRT.SetStatus(bg, runID, state.RunStatusFailed); statusErr != nil {
+		slog.ErrorContext(runCtx, "set run status", "run_id", runID, "status", string(state.RunStatusFailed), "err", statusErr)
+	}
+	if failDescErr := o.RunRT.FailRunningDescendants(bg, runID); failDescErr != nil {
+		slog.ErrorContext(runCtx, "fail running descendants", "run_id", runID, "err", failDescErr)
+	}
 	return err
 }
 
@@ -117,8 +128,12 @@ func (o Options) finishSupervisedRun(runCtx context.Context, runID, sid string, 
 		tagRAEWithRunID(err, runID)
 		return res, pre, o.settleRunError(runCtx, runID, err)
 	}
-	_ = o.RunRT.ClearWait(bg, runID)
-	_ = o.RunRT.SetStatus(bg, runID, state.RunStatusDone)
+	if clearErr := o.RunRT.ClearWait(bg, runID); clearErr != nil {
+		slog.ErrorContext(runCtx, "clear run wait", "run_id", runID, "err", clearErr)
+	}
+	if statusErr := o.RunRT.SetStatus(bg, runID, state.RunStatusDone); statusErr != nil {
+		slog.ErrorContext(runCtx, "set run status", "run_id", runID, "status", string(state.RunStatusDone), "err", statusErr)
+	}
 	return res, pre, nil
 }
 

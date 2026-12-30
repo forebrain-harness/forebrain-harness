@@ -2789,9 +2789,13 @@ func syncGeneralSubagentRunState(fac Factory, ctx context.Context, entry agent.H
 					Reason: resolvedAction.Error, AgentID: subagentRosterKey(entry), SubagentType: entry.AgentType,
 				})
 		}
-		_ = fac.Owner.RunRT.ClearWait(bg, entry.RunID)
+		if clearErr := fac.Owner.RunRT.ClearWait(bg, entry.RunID); clearErr != nil {
+			slog.ErrorContext(ctx, "clear subagent run wait", "run_id", entry.RunID, "err", clearErr)
+		}
 	}
-	_ = fac.Owner.RunRT.SetStatus(bg, entry.RunID, status)
+	if statusErr := fac.Owner.RunRT.SetStatus(bg, entry.RunID, status); statusErr != nil {
+		slog.ErrorContext(ctx, "set subagent run status", "run_id", entry.RunID, "status", string(status), "err", statusErr)
+	}
 }
 
 // notifySubagentSpawnedDirect publishes a subagent execution starting. origin
@@ -3442,7 +3446,9 @@ func startSubagentContinuation(ctx context.Context, fac Factory, ch *subagentCha
 	defer cancelRun(nil)
 	handle := agent.RegistryFor(scopeRoot).StartWithCancelCause(lifecycle, cancelRun, errSubagentStopped)
 	if own.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
-		_ = own.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning)
+		if statusErr := own.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning); statusErr != nil {
+			slog.ErrorContext(ctx, "set subagent run status", "run_id", record.RunID, "status", string(state.RunStatusRunning), "err", statusErr)
+		}
 	}
 	// A recorded worktree that is gone fails this execution instead of running
 	// it in the conversation's directory. It never reaches the channel, so the
@@ -3875,7 +3881,9 @@ func openSubagentContinuationRun(ctx context.Context, fac Factory, prep subagent
 	runCtx, cancelRun := context.WithCancelCause(hostCtx)
 	handle := agent.RegistryFor(fac.subagentScopeRoot()).StartWithCancelCause(prep.lifecycle, cancelRun, errSubagentStopped)
 	if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(prep.record.RunID) != "" {
-		_ = fac.Owner.RunRT.SetStatus(hostCtx, prep.record.RunID, state.RunStatusRunning)
+		if statusErr := fac.Owner.RunRT.SetStatus(hostCtx, prep.record.RunID, state.RunStatusRunning); statusErr != nil {
+			slog.ErrorContext(ctx, "set subagent run status", "run_id", prep.record.RunID, "status", string(state.RunStatusRunning), "err", statusErr)
+		}
 	}
 	if approve == nil {
 		approve = tool.SubagentApprovalHookFromContext(hostCtx, factoryToolsState(fac))

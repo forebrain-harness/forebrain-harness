@@ -252,8 +252,13 @@ func (s *Server) finishRun(ctx context.Context, sessionID, runID string, status 
 	if s.RunRT != nil {
 		// A run the executor already settled is refused by the status rule
 		// (a run ends once); that refusal is the mechanism working, not an
-		// error to report.
-		_ = s.RunRT.SetStatus(ctx, runID, status)
+		// error to report — the WHERE clause matches no row and the write
+		// returns nil. A write that could not be made at all is different:
+		// the row keeps saying the run is live, and the session refuses the
+		// next turn until the abandoned-run reaper claims it.
+		if statusErr := s.RunRT.SetStatus(ctx, runID, status); statusErr != nil {
+			slog.ErrorContext(ctx, "set run status", "run_id", runID, "session_id", sessionID, "status", string(status), "err", statusErr)
+		}
 	}
 	send, restore := s.runController().Release(runID, runBoundaryForStatus(status))
 	personSend, peerSend := splitReleasedInputs(send)
