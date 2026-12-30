@@ -63,6 +63,8 @@ func NormalizeChannels(c *ChannelsSection) {
 	c.BlueBubbles.InboundPath = strings.TrimSpace(c.BlueBubbles.InboundPath)
 	c.Telegram.DmPolicy = strings.TrimSpace(c.Telegram.DmPolicy)
 	c.Telegram.GroupPolicy = strings.TrimSpace(c.Telegram.GroupPolicy)
+	c.Slack.DmPolicy = strings.TrimSpace(c.Slack.DmPolicy)
+	c.Slack.GroupPolicy = strings.TrimSpace(c.Slack.GroupPolicy)
 	c.Discord.DmPolicy = strings.TrimSpace(c.Discord.DmPolicy)
 	c.Discord.GroupPolicy = strings.TrimSpace(c.Discord.GroupPolicy)
 	c.Weixin.BaseURL = strings.TrimSpace(c.Weixin.BaseURL)
@@ -93,6 +95,8 @@ func NormalizeChannels(c *ChannelsSection) {
 	setDefault(&c.Weixin.DmPolicy, "open")
 	setDefault(&c.Telegram.DmPolicy, "allowlist")
 	setDefault(&c.Telegram.GroupPolicy, "allowlist")
+	setDefault(&c.Slack.DmPolicy, "allowlist")
+	setDefault(&c.Slack.GroupPolicy, "allowlist")
 	setDefault(&c.Discord.DmPolicy, "allowlist")
 	setDefault(&c.Discord.GroupPolicy, "allowlist")
 	setDefault(&c.Weixin.BaseURL, "https://ilinkai.weixin.qq.com")
@@ -390,11 +394,15 @@ type Discord struct {
 }
 
 type Slack struct {
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
-	InboundPath string `yaml:"inbound_path,omitempty" json:"inbound_path,omitempty"`
-	OutboundURL string `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
-	BotToken    string `yaml:"bot_token,omitempty" json:"bot_token,omitempty"`
-	Secret      string `yaml:"secret,omitempty" json:"secret,omitempty"`
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	InboundPath    string   `yaml:"inbound_path,omitempty" json:"inbound_path,omitempty"`
+	OutboundURL    string   `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
+	BotToken       string   `yaml:"bot_token,omitempty" json:"bot_token,omitempty"`
+	Secret         string   `yaml:"secret,omitempty" json:"secret,omitempty"`
+	DmPolicy       string   `yaml:"dm_policy,omitempty" json:"dm_policy,omitempty"`
+	GroupPolicy    string   `yaml:"group_policy,omitempty" json:"group_policy,omitempty"`
+	AllowFrom      []string `yaml:"allow_from,omitempty" json:"allow_from,omitempty"`
+	GroupAllowFrom []string `yaml:"group_allow_from,omitempty" json:"group_allow_from,omitempty"`
 }
 
 type WhatsApp struct {

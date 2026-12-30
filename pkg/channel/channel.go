@@ -367,6 +367,8 @@ func BuildProjectChannel(kind string, ch appcfg.ChannelsSection, stateRoot strin
 		return NewSlack(SlackConfig{
 			Enabled: ch.Slack.Enabled, InboundPath: ch.Slack.InboundPath,
 			OutboundURL: ch.Slack.OutboundURL, BotToken: ch.Slack.BotToken, Secret: ch.Slack.Secret,
+			DmPolicy: ch.Slack.DmPolicy, GroupPolicy: ch.Slack.GroupPolicy,
+			AllowFrom: ch.Slack.AllowFrom, GroupAllowFrom: ch.Slack.GroupAllowFrom,
 		})
 	case "whatsapp":
 		return NewWhatsApp(WhatsAppConfig{

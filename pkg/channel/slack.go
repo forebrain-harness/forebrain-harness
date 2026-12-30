@@ -14,21 +14,28 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 type SlackConfig struct {
-	Enabled     bool
-	InboundPath string
-	OutboundURL string
-	BotToken    string
-	Secret      string
+	Enabled        bool
+	InboundPath    string
+	OutboundURL    string
+	BotToken       string
+	Secret         string
+	DmPolicy       string
+	GroupPolicy    string
+	AllowFrom      []string
+	GroupAllowFrom []string
 }
 
 type Slack struct {
 	cfg        SlackConfig
 	bus        Bus
 	httpClient *http.Client
+	dedupMu    sync.Mutex
+	seenMsg    map[string]time.Time
 }
 
 var (
@@ -40,7 +47,56 @@ func NewSlack(cfg SlackConfig) *Slack {
 	return &Slack{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 12 * time.Second},
+		seenMsg:    map[string]time.Time{},
 	}
+}
+
+// inboundAllowed splits Slack channel_type into DM (dm_policy/allow_from) and
+// multi-member group/channel contexts (group_policy/group_allow_from). A missing
+// channel_type falls back to Slack's D-prefix DM channel id; unknown non-empty
+// types refuse. Policy checks delegate once to the shared allow helper.
+func (s *Slack) inboundAllowed(channelType, channelID, sender string) bool {
+	policy := ""
+	var allow []string
+	switch strings.TrimSpace(channelType) {
+	case "im":
+		policy, allow = s.cfg.DmPolicy, s.cfg.AllowFrom
+	case "channel", "group", "mpim":
+		policy, allow = s.cfg.GroupPolicy, s.cfg.GroupAllowFrom
+	case "":
+		if strings.HasPrefix(strings.TrimSpace(channelID), "D") {
+			policy, allow = s.cfg.DmPolicy, s.cfg.AllowFrom
+		} else {
+			policy, allow = s.cfg.GroupPolicy, s.cfg.GroupAllowFrom
+		}
+	default:
+		return false
+	}
+	return senderAllowed(policy, sender, allow)
+}
+
+func (s *Slack) acceptEvent(eventID string) bool {
+	eventID = strings.TrimSpace(eventID)
+	if eventID == "" {
+		return true
+	}
+	now := time.Now()
+	cutoff := now.Add(-5 * time.Minute)
+	s.dedupMu.Lock()
+	defer s.dedupMu.Unlock()
+	if s.seenMsg == nil {
+		s.seenMsg = map[string]time.Time{}
+	}
+	for k, ts := range s.seenMsg {
+		if ts.Before(cutoff) {
+			delete(s.seenMsg, k)
+		}
+	}
+	if _, ok := s.seenMsg[eventID]; ok {
+		return false
+	}
+	s.seenMsg[eventID] = now
+	return true
 }
 
 func (s *Slack) ID() string { return "slack" }
@@ -135,24 +191,31 @@ func (s *Slack) handleEvents(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event, _ := envelope["event"].(map[string]any)
-	if event != nil && strings.TrimSpace(slackString(event["type"])) == "message" && !slackBool(event["bot_id"] != nil) {
+	if event != nil && strings.TrimSpace(slackString(event["type"])) == "message" &&
+		!slackBool(event["bot_id"] != nil) && strings.TrimSpace(slackString(event["subtype"])) == "" {
 		channelID := strings.TrimSpace(slackString(event["channel"]))
 		text := strings.TrimSpace(slackString(event["text"]))
 		threadTS := strings.TrimSpace(slackString(event["thread_ts"]))
 		if threadTS == "" {
 			threadTS = strings.TrimSpace(slackString(event["ts"]))
 		}
-		if channelID != "" && text != "" && s.bus != nil {
-			sessionID := channelID
-			if threadTS != "" {
-				sessionID = channelID + ":" + threadTS
+		eventID := strings.TrimSpace(slackString(envelope["event_id"]))
+		sender := strings.TrimSpace(slackString(event["user"]))
+		if channelID != "" && text != "" && s.acceptEvent(eventID) {
+			if !s.inboundAllowed(slackString(event["channel_type"]), channelID, sender) {
+				slog.Warn("slack inbound from a sender the allowlist refuses", "user", sender, "channel", channelID)
+			} else if s.bus != nil {
+				sessionID := channelID
+				if threadTS != "" {
+					sessionID = channelID + ":" + threadTS
+				}
+				_ = s.bus.PublishInbound(r.Context(), Inbound{
+					ChannelID: "slack",
+					SessionID: sessionID,
+					Text:      text,
+					Raw:       envelope,
+				})
 			}
-			_ = s.bus.PublishInbound(r.Context(), Inbound{
-				ChannelID: "slack",
-				SessionID: sessionID,
-				Text:      text,
-				Raw:       envelope,
-			})
 		}
 	}
 	rw.Header().Set("Content-Type", "application/json")

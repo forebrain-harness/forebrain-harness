@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
 )
 
@@ -168,17 +169,17 @@ func TestSlackDeliverOutbound(t *testing.T) {
 func TestSlackHandleEvents(t *testing.T) {
 	secret := "secret"
 	at := time.Unix(1000, 0)
-	body := `{"event":{"type":"message","channel":"C1","text":" hi ","ts":"111.1"}}`
+	body := `{"event":{"type":"message","channel":"C1","channel_type":"channel","text":" hi ","ts":"111.1","user":"U1"}}`
 	signed := signSlackBody(t, body, secret, at)
 	badJSON := "{"
 	badJSONSigned := signSlackBody(t, badJSON, secret, at)
 	challenge := `{"type":"url_verification","challenge":"abc"}`
 	challengeSigned := signSlackBody(t, challenge, secret, at)
-	threadBody := `{"event":{"type":"message","channel":"C1","text":"hi","thread_ts":"222.2"}}`
+	threadBody := `{"event":{"type":"message","channel":"C1","channel_type":"channel","text":"hi","thread_ts":"222.2","user":"U1"}}`
 	threadSigned := signSlackBody(t, threadBody, secret, at)
 	botBody := `{"event":{"type":"message","channel":"C1","text":"hi","bot_id":"B1"}}`
 	botSigned := signSlackBody(t, botBody, secret, at)
-	valid := SlackConfig{Enabled: true, Secret: secret}
+	valid := SlackConfig{Enabled: true, Secret: secret, DmPolicy: "allowlist", GroupPolicy: "allowlist", AllowFrom: []string{"U1"}, GroupAllowFrom: []string{"U1"}}
 	tests := []struct {
 		name       string
 		cfg        SlackConfig
@@ -334,4 +335,301 @@ type slackErrReader struct{}
 
 func (slackErrReader) Read([]byte) (int, error) {
 	return 0, errors.New("read failed")
+}
+
+func postSlackEvent(t *testing.T, s *Slack, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/slack", strings.NewReader(body))
+	for k, v := range signSlackBody(t, body, "secret", time.Unix(1000, 0)) {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	withSlackNow(t, time.Unix(1000, 0), func() {
+		s.handleEvents(rr, req)
+	})
+	return rr
+}
+
+func slackMsgBody(eventID, channel, channelType, user, extra string) string {
+	ev := `{"type":"message","channel":"` + channel + `","text":"hi","ts":"111.1"`
+	if channelType != "" {
+		ev += `,"channel_type":"` + channelType + `"`
+	}
+	if user != "" {
+		ev += `,"user":"` + user + `"`
+	}
+	if extra != "" {
+		ev += extra
+	}
+	env := `{"event":` + ev + `}`
+	if eventID != "" {
+		env += `,"event_id":"` + eventID + `"`
+	}
+	return env + `}`
+}
+
+func TestSlackInboundPolicyAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  SlackConfig
+		body string
+		want int
+	}{
+		{
+			name: "listed group sender admitted",
+			cfg:  SlackConfig{Enabled: true, Secret: "secret", GroupPolicy: "allowlist", GroupAllowFrom: []string{"U1"}},
+			body: slackMsgBody("EvA1", "C1", "channel", "U1", ""), want: 1,
+		},
+		{
+			name: "listed dm sender admitted",
+			cfg:  SlackConfig{Enabled: true, Secret: "secret", DmPolicy: "allowlist", AllowFrom: []string{"U1"}},
+			body: slackMsgBody("EvA2", "D1", "im", "U1", ""), want: 1,
+		},
+		{
+			name: "unlisted group sender refused with 200",
+			cfg:  SlackConfig{Enabled: true, Secret: "secret", GroupPolicy: "allowlist", GroupAllowFrom: []string{"U1"}},
+			body: slackMsgBody("EvA3", "C1", "channel", "U2", ""), want: 0,
+		},
+		{
+			name: "unlisted dm sender refused with 200",
+			cfg:  SlackConfig{Enabled: true, Secret: "secret", DmPolicy: "allowlist", AllowFrom: []string{"U1"}},
+			body: slackMsgBody("EvA4", "D1", "im", "U2", ""), want: 0,
+		},
+		{
+			name: "empty allowlist refuses everyone",
+			cfg:  SlackConfig{Enabled: true, Secret: "secret", DmPolicy: "allowlist", GroupPolicy: "allowlist"},
+			body: slackMsgBody("EvA5", "C1", "channel", "U1", ""), want: 0,
+		},
+		{
+			name: "empty policy refuses even with allowlist",
+			cfg:  SlackConfig{Enabled: true, Secret: "secret", GroupAllowFrom: []string{"U1"}},
+			body: slackMsgBody("EvA6", "C1", "channel", "U1", ""), want: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus := &slackBus{}
+			s := NewSlack(tc.cfg)
+			s.bus = bus
+			rr := postSlackEvent(t, s, tc.body)
+			if rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` || len(bus.events) != tc.want {
+				t.Fatalf("code=%d body=%q events=%d, want 200 {\"ok\":true} events=%d", rr.Code, rr.Body.String(), len(bus.events), tc.want)
+			}
+		})
+	}
+
+	t.Run("normalize defaults and slack fields", func(t *testing.T) {
+		var sec appcfg.ChannelsSection
+		appcfg.NormalizeChannels(&sec)
+		if sec.Slack.DmPolicy != "allowlist" || sec.Slack.GroupPolicy != "allowlist" {
+			t.Fatalf("default slack policies=%q/%q, want allowlist/allowlist", sec.Slack.DmPolicy, sec.Slack.GroupPolicy)
+		}
+		explicit := appcfg.ChannelsSection{Slack: appcfg.Slack{DmPolicy: " open ", GroupPolicy: " allowlist "}}
+		appcfg.NormalizeChannels(&explicit)
+		if explicit.Slack.DmPolicy != "open" || explicit.Slack.GroupPolicy != "allowlist" {
+			t.Fatalf("trimmed explicit slack policies=%q/%q", explicit.Slack.DmPolicy, explicit.Slack.GroupPolicy)
+		}
+		fields := appcfg.ChannelKindFields("slack")
+		for _, key := range []string{"dm_policy", "group_policy", "allow_from", "group_allow_from"} {
+			if _, ok := fields[key]; !ok {
+				t.Fatalf("ChannelKindFields(slack) missing %q: %#v", key, fields)
+			}
+		}
+		t.Setenv("FOREBRAIN_TEST_570_SLACK_GROUP_POLICY", "allowlist")
+		parsed, err := appcfg.ParseChannelsSectionJSON(`{"slack":{"enabled":true,"group_policy":"${FOREBRAIN_TEST_570_SLACK_GROUP_POLICY}","allow_from":["U1"],"group_allow_from":["U2"]}}`)
+		if err != nil {
+			t.Fatalf("parse slack json: %v", err)
+		}
+		if parsed.Slack.DmPolicy != "allowlist" || parsed.Slack.GroupPolicy != "allowlist" ||
+			len(parsed.Slack.AllowFrom) != 1 || parsed.Slack.AllowFrom[0] != "U1" ||
+			len(parsed.Slack.GroupAllowFrom) != 1 || parsed.Slack.GroupAllowFrom[0] != "U2" {
+			t.Fatalf("parsed slack config=%+v", parsed.Slack)
+		}
+	})
+}
+
+func TestSlackInboundPolicyOpenAndEmptySender(t *testing.T) {
+	t.Run("open admits identified senders", func(t *testing.T) {
+		bus := &slackBus{}
+		s := NewSlack(SlackConfig{Enabled: true, Secret: "secret", DmPolicy: "open", GroupPolicy: "open"})
+		s.bus = bus
+		for _, body := range []string{
+			slackMsgBody("EvOpen1", "C1", "channel", "U2", ""),
+			slackMsgBody("EvOpen2", "D1", "im", "U9", ""),
+		} {
+			if rr := postSlackEvent(t, s, body); rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` {
+				t.Fatalf("open ack code=%d body=%q", rr.Code, rr.Body.String())
+			}
+		}
+		if len(bus.events) != 2 {
+			t.Fatalf("open published %d events, want 2", len(bus.events))
+		}
+	})
+
+	t.Run("empty or whitespace sender refused under open", func(t *testing.T) {
+		bus := &slackBus{}
+		s := NewSlack(SlackConfig{Enabled: true, Secret: "secret", DmPolicy: "open", GroupPolicy: "open"})
+		s.bus = bus
+		for _, body := range []string{
+			slackMsgBody("EvOpen3", "C1", "channel", "", ""),
+			slackMsgBody("EvOpen4", "D1", "im", "   ", ""),
+		} {
+			if rr := postSlackEvent(t, s, body); rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` {
+				t.Fatalf("empty sender ack code=%d body=%q", rr.Code, rr.Body.String())
+			}
+		}
+		if len(bus.events) != 0 {
+			t.Fatalf("empty sender published %d events, want 0: %+v", len(bus.events), bus.events)
+		}
+	})
+}
+
+func TestSlackInboundDedup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bodies []string
+		want   int
+	}{
+		{
+			name: "same event_id twice publishes once",
+			bodies: []string{
+				slackMsgBody("EvDup", "C1", "channel", "U1", ""),
+				slackMsgBody("EvDup", "C1", "channel", "U1", ""),
+			},
+			want: 1,
+		},
+		{
+			name: "empty event_id not deduplicated",
+			bodies: []string{
+				slackMsgBody("", "C1", "channel", "U1", ""),
+				slackMsgBody("", "C1", "channel", "U1", ""),
+			},
+			want: 2,
+		},
+		{
+			name: "distinct event_ids both publish",
+			bodies: []string{
+				slackMsgBody("EvDedupA", "C1", "channel", "U1", ""),
+				slackMsgBody("EvDedupB", "C1", "channel", "U1", ""),
+			},
+			want: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus := &slackBus{}
+			s := NewSlack(SlackConfig{
+				Enabled: true, Secret: "secret",
+				GroupPolicy: "allowlist", GroupAllowFrom: []string{"U1"},
+			})
+			s.bus = bus
+			for _, body := range tc.bodies {
+				rr := postSlackEvent(t, s, body)
+				if rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` {
+					t.Fatalf("dedup ack code=%d body=%q, want 200 {\"ok\":true}", rr.Code, rr.Body.String())
+				}
+			}
+			if len(bus.events) != tc.want {
+				t.Fatalf("published %d events, want %d: %+v", len(bus.events), tc.want, bus.events)
+			}
+		})
+	}
+}
+
+func TestSlackInboundPolicyScopeAndSubtypes(t *testing.T) {
+	base := SlackConfig{
+		Enabled: true, Secret: "secret",
+		DmPolicy: "open", GroupPolicy: "allowlist",
+		GroupAllowFrom: []string{"U2"},
+	}
+	for _, tc := range []struct {
+		name string
+		mut  func(*SlackConfig)
+		body string
+		want int
+	}{
+		{
+			name: "dm_policy open does not open public channel",
+			body: slackMsgBody("EvS1", "C1", "channel", "U1", ""), want: 0,
+		},
+		{
+			name: "dm_policy open admits im channel_type",
+			body: slackMsgBody("EvS2", "D1", "im", "U1", ""), want: 1,
+		},
+		{
+			name: "empty channel_type D-prefix uses dm policy",
+			body: slackMsgBody("EvS3", "D123", "", "U1", ""), want: 1,
+		},
+		{
+			name: "empty channel_type non-D uses group policy",
+			body: slackMsgBody("EvS4", "C123", "", "U1", ""), want: 0,
+		},
+		{
+			name: "group channel_type uses group allowlist",
+			body: slackMsgBody("EvS5", "G1", "group", "U2", ""), want: 1,
+		},
+		{
+			name: "mpim channel_type uses group allowlist",
+			body: slackMsgBody("EvS6", "G2", "mpim", "U1", ""), want: 0,
+		},
+		{
+			name: "group_policy open admits channel sender",
+			mut:  func(c *SlackConfig) { c.GroupPolicy = "open" },
+			body: slackMsgBody("EvS7", "C1", "channel", "U1", ""), want: 1,
+		},
+		{
+			name: "unknown channel_type weird refused under open",
+			mut:  func(c *SlackConfig) { c.GroupPolicy = "open" },
+			body: slackMsgBody("EvS8", "C1", "weird", "U1", ""), want: 0,
+		},
+		{
+			name: "subtype channel_join skipped for allowed user",
+			mut:  func(c *SlackConfig) { c.GroupPolicy = "open" },
+			body: slackMsgBody("EvS9", "C1", "channel", "U1", `,"subtype":"channel_join"`), want: 0,
+		},
+		{
+			name: "subtype file_share skipped",
+			mut:  func(c *SlackConfig) { c.GroupPolicy = "open" },
+			body: slackMsgBody("EvS10", "C1", "channel", "U1", `,"subtype":"file_share"`), want: 0,
+		},
+		{
+			name: "bot_id still skipped",
+			mut:  func(c *SlackConfig) { c.GroupPolicy = "open" },
+			body: slackMsgBody("EvS11", "C1", "channel", "U1", `,"bot_id":"B1"`), want: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			if tc.mut != nil {
+				tc.mut(&cfg)
+			}
+			bus := &slackBus{}
+			s := NewSlack(cfg)
+			s.bus = bus
+			rr := postSlackEvent(t, s, tc.body)
+			if rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` || len(bus.events) != tc.want {
+				t.Fatalf("code=%d body=%q events=%d, want 200 {\"ok\":true} events=%d", rr.Code, rr.Body.String(), len(bus.events), tc.want)
+			}
+		})
+	}
+
+	t.Run("build project channel wires slack policies", func(t *testing.T) {
+		sec := slackPolicySection()
+		handler := BuildProjectChannel("slack", sec, t.TempDir())
+		built, ok := handler.(*Slack)
+		if !ok || built == nil {
+			t.Fatalf("BuildProjectChannel(slack) returned %T, want *Slack", handler)
+		}
+		if built.cfg.DmPolicy != "open" || built.cfg.GroupPolicy != "allowlist" ||
+			len(built.cfg.AllowFrom) != 1 || built.cfg.AllowFrom[0] != "U9" ||
+			len(built.cfg.GroupAllowFrom) != 1 || built.cfg.GroupAllowFrom[0] != "U2" {
+			t.Fatalf("built SlackConfig policies/lists not wired: %+v", built.cfg)
+		}
+	})
+}
+
+func slackPolicySection() appcfg.ChannelsSection {
+	return appcfg.ChannelsSection{Slack: appcfg.Slack{
+		Enabled: true, Secret: "secret",
+		DmPolicy: "open", GroupPolicy: "allowlist",
+		AllowFrom: []string{"U9"}, GroupAllowFrom: []string{"U2"},
+	}}
 }
