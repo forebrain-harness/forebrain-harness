@@ -678,26 +678,51 @@ func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, 
 		return nil, nil, err
 	}
 	agent := agentOfRole(node.role)
-	// One parse per row: a tool result is normally a later row than the call
-	// that asked for it, so the results are gathered first and the assistant
-	// rows wait in their parsed form for them.
-	results := make(map[string]string, len(rows)/2)
+	// The collector reads a narrow slice of each row: an assistant row's tool
+	// calls and memory citation, and the results of the calls that can carry
+	// memory evidence. Decoding only that — never state.ParseMessage's full
+	// projection, and never a tool result no memory-aware call asked for —
+	// keeps a large transcript tree inside the read's deadline.
 	assistants := make([]recalledAssistant, 0, len(rows)/2)
+	wanted := make(map[string]bool)
 	for _, row := range rows {
-		parsed, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if strings.ToLower(strings.TrimSpace(row.Role)) != llm.RoleAssistant {
+			continue
+		}
+		calls, citation, ok := parseRecallAssistantParts(row.PartsJSON)
 		if !ok {
 			continue
 		}
-		switch strings.TrimSpace(parsed.Role) {
-		case llm.RoleTool:
-			if strings.TrimSpace(parsed.ToolCallID) == "" {
+		assistants = append(assistants, recalledAssistant{
+			message: llm.Message{Role: llm.RoleAssistant, ToolCalls: calls, MemoryCitation: citation},
+			at:      row.CreatedAt,
+		})
+		for _, call := range calls {
+			id := strings.TrimSpace(call.ID)
+			if id == "" || wanted[id] {
 				continue
 			}
-			if text := parsed.TextContent(); text != "" {
-				results[parsed.ToolCallID] = text
+			if c.callReadsResult(ctx, node, projectKey, call, cwds) {
+				wanted[id] = true
 			}
-		case llm.RoleAssistant:
-			assistants = append(assistants, recalledAssistant{message: parsed, at: row.CreatedAt})
+		}
+	}
+	// A tool result is normally a later row than the call that asked for it,
+	// so the results are gathered after the assistant pass has named the calls
+	// whose results the collector reads.
+	results := make(map[string]string, len(wanted))
+	if len(wanted) > 0 {
+		for _, row := range rows {
+			if strings.ToLower(strings.TrimSpace(row.Role)) != llm.RoleTool {
+				continue
+			}
+			id, ok := recallToolCallID(row.PartsJSON)
+			if !ok || !wanted[id] {
+				continue
+			}
+			if text := recallToolText(row.Content, row.PartsJSON); text != "" {
+				results[id] = text
+			}
 		}
 	}
 	var citations []citationSeed
@@ -710,12 +735,250 @@ func (c *RecallCollector) collectSession(ctx context.Context, node sessionNode, 
 	return records, citations, nil
 }
 
+// callReadsResult reports whether a persisted tool call's result is one
+// recordOfToolCall will read: a memories_* call always is, a read_file only
+// when its path resolves into a memory root, and a shell only when its command
+// is a grep whose shown hits the collector parses.
+func (c *RecallCollector) callReadsResult(ctx context.Context, node sessionNode, projectKey string, call llm.ToolCall, cwds map[string]*sessionDir) bool {
+	switch strings.TrimSpace(call.Function.Name) {
+	case "memories_read", "memories_search":
+		return true
+	case "read_file":
+		_, _, ok := c.resolveFileToolPath(ctx, node, projectKey, readArgPath(call.Function.Arguments), cwds)
+		return ok
+	case "shell":
+		return shellGrepCommand(call.Function.Arguments)
+	default:
+		return false
+	}
+}
+
 // recalledAssistant is one assistant row kept between the collector's two
 // passes: the parsed message (its tool calls and memory citation) and the
 // instant the row was written.
 type recalledAssistant struct {
 	message llm.Message
 	at      int64
+}
+
+// recallAssistantPart is the typed shape of the assistant parts the collector
+// reads: tool_calls, memory_citation and a compaction marker. It leaves out
+// text, reasoning carry and tool-display parts, whose decode is what made
+// state.ParseMessage cost seconds across a large transcript tree.
+type recallAssistantPart struct {
+	Type             string `json:"type"`
+	EncryptedContent string `json:"encrypted_content"`
+	ToolCalls        []struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+	Entries    []llm.MemoryCitationEntry `json:"entries"`
+	RolloutIDs []string                  `json:"rollout_ids"`
+}
+
+// recallToolMetaPart is the typed shape of the tool parts needed to decide
+// whether a tool row's result is one the collector reads. Text and display
+// facts are left out, so an unread result is never decoded.
+type recallToolMetaPart struct {
+	Type             string `json:"type"`
+	ToolCallID       string `json:"tool_call_id"`
+	EncryptedContent string `json:"encrypted_content"`
+}
+
+type recallToolTextPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	Label    string `json:"label"`
+	FileID   string `json:"file_id"`
+	MimeType string `json:"mime_type"`
+	Source   struct {
+		Type      string `json:"type"`
+		URL       string `json:"url"`
+		Data      string `json:"data"`
+		MediaType string `json:"media_type"`
+	} `json:"source"`
+}
+
+// parseRecallAssistantParts reads the evidence the collector uses from one
+// assistant row: its tool calls and memory citation, matching what
+// state.ParseMessage produces for the same row. ok is false for a compaction
+// row (which ParseMessage reports with an empty role and the collector skips).
+// A parts blob the typed shape cannot decode falls back to state.ParseMessage
+// so an exotic row keeps the exact behavior.
+func parseRecallAssistantParts(partsJSON string) (calls []llm.ToolCall, citation *llm.MemoryCitation, ok bool) {
+	raw := strings.TrimSpace(partsJSON)
+	if raw == "" || raw == "[]" {
+		return nil, nil, true
+	}
+	var parts []recallAssistantPart
+	if err := json.Unmarshal([]byte(raw), &parts); err != nil {
+		parsed, ok := parseRecallMessageFallback(llm.RoleAssistant, "", partsJSON)
+		if !ok {
+			return nil, nil, false
+		}
+		return parsed.ToolCalls, parsed.MemoryCitation, true
+	}
+	compactionChecked, citationSeen := false, false
+	for _, part := range parts {
+		typ := strings.TrimSpace(part.Type)
+		// state.ParseMessage checks compaction before the role switch and
+		// stops at the first compaction-type part, so the check follows the
+		// same first-part rule.
+		if !compactionChecked && (typ == state.PartTypeCompaction || typ == "compaction_summary") {
+			compactionChecked = true
+			if strings.TrimSpace(part.EncryptedContent) != "" {
+				return nil, nil, false
+			}
+			continue
+		}
+		switch typ {
+		case state.PartTypeToolCalls:
+			for _, rawCall := range part.ToolCalls {
+				name := strings.TrimSpace(rawCall.Function.Name)
+				if name == "" {
+					continue
+				}
+				callType := strings.TrimSpace(rawCall.Type)
+				if callType == "" {
+					callType = llm.ToolTypeFunction
+				}
+				calls = append(calls, llm.ToolCall{
+					ID:   strings.TrimSpace(rawCall.ID),
+					Type: callType,
+					Function: llm.FunctionCall{
+						Name:      name,
+						Arguments: strings.TrimSpace(rawCall.Function.Arguments),
+					},
+				})
+			}
+		case state.PartTypeMemoryCitation:
+			if !citationSeen {
+				citationSeen = true
+				if len(part.Entries) > 0 || len(part.RolloutIDs) > 0 {
+					citation = &llm.MemoryCitation{Entries: part.Entries, RolloutIDs: part.RolloutIDs}
+				}
+			}
+		}
+	}
+	return calls, citation, true
+}
+
+// parseRecallMessageFallback decodes one row through state.ParseMessage for an
+// exotic parts blob the typed recall shapes cannot decode. Normal rows never
+// take this path; it exists so such rows keep the exact behavior.
+func parseRecallMessageFallback(role, content, partsJSON string) (llm.Message, bool) {
+	parsed, ok := state.ParseMessage(role, content, partsJSON)
+	if !ok || strings.TrimSpace(parsed.Role) == "" {
+		return llm.Message{}, false
+	}
+	return parsed, true
+}
+
+// recallToolCallID returns the call id a tool row answers. ok is false for a
+// row the collector skips: a compaction row (ParseMessage gives it an empty
+// role) or parts carrying no tool_call_id. A tool row's text and display parts
+// are not decoded.
+func recallToolCallID(partsJSON string) (string, bool) {
+	raw := strings.TrimSpace(partsJSON)
+	if raw == "" || raw == "[]" {
+		return "", false
+	}
+	var parts []recallToolMetaPart
+	if err := json.Unmarshal([]byte(raw), &parts); err != nil {
+		parsed, ok := parseRecallMessageFallback(llm.RoleTool, "", partsJSON)
+		if !ok {
+			return "", false
+		}
+		return strings.TrimSpace(parsed.ToolCallID), true
+	}
+	compactionChecked, id := false, ""
+	for _, part := range parts {
+		typ := strings.TrimSpace(part.Type)
+		if !compactionChecked && (typ == state.PartTypeCompaction || typ == "compaction_summary") {
+			compactionChecked = true
+			if strings.TrimSpace(part.EncryptedContent) != "" {
+				return "", false
+			}
+			continue
+		}
+		if typ == state.PartTypeToolResultMeta {
+			id = strings.TrimSpace(part.ToolCallID)
+		}
+	}
+	if id == "" {
+		return "", false
+	}
+	return id, true
+}
+
+// recallToolText extracts a tool row's visible text the way state.ParseMessage's
+// ToolResultMessage does: its non-empty text parts joined by newlines, falling
+// back to the row's stored content when the parts blob is empty, unreadable or
+// carries no text.
+func recallToolText(content, partsJSON string) string {
+	fallback := func() string {
+		if strings.TrimSpace(content) != "" {
+			return content
+		}
+		return ""
+	}
+	raw := strings.TrimSpace(partsJSON)
+	if raw == "" || raw == "[]" {
+		return fallback()
+	}
+	var parts []recallToolTextPart
+	if err := json.Unmarshal([]byte(raw), &parts); err != nil {
+		if parsed, ok := parseRecallMessageFallback(llm.RoleTool, content, partsJSON); ok {
+			return parsed.TextContent()
+		}
+		return fallback()
+	}
+	// Mirror ParseMessageParts' content construction: text, image and file
+	// reference parts all count as visible content (so any of them suppresses
+	// the fallback to stored content), while TextContent only keeps the text.
+	var texts []string
+	hasContent := false
+	for _, part := range parts {
+		switch typ := strings.TrimSpace(part.Type); typ {
+		case "text":
+			if strings.TrimSpace(part.Text) != "" {
+				hasContent = true
+				texts = append(texts, part.Text)
+			}
+		case "image":
+			switch strings.TrimSpace(part.Source.Type) {
+			case "url":
+				if strings.TrimSpace(part.Source.URL) != "" {
+					hasContent = true
+				}
+			case "base64":
+				if strings.TrimSpace(part.Source.Data) != "" || strings.TrimSpace(part.Source.MediaType) != "" {
+					hasContent = true
+				}
+			}
+		case state.PartTypeFileReference:
+			label := strings.TrimSpace(part.Label)
+			text := label
+			if text == "" {
+				text = strings.TrimSpace(part.FileID)
+			}
+			if mimeType := strings.TrimSpace(part.MimeType); mimeType != "" {
+				text = strings.TrimSpace(text + " (" + mimeType + ")")
+			}
+			if text != "" {
+				hasContent = true
+				texts = append(texts, "[attachment] "+text)
+			}
+		}
+	}
+	if !hasContent {
+		return fallback()
+	}
+	return strings.Join(texts, "\n")
 }
 
 // collectManifests reads the session's frozen instruction manifests and turns
@@ -957,10 +1220,7 @@ func (c *RecallCollector) recordFileRead(ctx context.Context, node sessionNode, 
 // stdout; every shown hit of one file lands in that entry's snapshot under the
 // line number it was shown at, so a citation into any grepped line resolves.
 func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode, projectKey string, agent, args, result string, at int64, cwds map[string]*sessionDir) []recalledSeed {
-	var input struct {
-		Command string `json:"command"`
-	}
-	if err := json.Unmarshal([]byte(args), &input); err != nil || !LooksLikeGrepCommand(input.Command) {
+	if !shellGrepCommand(args) {
 		return nil
 	}
 	output, ok := shellGrepOutput(result)
@@ -1029,6 +1289,18 @@ func (c *RecallCollector) recordShellGrep(ctx context.Context, node sessionNode,
 		})
 	}
 	return records
+}
+
+// shellGrepCommand reports whether a persisted shell call is a grep whose
+// shown hits the collector parses, false for every other command.
+func shellGrepCommand(args string) bool {
+	var input struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(args), &input); err != nil {
+		return false
+	}
+	return LooksLikeGrepCommand(input.Command)
 }
 
 // shellGrepOutput unwraps the shell tool's persisted JSON envelope and returns

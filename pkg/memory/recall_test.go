@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -2166,5 +2167,72 @@ func TestMemoryRecallFullReadSnapshotMatchesFileLines(t *testing.T) {
 	lines := recall.Recalled[0].Snapshot.Lines
 	if len(lines) != 2 || lines[0].Number != 1 || lines[0].Text != "one" || lines[1].Number != 2 || lines[1].Text != "two" {
 		t.Fatalf("snapshot = %+v", lines)
+	}
+}
+
+// TestRecallEvidenceParsingMatchesParseMessage pins the collector's narrow row
+// projection against the full decoder it replaced: assistant tool calls and
+// memory citations, tool call ids, visible text and compaction rows must all
+// agree with state.ParseMessage, so the fast path cannot drift from the
+// persisted wire format.
+func TestRecallEvidenceParsingMatchesParseMessage(t *testing.T) {
+	assistantParts := []string{
+		`[]`,
+		`[{"type":"text","text":"answer"},{"type":"tool_calls","tool_calls":[{"id":" c1 ","type":"","function":{"name":"memories_read","arguments":"{\"path\":\"MEMORY.md\"}"}}]}]`,
+		`[{"type":"tool_calls","tool_calls":[{"id":"c1","function":{"name":"","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"read_file","arguments":"  {\"file_path\":\"/x\"}  "}}]}]`,
+		`[{"type":"text","text":"x"},{"type":"memory_citation","entries":[{"path":"MEMORY.md","line_start":2,"line_end":3,"note":"n"}],"rollout_ids":["r1"]}]`,
+		`[{"type":"memory_citation","entries":[],"rollout_ids":[]},{"type":"memory_citation","entries":[{"path":"late.md","line_start":1,"line_end":1}]}]`,
+		`[{"type":"compaction","encrypted_content":"cipher"},{"type":"tool_calls","tool_calls":[{"id":"c1","function":{"name":"memories_read","arguments":"{}"}}]}]`,
+		`[{"type":"compaction","encrypted_content":""},{"type":"tool_calls","tool_calls":[{"id":"c1","function":{"name":"memories_read","arguments":"{}"}}]}]`,
+		`[{"type":"text","text":"broken"},{"type":"memory_citation","entries":"not-an-array"}]`,
+	}
+	for _, parts := range assistantParts {
+		parsed, parsedOK := state.ParseMessage(llm.RoleAssistant, "fallback", parts)
+		wantOK := parsedOK && strings.TrimSpace(parsed.Role) != ""
+		calls, citation, gotOK := parseRecallAssistantParts(parts)
+		if gotOK != wantOK {
+			t.Fatalf("assistant %s: ok = %v, ParseMessage ok = %v", parts, gotOK, wantOK)
+		}
+		if !gotOK {
+			continue
+		}
+		if len(calls) != len(parsed.ToolCalls) || (len(calls) > 0 && !reflect.DeepEqual(calls, parsed.ToolCalls)) {
+			t.Fatalf("assistant %s: calls = %+v, ParseMessage calls = %+v", parts, calls, parsed.ToolCalls)
+		}
+		if (citation == nil) != (parsed.MemoryCitation == nil) ||
+			(citation != nil && !reflect.DeepEqual(*citation, *parsed.MemoryCitation)) {
+			t.Fatalf("assistant %s: citation = %+v, ParseMessage citation = %+v", parts, citation, parsed.MemoryCitation)
+		}
+	}
+
+	toolCases := []struct{ content, parts string }{
+		{"fallback text", ""},
+		{"fallback text", "[]"},
+		{"fallback text", "not json"},
+		{"fallback text", `[{"type":"text","text":"  one  "},{"type":"image","source":{"type":"url","url":"u"}},{"type":"text","text":"two"}]`},
+		{"", `[{"type":"text","text":"only"},{"type":"tool_result_meta","tool_call_id":"  c1  "}]`},
+		{"fallback", `[{"type":"tool_result_meta","tool_call_id":""}]`},
+		{"fallback", `[{"type":"compaction","encrypted_content":"x"},{"type":"tool_result_meta","tool_call_id":"c1"}]`},
+		{"fallback", `[{"type":"tool_result_meta","tool_call_id":"c1"},{"type":"image","source":{"type":"url","url":"u"}}]`},
+		{"fallback", `[{"type":"tool_result_meta","tool_call_id":"c1"},{"type":"file_reference","file_id":"f1","label":"notes.md","mime_type":"text/markdown"}]`},
+		{"fallback", `[{"type":"tool_result_meta","tool_call_id":"c1"},{"type":"image","source":{"type":"base64","data":"","media_type":""}}]`},
+		{"fallback", `[{"type":"text","text":"ok"},{"type":"image","source":"oops"},{"type":"tool_result_meta","tool_call_id":"c1"}]`},
+	}
+	for _, tc := range toolCases {
+		parsed, parsedOK := state.ParseMessage(llm.RoleTool, tc.content, tc.parts)
+		wantOK := parsedOK && strings.TrimSpace(parsed.Role) != ""
+		id, gotOK := recallToolCallID(tc.parts)
+		if gotOK != wantOK {
+			t.Fatalf("tool %s: ok = %v, ParseMessage ok = %v", tc.parts, gotOK, wantOK)
+		}
+		if !wantOK {
+			continue
+		}
+		if want := strings.TrimSpace(parsed.ToolCallID); id != want {
+			t.Fatalf("tool %s: id = %q, ParseMessage id = %q", tc.parts, id, want)
+		}
+		if got, want := recallToolText(tc.content, tc.parts), parsed.TextContent(); got != want {
+			t.Fatalf("tool %s: text = %q, ParseMessage text = %q", tc.parts, got, want)
+		}
 	}
 }
