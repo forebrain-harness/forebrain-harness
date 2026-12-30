@@ -247,7 +247,12 @@ func (s *Server) handleWorkspaceFileWrite(w http.ResponseWriter, r *http.Request
 		writeWorkspacePathError(w, redirectErr)
 		return
 	}
+	mode := os.FileMode(0o644)
 	if info, statErr := os.Lstat(target); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			http.Error(w, "path is a symbolic link", http.StatusBadRequest)
+			return
+		}
 		if create {
 			http.Error(w, "file already exists", http.StatusConflict)
 			return
@@ -256,6 +261,7 @@ func (s *Server) handleWorkspaceFileWrite(w http.ResponseWriter, r *http.Request
 			http.Error(w, "not a file", http.StatusBadRequest)
 			return
 		}
+		mode = info.Mode().Perm()
 	} else if !os.IsNotExist(statErr) {
 		http.Error(w, statErr.Error(), http.StatusInternalServerError)
 		return
@@ -264,11 +270,35 @@ func (s *Server) handleWorkspaceFileWrite(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := os.WriteFile(target, []byte(body.Content), 0o644); err != nil {
+	if err := writeWorkspaceFileAtomic(target, []byte(body.Content), mode); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "path": rel})
+}
+
+// writeWorkspaceFileAtomic writes content to a temporary file beside target and
+// renames it over target, so an overwrite never writes through a symlink (nor
+// through a hard link's shared inode) and never leaves a half-written file.
+func writeWorkspaceFileAtomic(target string, content []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".workspace-write-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, target)
 }
 
 // handleWorkspaceRename answers POST /api/workspace/rename: it renames a file

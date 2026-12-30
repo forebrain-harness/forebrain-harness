@@ -78,6 +78,16 @@ func TestResolveWithinRoots_BlocksSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestResolveWithinRoots_BlocksDanglingSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	link := filepath.Join(root, "dangling.txt")
+	testkit.SymlinkOrSkip(t, filepath.Join(outside, "missing.txt"), link)
+	if _, err := ResolveWithinRoots(link, []string{root}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("dangling symlink ResolveWithinRoots err = %v, want ErrPathNotAllowed", err)
+	}
+}
+
 func TestResolveWithinRoots_AllowsSymlinkInsideRoot(t *testing.T) {
 	root := t.TempDir()
 	targetDir := filepath.Join(root, "real")

@@ -71,12 +71,13 @@ func ResolveWithinRoots(p string, roots []string) (string, error) {
 	if !isWithinRoots(abs, roots) {
 		return "", ErrPathNotAllowed
 	}
-	// For existing paths, enforce realpath stays in allowed roots.
-	if st, err := os.Stat(abs); err == nil {
+	// For existing paths (including symlinks themselves), enforce realpath stays in allowed roots.
+	if st, err := os.Lstat(abs); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			resolved, rerr := filepath.EvalSymlinks(abs)
 			if rerr != nil {
-				return "", rerr
+				// A dangling link's target cannot be proven inside allowed roots.
+				return "", ErrPathNotAllowed
 			}
 			if !isWithinRoots(filepath.Clean(resolved), roots) {
 				return "", ErrPathNotAllowed

@@ -374,6 +374,48 @@ func TestWorkspaceFileWriteRefusesTrailingJSON(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(root, "notes", "two.md"))
 }
 
+func TestWorkspaceFileWriteRefusesSymlinks(t *testing.T) {
+	put := func(t *testing.T, s *Server, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.handleWorkspaceFileWrite(rec, writeReq(t, http.MethodPut, "/api/workspace/file?session_id=S1", body))
+		return rec
+	}
+
+	t.Run("dangling symlink to outside root is refused", func(t *testing.T) {
+		s, root := workspaceWriteServer(t)
+		outside := t.TempDir()
+		evil := filepath.Join(outside, "evil.txt")
+		testkit.SymlinkOrSkip(t, evil, filepath.Join(root, "link.txt"))
+		rec := put(t, s, map[string]any{"path": "link.txt", "content": "pwned"})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.NoFileExists(t, evil)
+	})
+
+	t.Run("symlink to inside-root file is refused", func(t *testing.T) {
+		s, root := workspaceWriteServer(t)
+		testkit.SymlinkOrSkip(t, filepath.Join(root, "notes", "seed.md"), filepath.Join(root, "alias.md"))
+		rec := put(t, s, map[string]any{"path": "alias.md", "content": "changed"})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		raw, err := os.ReadFile(filepath.Join(root, "notes", "seed.md"))
+		require.NoError(t, err)
+		require.Equal(t, "seed", string(raw))
+	})
+
+	t.Run("regular create overwrite and conflict unchanged", func(t *testing.T) {
+		s, root := workspaceWriteServer(t)
+		rec := put(t, s, map[string]any{"path": "notes/new.md", "content": "v1", "create": true})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		rec = put(t, s, map[string]any{"path": "notes/new.md", "content": "v2"})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		raw, err := os.ReadFile(filepath.Join(root, "notes", "new.md"))
+		require.NoError(t, err)
+		require.Equal(t, "v2", string(raw))
+		rec = put(t, s, map[string]any{"path": "notes/new.md", "content": "v3", "create": true})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	})
+}
+
 // TestWorkspaceWritesRefuseEscapes pins the containment: a traversal, a
 // symlink out of the root, .git, .versions, and the root itself are all
 // refused by every write endpoint.
