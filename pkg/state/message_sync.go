@@ -386,6 +386,9 @@ func messagesAlign(stored, message llm.Message) bool {
 		text := messageText(stored)
 		return text != "" && text == messageText(message)
 	case llm.RoleUser:
+		if stored.IsMeta != message.IsMeta {
+			return false
+		}
 		text := messageText(stored)
 		if text != "" && text == messageText(message) {
 			return true
@@ -493,8 +496,14 @@ func messageMatchKeys(msg llm.Message) []string {
 // fuzzyUserMatch detects equivalent user messages when one copy also contains
 // pipeline annotations such as attachment metadata. This prevents duplicate
 // persistence when the stored and in-flight representations differ slightly.
+// Meta context messages and real user input never match each other, and the
+// shared text must sit on a line-block boundary so a short typed line ("go")
+// never anchors onto an unrelated message that merely contains those letters.
 func fuzzyUserMatch(a, b llm.Message) bool {
 	if strings.TrimSpace(a.Role) != llm.RoleUser || strings.TrimSpace(b.Role) != llm.RoleUser {
+		return false
+	}
+	if a.IsMeta != b.IsMeta {
 		return false
 	}
 	aText := messageText(a)
@@ -505,7 +514,29 @@ func fuzzyUserMatch(a, b llm.Message) bool {
 	if aText == bText {
 		return true
 	}
-	return strings.Contains(bText, aText) || strings.Contains(aText, bText)
+	return containsTextBlock(bText, aText) || containsTextBlock(aText, bText)
+}
+
+// containsTextBlock reports whether inner occurs in outer bounded by start/end
+// of string or '\n'. TextContent joins text parts with '\n', so pipeline
+// annotations carried as their own text parts still leave the typed text on a
+// block boundary, whereas a mid-word or mid-line substring never matches.
+func containsTextBlock(outer, inner string) bool {
+	if outer == "" || inner == "" {
+		return false
+	}
+	for at := strings.Index(outer, inner); at >= 0; {
+		end := at + len(inner)
+		if (at == 0 || outer[at-1] == '\n') && (end == len(outer) || outer[end] == '\n') {
+			return true
+		}
+		next := strings.Index(outer[at+1:], inner)
+		if next < 0 {
+			return false
+		}
+		at += 1 + next
+	}
+	return false
 }
 
 // stripUnpersistedMessages removes every message that never reaches the

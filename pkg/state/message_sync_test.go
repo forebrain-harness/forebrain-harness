@@ -1009,18 +1009,19 @@ func writeRepairableLegacyHistory(t *testing.T, stateRoot string) string {
 	return path
 }
 
-// A short stored user row matches every canonical message that contains it, and
-// taking the last one pushes the append start past rows the transcript never
-// stored — those rows are then dropped in silence. An ambiguous row must fall
-// back to exact identity, which leaves the whole list new.
+// A short stored user row matches every canonical user message that carries it
+// as a whole line block, and taking one pushes the append start past rows the
+// transcript never stored — those rows are then dropped in silence. An
+// ambiguous row must fall back to exact identity, which leaves the whole list
+// new.
 func TestFuzzyUserAnchorDoesNotSkipUnstoredRows(t *testing.T) {
 	stored := []storedTranscriptMessage{
 		{rowID: 1, message: llm.UserMessage(llm.Text("go"))},
 	}
 	canonical := []llm.Message{
-		llm.UserMessage(llm.Text("please go ahead")),                               // contains the stored text
+		llm.UserMessage(llm.Text("go\nplease read this first")),                    // starts with the stored line
 		llm.AssistantMessage([]llm.ContentPart{llm.Text("not in the transcript")}), // X
-		llm.UserMessage(llm.Text("now go again")),                                  // also contains it
+		llm.UserMessage(llm.Text("context above\nand below\ngo")),                  // ends with the stored line
 		llm.AssistantMessage([]llm.ContentPart{llm.Text("the new answer")}),        // the new row
 	}
 	plan := planTranscriptAppend(stored, canonical)
@@ -1031,5 +1032,111 @@ func TestFuzzyUserAnchorDoesNotSkipUnstoredRows(t *testing.T) {
 		if i < plan.start {
 			t.Fatalf("canonical row %d is not appended (start=%d): it would be dropped in silence", i, plan.start)
 		}
+	}
+}
+
+// A meta reminder is context, not a user turn (llm.Message.IsMeta): it must
+// never anchor a stored human user row even when its text contains that short
+// text. Anchoring on the reminder would mark it already stored and skip writing
+// it into the transcript.
+func TestFuzzyUserAnchorDoesNotMatchMetaReminderForUserInput(t *testing.T) {
+	stored := []storedTranscriptMessage{
+		{rowID: 1, message: llm.UserMessage(llm.Text("go"))},
+	}
+	reminder := llm.UserMessage(llm.Text("<system-reminder>\nApproval goes through exit_plan_mode.\n</system-reminder>"))
+	reminder.IsMeta = true
+	canonical := []llm.Message{
+		reminder,
+		llm.UserMessage(llm.Text("summary of prior work")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("done")}),
+	}
+	plan := planTranscriptAppend(stored, canonical)
+	if plan.start != 0 {
+		t.Fatalf("plan.start = %d, want 0: a meta reminder must not match a non-meta stored user row", plan.start)
+	}
+}
+
+// Even between two non-meta user messages, an inline substring inside another
+// line ("go" in "please go ahead") is not evidence they are the same turn: a
+// single candidate must not push plan.start past a user message never stored.
+func TestFuzzyUserAnchorDoesNotMatchInlineSubstring(t *testing.T) {
+	for _, tc := range []struct{ stored, other string }{
+		{"go", "please go ahead"},
+		{"a", "category"},
+	} {
+		stored := []storedTranscriptMessage{
+			{rowID: 1, message: llm.UserMessage(llm.Text(tc.stored))},
+		}
+		canonical := []llm.Message{
+			llm.UserMessage(llm.Text(tc.other)),
+			llm.AssistantMessage([]llm.ContentPart{llm.Text("the new answer")}),
+		}
+		plan := planTranscriptAppend(stored, canonical)
+		if plan.start != 0 {
+			t.Fatalf("stored %q vs %q: plan.start = %d, want 0 so the unstored user message is not skipped", tc.stored, tc.other, plan.start)
+		}
+	}
+}
+
+// The enrichment case fuzzy matching exists for still works: pipeline context
+// carried as its own text parts joins with '\n' (llm.TextContent), leaving the
+// typed text on a line-block boundary, so only the answer after it is new.
+func TestFuzzyUserAnchorMatchesWholeLineEnrichment(t *testing.T) {
+	stored := []storedTranscriptMessage{
+		{rowID: 1, message: llm.UserMessage(llm.Text("review this diff"))},
+	}
+	canonical := []llm.Message{
+		llm.UserMessage(llm.Text("file annotations\nreview this diff\nmore context")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("done")}),
+	}
+	plan := planTranscriptAppend(stored, canonical)
+	if plan.start != 1 {
+		t.Fatalf("plan.start = %d, want 1: enriched copy aligns with stored user row and only the answer is new", plan.start)
+	}
+	if len(plan.completions) != 0 {
+		t.Fatalf("unexpected completions for a user row: %+v", plan.completions)
+	}
+}
+
+// End-to-end persistence pin for the post-compaction adoption shape: stored
+// opener "go", compacted replacement plus adopted reminder plus answer, flushed
+// twice like the in-turn persister and the caller's final flush. The reminder
+// row lands once, before the answer, and survives across flushes.
+func TestAppendMessageSequenceForRunKeepsReminderAfterCompaction(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	s := NewSessionStore(db, "main")
+	if _, err := s.Append(ctx, "s", llm.RoleUser, "go"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := (&RunStore{DB: db}).CreateRun(ctx, "s", "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reminder := llm.UserMessage(llm.Text("<system-reminder>\nApproval goes through exit_plan_mode.\n</system-reminder>"))
+	reminder.IsMeta = true
+	session := []llm.Message{
+		llm.SystemMessage("system prompt"),
+		reminder,
+		llm.UserMessage(llm.Text("summary of prior work")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("done")}),
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.AppendMessageSequenceForRun(ctx, "s", run.ID, session, "m", ""); err != nil {
+			t.Fatalf("flush %d: %v", i, err)
+		}
+	}
+	rows, err := s.ListAllMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("stored rows = %d, want 4 (opener, reminder, summary, answer)", len(rows))
+	}
+	if rows[1].Role != llm.RoleUser || !strings.Contains(rows[1].PartsJSON, `"type":"is_meta"`) || !strings.Contains(rows[1].Content, "<system-reminder>") {
+		t.Fatalf("row 1 is not the persisted reminder: role=%q content=%q parts=%s", rows[1].Role, rows[1].Content, rows[1].PartsJSON)
+	}
+	if rows[3].Role != llm.RoleAssistant || !strings.Contains(rows[3].Content, "done") || rows[1].RowID >= rows[3].RowID {
+		t.Fatalf("reminder row %d must precede answer row %d: %+v", rows[1].RowID, rows[3].RowID, rows)
 	}
 }
