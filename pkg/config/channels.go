@@ -53,6 +53,8 @@ func NormalizeChannels(c *ChannelsSection) {
 	c.Signal.OutboundURL = strings.TrimSpace(c.Signal.OutboundURL)
 	c.Mattermost.OutboundURL = strings.TrimSpace(c.Mattermost.OutboundURL)
 	c.Matrix.OutboundURL = strings.TrimSpace(c.Matrix.OutboundURL)
+	c.Mattermost.GroupPolicy = strings.TrimSpace(c.Mattermost.GroupPolicy)
+	c.Matrix.GroupPolicy = strings.TrimSpace(c.Matrix.GroupPolicy)
 	c.HomeAssistant.OutboundURL = strings.TrimSpace(c.HomeAssistant.OutboundURL)
 	c.Email.InboundPath = strings.TrimSpace(c.Email.InboundPath)
 	c.SMS.InboundPath = strings.TrimSpace(c.SMS.InboundPath)
@@ -84,6 +86,8 @@ func NormalizeChannels(c *ChannelsSection) {
 	setDefault(&c.Feishu.Domain, "feishu")
 	setDefault(&c.Feishu.ConnectionMode, "websocket")
 	setDefault(&c.Feishu.GroupPolicy, "allowlist")
+	setDefault(&c.Mattermost.GroupPolicy, "allowlist")
+	setDefault(&c.Matrix.GroupPolicy, "allowlist")
 	setDefault(&c.Dingtalk.DmPolicy, "open")
 	setDefault(&c.Dingtalk.GroupPolicy, "open")
 	setDefault(&c.Weixin.DmPolicy, "open")
@@ -408,15 +412,19 @@ type Signal struct {
 }
 
 type Mattermost struct {
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
-	OutboundURL string `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
-	Token       string `yaml:"token,omitempty" json:"token,omitempty"`
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	OutboundURL    string   `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
+	Token          string   `yaml:"token,omitempty" json:"token,omitempty"`
+	GroupPolicy    string   `yaml:"group_policy,omitempty" json:"group_policy,omitempty"`
+	GroupAllowFrom []string `yaml:"group_allow_from,omitempty" json:"group_allow_from,omitempty"`
 }
 
 type Matrix struct {
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
-	OutboundURL string `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
-	Token       string `yaml:"token,omitempty" json:"token,omitempty"`
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	OutboundURL    string   `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
+	Token          string   `yaml:"token,omitempty" json:"token,omitempty"`
+	GroupPolicy    string   `yaml:"group_policy,omitempty" json:"group_policy,omitempty"`
+	GroupAllowFrom []string `yaml:"group_allow_from,omitempty" json:"group_allow_from,omitempty"`
 }
 
 type HomeAssistant struct {
