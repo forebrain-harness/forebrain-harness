@@ -446,6 +446,77 @@ func TestMattermostLoopBackoffAndStop(t *testing.T) {
 	}
 }
 
+func TestMattermostInboundSenderPolicy(t *testing.T) {
+	tests := []struct {
+		name      string
+		policy    string
+		allowFrom []string
+		posts     []string
+		want      int
+	}{
+		{
+			name:   "allowlist admits listed sender",
+			policy: "allowlist", allowFrom: []string{"u1"},
+			posts: []string{`{"id":"p1","user_id":"u1","channel_id":"C1","message":"hi"}`},
+			want:  1,
+		},
+		{
+			name:   "allowlist refuses unlisted sender",
+			policy: "allowlist", allowFrom: []string{"u1"},
+			posts: []string{`{"id":"p1","user_id":"u2","channel_id":"C1","message":"hi"}`},
+			want:  0,
+		},
+		{
+			name:   "allowlist with empty list refuses everyone",
+			policy: "allowlist",
+			posts:  []string{`{"id":"p1","user_id":"u1","channel_id":"C1","message":"hi"}`},
+			want:   0,
+		},
+		{
+			name:   "open admits any identified sender",
+			policy: "open",
+			posts:  []string{`{"id":"p1","user_id":"u2","channel_id":"C1","message":"hi"}`},
+			want:   1,
+		},
+		{
+			name:   "empty sender refused even under open",
+			policy: "open",
+			posts: []string{
+				`{"id":"p1","user_id":"","channel_id":"C1","message":"blank sender"}`,
+				`{"id":"p2","channel_id":"C1","message":"missing sender"}`,
+			},
+			want: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := mattermostWSServer(t, func(conn *websocket.Conn, r *http.Request) {
+				var auth map[string]any
+				if err := conn.ReadJSON(&auth); err != nil {
+					return
+				}
+				for _, post := range tt.posts {
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(mattermostPosted(post)))
+				}
+				_ = conn.Close()
+			})
+			defer srv.Close()
+
+			bus := &mattermostBus{}
+			m := NewMattermost(MattermostConfig{
+				OutboundURL: srv.URL, Token: "tok",
+				GroupPolicy: tt.policy, GroupAllowFrom: tt.allowFrom,
+			})
+			m.bus = bus
+			m.botUserID = "bot-id"
+			_ = m.connectAndConsume(context.Background())
+			if len(bus.events) != tt.want {
+				t.Fatalf("published %d events, want %d: %+v", len(bus.events), tt.want, bus.events)
+			}
+		})
+	}
+}
+
 func TestMattermostIsDuplicateAndNormalizeBase(t *testing.T) {
 	m := NewMattermost(MattermostConfig{})
 	if m.isDuplicate(" ") {

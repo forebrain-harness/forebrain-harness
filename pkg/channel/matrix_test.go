@@ -395,6 +395,242 @@ func TestMatrixMatrixSyncLoop(t *testing.T) {
 	})
 }
 
+func TestMatrixInboundSenderPolicy(t *testing.T) {
+	msg := func(sender, eventID, body string) map[string]any {
+		ev := map[string]any{
+			"type":    "m.room.message",
+			"sender":  sender,
+			"content": map[string]any{"body": body},
+		}
+		if eventID != "" {
+			ev["event_id"] = eventID
+		}
+		return ev
+	}
+	tests := []struct {
+		name      string
+		policy    string
+		allowFrom []string
+		botUserID string
+		events    []map[string]any
+		want      int
+		wantText  string
+	}{
+		{
+			name:      "allowlist admits listed sender",
+			policy:    "allowlist",
+			allowFrom: []string{"@u:server"},
+			botUserID: "@bot:server",
+			events:    []map[string]any{msg("@u:server", "$e1", "hi")},
+			want:      1,
+			wantText:  "hi",
+		},
+		{
+			name:      "allowlist refuses unlisted sender",
+			policy:    "allowlist",
+			allowFrom: []string{"@u:server"},
+			botUserID: "@bot:server",
+			events:    []map[string]any{msg("@stranger:server", "$e1", "hi")},
+			want:      0,
+		},
+		{
+			name:      "open admits any identified sender",
+			policy:    "open",
+			botUserID: "@bot:server",
+			events:    []map[string]any{msg("@stranger:server", "$e1", "hi")},
+			want:      1,
+			wantText:  "hi",
+		},
+		{
+			name:      "empty sender refused even under open",
+			policy:    "open",
+			botUserID: "@bot:server",
+			events: []map[string]any{
+				msg("", "$e1", "blank sender"),
+				{"type": "m.room.message", "event_id": "$e2", "content": map[string]any{"body": "missing sender"}},
+			},
+			want: 0,
+		},
+		{
+			name:      "bot self message skipped even under open",
+			policy:    "open",
+			botUserID: "@bot:server",
+			events: []map[string]any{
+				msg("@bot:server", "$self1", "own reply"),
+				msg("bot", "$self2", "localpart is not the bot id"),
+			},
+			want:     1,
+			wantText: "localpart is not the bot id",
+		},
+		{
+			name:      "same event_id published once",
+			policy:    "open",
+			botUserID: "@bot:server",
+			events: []map[string]any{
+				msg("@u:server", "$dup1", "first"),
+				msg("@u:server", "$dup1", "second"),
+			},
+			want:     1,
+			wantText: "first",
+		},
+		{
+			name:      "empty event_id is not deduped",
+			policy:    "open",
+			botUserID: "@bot:server",
+			events: []map[string]any{
+				msg("@u:server", "", "first without id"),
+				msg("@u:server", "", "second without id"),
+			},
+			want: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{
+				"next_batch": "nb-next",
+				"rooms": map[string]any{
+					"join": map[string]any{
+						"!room:server": map[string]any{
+							"timeline": map[string]any{"events": tt.events},
+						},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("marshal sync payload: %v", err)
+			}
+			srv := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(payload)
+			}))
+			defer srv.Close()
+
+			bus := &matrixBus{}
+			m := NewMatrix(MatrixConfig{
+				OutboundURL: srv.URL, Token: "tok",
+				GroupPolicy: tt.policy, GroupAllowFrom: tt.allowFrom,
+			})
+			m.bus = bus
+			m.botUserID = tt.botUserID
+			if err := m.syncOnce(context.Background()); err != nil {
+				t.Fatalf("syncOnce returned error: %v", err)
+			}
+			msgs := bus.messages()
+			if len(msgs) != tt.want {
+				t.Fatalf("published %d messages, want %d: %#v", len(msgs), tt.want, msgs)
+			}
+			if tt.want == 1 && msgs[0].Text != tt.wantText {
+				t.Fatalf("published text = %q, want %q", msgs[0].Text, tt.wantText)
+			}
+			if m.nextBatch != "nb-next" {
+				t.Fatalf("nextBatch = %q, want nb-next", m.nextBatch)
+			}
+		})
+	}
+}
+
+func TestMatrixWhoamiBotIdentity(t *testing.T) {
+	t.Run("fetchBotUserID requests whoami with bearer token and trims id", func(t *testing.T) {
+		var gotPath, gotAuth string
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"user_id":" @bot:server "}`))
+		}))
+		defer srv.Close()
+
+		m := NewMatrix(MatrixConfig{OutboundURL: srv.URL + "/", Token: " tok "})
+		id, err := m.fetchBotUserID(context.Background())
+		if err != nil || id != "@bot:server" || gotPath != "/_matrix/client/v3/account/whoami" || gotAuth != "Bearer tok" {
+			t.Fatalf("id=%q err=%v path=%q auth=%q", id, err, gotPath, gotAuth)
+		}
+	})
+
+	t.Run("fetchBotUserID rejects non-2xx", func(t *testing.T) {
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}))
+		defer srv.Close()
+
+		m := NewMatrix(MatrixConfig{OutboundURL: srv.URL, Token: "tok"})
+		if _, err := m.fetchBotUserID(context.Background()); err == nil || !strings.Contains(err.Error(), "matrix whoami status=403") {
+			t.Fatalf("fetchBotUserID error = %v, want status 403 error", err)
+		}
+	})
+
+	t.Run("start fetches bot id and filters its own replies from sync", func(t *testing.T) {
+		published := make(chan Inbound, 4)
+		bus := &matrixBus{publishFn: func(_ context.Context, in Inbound) error {
+			published <- in
+			return nil
+		}}
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/_matrix/client/v3/account/whoami":
+				_, _ = w.Write([]byte(`{"user_id":"@bot:server"}`))
+			case "/_matrix/client/v3/sync":
+				_, _ = w.Write([]byte(`{"next_batch":"nb1","rooms":{"join":{"!room:server":{"timeline":{"events":[
+					{"type":"m.room.message","sender":"@bot:server","event_id":"$self","content":{"body":"own reply"}},
+					{"type":"m.room.message","sender":"@u:server","event_id":"$human","content":{"body":"hello"}}
+				]}}}}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		m := NewMatrix(MatrixConfig{Enabled: true, OutboundURL: srv.URL, Token: "tok", GroupPolicy: "open"})
+		if err := m.Start(ctx, nil, bus); err != nil {
+			t.Fatalf("Start returned error: %v", err)
+		}
+		if m.botUserID != "@bot:server" {
+			t.Fatalf("botUserID = %q, want @bot:server", m.botUserID)
+		}
+		select {
+		case in := <-published:
+			if in.Text != "hello" || in.SessionID != "!room:server" {
+				t.Fatalf("published inbound = %#v, want human message only", in)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for inbound from sync")
+		}
+		if err := m.Stop(context.Background()); err != nil {
+			t.Fatalf("Stop returned error: %v", err)
+		}
+		select {
+		case extra := <-published:
+			t.Fatalf("unexpected extra inbound published: %#v", extra)
+		default:
+		}
+	})
+
+	t.Run("start soft-fails when whoami is unavailable", func(t *testing.T) {
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/_matrix/client/v3/account/whoami" {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(`{"rooms":{"join":{}}}`))
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		m := NewMatrix(MatrixConfig{Enabled: true, OutboundURL: srv.URL, Token: "tok"})
+		if err := m.Start(ctx, nil, &matrixBus{}); err != nil {
+			cancel()
+			t.Fatalf("Start returned error on whoami failure: %v", err)
+		}
+		if m.botUserID != "" {
+			t.Fatalf("botUserID = %q, want empty after whoami failure", m.botUserID)
+		}
+		cancel()
+		if err := m.Stop(context.Background()); err != nil {
+			t.Fatalf("Stop returned error: %v", err)
+		}
+	})
+}
+
 func TestMatrixParseMatrixSessionAndAsString(t *testing.T) {
 	if got := parseMatrixSession(" !room:server "); got != "!room:server" {
 		t.Fatalf("parseMatrixSession = %q, want !room:server", got)
