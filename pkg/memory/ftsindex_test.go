@@ -758,6 +758,148 @@ func TestConcurrentReindexesOfOneRootLeaveNoOrphanRows(t *testing.T) {
 	}
 }
 
+// TestSyncOfAnUnchangedTreeDoesNotWaitForTheWriteLock pins that a sync of a
+// memory tree nothing has touched does not queue behind another writer's lock
+// on the state database. On SQLite every state transaction is a BEGIN IMMEDIATE
+// (_txlock=immediate in pkg/state/db.go), so a sync that opens one to change no
+// rows still takes the whole database's write lock — and memory searches run on
+// turns, with the terminal and the gateway sharing the database.
+//
+// Without a read-only pre-check this test fails after busy_timeout (5s) with
+// "database is locked". Once a pre-check exists, an unchanged tree must be
+// answered without opening a write transaction at all, and a tree that HAS
+// changed after the lock is released must still be indexed.
+func TestSyncOfAnUnchangedTreeDoesNotWaitForTheWriteLock(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := state.OpenStateForTest(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if dbx.DialectOf(db) != dbx.SQLite {
+		t.Skip("the lock this pins is SQLite's _txlock=immediate")
+	}
+
+	const root = "/root"
+	idx := newSearchIndex(db)
+	a := indexedFile{path: "a.md", content: padded("审批浮层说明"), size: 100, modTime: time.Unix(1, 0)}
+	if err := idx.sync(ctx, root, []indexedFile{a}); err != nil {
+		t.Fatalf("index the tree: %v", err)
+	}
+
+	// A second pool on the same SQLite file holding a BEGIN IMMEDIATE write
+	// transaction, the way another process's write turn holds it. Registered
+	// cleanups run LIFO (rollback before close); the inner closure also rolls
+	// back on return so the lock is held for exactly the duration of the sync
+	// call and never leaks into the assertions that follow.
+	lockDB, err := state.Open(ctx, dbPath, nil)
+	if err != nil {
+		t.Fatalf("open second sqlite handle: %v", err)
+	}
+	t.Cleanup(func() { _ = lockDB.Close() })
+	lockTx, err := dbx.BeginTx(ctx, lockDB, nil)
+	if err != nil {
+		t.Fatalf("take the write lock: %v", err)
+	}
+	t.Cleanup(func() { _ = lockTx.Rollback() })
+
+	start := time.Now()
+	syncErr := func() error {
+		defer func() { _ = lockTx.Rollback() }()
+		return idx.sync(ctx, root, []indexedFile{a})
+	}()
+	elapsed := time.Since(start)
+	if syncErr != nil {
+		t.Fatalf("sync of an unchanged tree waited for the write lock: %v", syncErr)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("sync of an unchanged tree took %v while lock was held; pre-check did not skip the write lock", elapsed)
+	}
+
+	// Once the lock is released, a changed file must still go through the write
+	// path: assert the stored size and nanosecond mtime moved, without calling
+	// any production pre-check helper from the test.
+	moved := indexedFile{path: "a.md", content: padded("完全不同的内容"), size: 200, modTime: time.Unix(2, 0)}
+	if err := idx.sync(ctx, root, []indexedFile{moved}); err != nil {
+		t.Fatalf("sync of a changed tree: %v", err)
+	}
+	var sz, mt int64
+	q := dbx.Rebind(dbx.DialectOf(db), `SELECT size, mtime_unix FROM fb_memory_index_files WHERE root = ? AND path = ?`)
+	if err := db.QueryRow(q, root, moved.path).Scan(&sz, &mt); err != nil {
+		t.Fatal(err)
+	}
+	wantMt := indexMtime(moved.modTime)
+	if sz != moved.size || mt != wantMt {
+		t.Fatalf("stored size/mtime (%d, %d), want (%d, %d)", sz, mt, moved.size, wantMt)
+	}
+}
+
+// TestSyncReindexesWhenTheTermsRevisionFlips pins the input a pre-check cannot
+// read off a file's stat: the terms revision rows were cut under. When this
+// process loses its segmentation dictionaries, unsegmentedSearching flips and
+// termsRevisionInForce() moves from TermsRevision to unsegmentedTermsRevision.
+// A file whose bytes never changed still has to be re-indexed, because its rows
+// spell terms by rules the query no longer uses. A pre-check comparing against
+// the TermsRevision constant instead of termsRevisionInForce() would announce
+// "nothing to do" at exactly that moment.
+func TestSyncReindexesWhenTheTermsRevisionFlips(t *testing.T) {
+	ctx := context.Background()
+	db := testSearchIndexDB(t)
+	const root = "/root"
+	idx := newSearchIndex(db)
+	a := indexedFile{path: "a.md", content: padded("部署流水线说明"), size: 100, modTime: time.Unix(1, 0)}
+
+	// Start from a known flag state regardless of earlier tests and restore the
+	// process-global flag afterwards so later tests are unaffected.
+	prevFlag := unsegmentedSearching.Load()
+	t.Cleanup(func() { unsegmentedSearching.Store(prevFlag) })
+	unsegmentedSearching.Store(false)
+
+	if err := idx.sync(ctx, root, []indexedFile{a}); err != nil {
+		t.Fatalf("index the tree: %v", err)
+	}
+	q := dbx.Rebind(dbx.DialectOf(db), `SELECT terms_revision FROM fb_memory_index_files WHERE root = ? AND path = ?`)
+	var before int64
+	if err := db.QueryRow(q, root, a.path).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if before != TermsRevision || before != termsRevisionInForce() {
+		t.Fatalf("initial rows record revision %d, want %d", before, termsRevisionInForce())
+	}
+
+	unsegmentedSearching.Store(true)
+	afterFlip := termsRevisionInForce()
+	if afterFlip == before || afterFlip != unsegmentedTermsRevision {
+		t.Fatalf("terms revision in force is %d after flip, want %d (was %d)", afterFlip, unsegmentedTermsRevision, before)
+	}
+
+	// Only sync and the database are consulted here — never the pre-check helper
+	// itself — so this test compiles and passes on code before the pre-check exists.
+	if err := idx.sync(ctx, root, []indexedFile{a}); err != nil {
+		t.Fatalf("sync under the flipped revision: %v", err)
+	}
+	var after int64
+	if err := db.QueryRow(q, root, a.path).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != afterFlip || after == before {
+		t.Fatalf("rows record revision %d after flip to %d (was %d): revision change skipped reindex", after, afterFlip, before)
+	}
+
+	// The rebuilt FTS rows and bookkeeping agree (no stale or orphaned rows left).
+	var ftsCount, claimed int
+	if err := db.QueryRow(dbx.Rebind(dbx.DialectOf(db), `SELECT COUNT(*) FROM fb_memory_fts WHERE root = ?`), root).Scan(&ftsCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(dbx.Rebind(dbx.DialectOf(db), `SELECT line_count FROM fb_memory_index_files WHERE root = ? AND path = ?`), root, a.path).Scan(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	if claimed == 0 || ftsCount != claimed {
+		t.Fatalf("FTS holds %d rows for root but bookkeeping claims %d lines", ftsCount, claimed)
+	}
+}
+
 // calibrationCorpora are the stores the relevance floor is calibrated on: the
 // fixtures the tests above already use, so a floor that keeps the right rows
 // for them is a floor that keeps the right rows for the searches this package

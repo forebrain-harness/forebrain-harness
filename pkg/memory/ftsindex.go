@@ -152,6 +152,49 @@ func indexMtime(modTime time.Time) int64 {
 	return modTime.UnixNano()
 }
 
+// indexAlreadyCovers reports whether the index already holds exactly these
+// files, so sync has nothing to write and can skip the transaction that would
+// take the database's write lock — which on SQLite is the whole database's,
+// for everyone (the state DSN carries _txlock=immediate).
+//
+// This is a filter, not a decision, which is why it answers with a bool and not
+// an error. Every answer that is not a clear yes — a read that fails, a row
+// count that does not match, a file the index does not know, a stat that moved,
+// a term revision that is no longer the one in force — sends sync down its
+// existing path, which reads these same rows again inside the write transaction
+// and is the only place a change is ever acted on. Nothing here may be the
+// reason a change goes unindexed.
+//
+// The comparison must stay the exact negation of the one in sync's loop: a
+// condition present there and missing here silently skips that class of
+// change, and the symptom is a memory that was just written and cannot be
+// found. In particular mtime goes through indexMtime (nanoseconds), never
+// whole seconds from time.Time.Unix.
+//
+// Callers pass distinct paths from one tree walk, so len(stored) == len(files)
+// together with every file.path known also rules out rows left by deleted files.
+//
+// The cost is that a sync with something to do reads the bookkeeping twice.
+// The table is one row per file per root; the trade is worth it because the
+// overwhelming majority of syncs have nothing to do at all.
+func (s *searchIndex) indexAlreadyCovers(ctx context.Context, root string, files []indexedFile) bool {
+	stored, err := storedFiles(ctx, s.db, dbx.DialectOf(s.db), root)
+	if err != nil || len(stored) != len(files) {
+		return false
+	}
+	// Read per call, never cached: it moves when this process loses its
+	// segmentation dictionaries, and that move is exactly a case where every
+	// row has to be rewritten.
+	revision := termsRevisionInForce()
+	for _, file := range files {
+		prev, known := stored[file.path]
+		if !known || prev.size != file.size || prev.mtime != indexMtime(file.modTime) || prev.revision != revision {
+			return false
+		}
+	}
+	return true
+}
+
 // sync brings the index for root in line with the files just read.
 //
 // A file is re-indexed when its size or mtime moved, when the rules that cut a
@@ -169,13 +212,22 @@ func indexMtime(modTime time.Time) int64 {
 // would otherwise both plan from the same stale rowid ranges, and the second
 // would re-index a file over the first's rows without deleting them — rows no
 // file record points at any more, returned by every later search.
+//
+// A tree nothing has touched is answered without opening a transaction at all:
+// the pre-check reads the same bookkeeping outside the write lock and, on a
+// clear yes, sync returns before taking it. On anything else sync runs exactly
+// as below, and re-reads the bookkeeping inside the transaction — the
+// pre-check is a filter that saves the lock, never the authority on what to do.
 func (s *searchIndex) sync(ctx context.Context, root string, files []indexedFile) error {
+	if s.indexAlreadyCovers(ctx, root, files) {
+		return nil
+	}
 	tx, err := dbx.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stored, err := storedFiles(ctx, tx, root)
+	stored, err := storedFiles(ctx, tx, tx.Dialect(), root)
 	if err != nil {
 		return err
 	}
@@ -221,8 +273,13 @@ type storedFileState struct {
 	lineCount  int64
 }
 
-func storedFiles(ctx context.Context, tx *dbx.Tx, root string) (map[string]storedFileState, error) {
-	rows, err := tx.QueryContext(ctx, memIndexFilesSelectSQL.For(tx.Dialect()), root)
+// queryer is the read half shared by *sql.DB and *dbx.Tx.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func storedFiles(ctx context.Context, q queryer, dialect dbx.Dialect, root string) (map[string]storedFileState, error) {
+	rows, err := q.QueryContext(ctx, memIndexFilesSelectSQL.For(dialect), root)
 	if err != nil {
 		return nil, err
 	}
