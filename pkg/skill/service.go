@@ -365,6 +365,10 @@ func (s *Service) Install(ctx context.Context, req InstallRequest) (*InstallResu
 		}
 		s.OnInstallProgress(progress)
 	}
+	req.Name = strings.TrimSpace(req.Name)
+	if err := validateInstallOverrideName(req.Name); err != nil {
+		return nil, err
+	}
 	destDir := filepath.Join(s.Home, "skills")
 	switch req.DestScope {
 	case ScopeProject:
@@ -460,6 +464,20 @@ func (s *Service) Install(ctx context.Context, req InstallRequest) (*InstallResu
 		InstalledNames: append([]string(nil), installedNames...),
 	})
 	return res, nil
+}
+
+func validateInstallOverrideName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil
+	}
+	if trimmed == "." || trimmed == ".." ||
+		strings.Contains(trimmed, "..") ||
+		strings.ContainsAny(trimmed, `/\`) ||
+		trimmed != filepath.Base(trimmed) {
+		return fmt.Errorf("invalid skill install name %q", name)
+	}
+	return nil
 }
 
 func (s *Service) lookupInstalledSkill(name string, skillName string, skillPath string) (*SkillDTO, bool) {

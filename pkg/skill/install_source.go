@@ -294,13 +294,21 @@ func resolveSkillSubdir(repoRoot, skillName string) (*discoveredSkillDir, error)
 }
 
 func installSkillDirWithLock(workspace, skillDir, destDir, installedName string, lock LockEntry) error {
+	installedName = strings.TrimSpace(installedName)
 	// The boundary every install path crosses: nothing enters a skills
 	// directory that discovery would then refuse to load.
 	if err := ValidateSkillDir(skillDir); err != nil {
-		return fmt.Errorf("cannot install %q: %w", strings.TrimSpace(installedName), err)
+		return fmt.Errorf("cannot install %q: %w", installedName, err)
 	}
 	logSpecWarnings("install", installedName, skillDir)
+	if err := validateInstallOverrideName(installedName); err != nil {
+		return err
+	}
 	targetDir := filepath.Join(destDir, installedName)
+	rel, err := filepath.Rel(destDir, targetDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("skill install name escapes the skills directory: %q", installedName)
+	}
 	if err := os.RemoveAll(targetDir); err != nil {
 		return err
 	}

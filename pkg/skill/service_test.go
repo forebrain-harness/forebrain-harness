@@ -235,6 +235,110 @@ body
 	}
 }
 
+func TestInstallRefusesEscapingOverrideName(t *testing.T) {
+	home := t.TempDir()
+	t.Cleanup(turn.ResetDynamic)
+	repo := filepath.Join(home, "skills-repo")
+	if err := os.MkdirAll(filepath.Join(repo, "pptx"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "pptx", "SKILL.md"), []byte(`---
+name: pptx
+description: pptx demo
+---
+
+body
+`), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	gitCmd := exec.Command("git", "init")
+	gitCmd.Dir = repo
+	if out, err := gitCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, string(out))
+	}
+	gitCmd = exec.Command("git", "add", ".")
+	gitCmd.Dir = repo
+	if out, err := gitCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v %s", err, string(out))
+	}
+	gitCmd = exec.Command("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init")
+	gitCmd.Dir = repo
+	if out, err := gitCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v %s", err, string(out))
+	}
+
+	sentinel := filepath.Join(home, "sentinel")
+	if err := os.MkdirAll(sentinel, 0o755); err != nil {
+		t.Fatalf("MkdirAll sentinel: %v", err)
+	}
+	sentinelMarker := filepath.Join(sentinel, "marker.txt")
+	if err := os.WriteFile(sentinelMarker, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("WriteFile sentinel marker: %v", err)
+	}
+
+	svc := testService(home)
+	sourceRef := "file:///" + strings.TrimPrefix(filepath.ToSlash(repo), "/")
+
+	for _, badName := range []string{"../sentinel", "a/b", ".", "..", `..\sentinel`} {
+		if _, err := svc.Install(context.Background(), skill.InstallRequest{
+			SourceRef: sourceRef,
+			Skill:     "pptx",
+			Name:      badName,
+			DestScope: skill.ScopeGlobal,
+		}); err == nil {
+			t.Fatalf("Install accepted unsafe override name %q", badName)
+		}
+		if got, err := os.ReadFile(sentinelMarker); err != nil || string(got) != "keep me" {
+			t.Fatalf("sentinel marker did not survive refused name %q: got=%q err=%v", badName, got, err)
+		}
+	}
+
+	for _, overrideName := range []string{"my-skill", " my-skill "} {
+		res, err := svc.Install(context.Background(), skill.InstallRequest{
+			SourceRef: sourceRef,
+			Skill:     "pptx",
+			Name:      overrideName,
+			DestScope: skill.ScopeGlobal,
+		})
+		if err != nil {
+			t.Fatalf("Install with legitimate override name %q: %v", overrideName, err)
+		}
+		if res == nil || res.Name != "my-skill" {
+			t.Fatalf("expected installed name my-skill for %q, got %+v", overrideName, res)
+		}
+		wantPath := filepath.Join(home, "skills", "my-skill", "SKILL.md")
+		if res.SkillPath != wantPath {
+			t.Fatalf("SkillPath = %q, want %q", res.SkillPath, wantPath)
+		}
+		if _, err := os.Stat(wantPath); err != nil {
+			t.Fatalf("installed skill file missing: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "skills", overrideName)); overrideName != "my-skill" && !os.IsNotExist(err) {
+			t.Fatalf("untrimmed skill directory created for %q: stat err=%v", overrideName, err)
+		}
+	}
+
+	// An empty override still means "use the discovered name".
+	autoRes, err := svc.Install(context.Background(), skill.InstallRequest{
+		SourceRef: sourceRef,
+		Skill:     "pptx",
+		Name:      "   ",
+		DestScope: skill.ScopeGlobal,
+	})
+	if err != nil {
+		t.Fatalf("Install with empty override name: %v", err)
+	}
+	if autoRes == nil || autoRes.Name != "pptx" {
+		t.Fatalf("expected discovered name pptx, got %+v", autoRes)
+	}
+	if _, err := os.Stat(filepath.Join(home, "skills", "pptx", "SKILL.md")); err != nil {
+		t.Fatalf("auto-named skill file missing: %v", err)
+	}
+	if got, err := os.ReadFile(sentinelMarker); err != nil || string(got) != "keep me" {
+		t.Fatalf("sentinel marker changed after legitimate installs: got=%q err=%v", got, err)
+	}
+}
+
 func TestInstallSkillsShPackageCollectionIntoWorkspaceScope(t *testing.T) {
 	home := t.TempDir()
 	t.Cleanup(turn.ResetDynamic)
