@@ -163,17 +163,17 @@ func TestMatrixMatrixSyncOnce(t *testing.T) {
 				"next_batch":" nb2 ",
 				"rooms":{"join":{
 					"!room:server":{"timeline":{"events":[
-						{"type":"m.room.message","content":{"body":" hi "}},
-						{"type":"m.room.message","content":{"body":" "}},
+						{"type":"m.room.message","sender":"@u:server","event_id":"$e1","content":{"body":" hi "}},
+						{"type":"m.room.message","sender":"@u:server","event_id":"$e2","content":{"body":" "}},
 						{"type":"m.room.topic","content":{"body":"skip"}},
-						{"type":"m.room.message","content":{}}
+						{"type":"m.room.message","sender":"@u:server","event_id":"$e3","content":{}}
 					]}}
 				}}
 			}`))
 		}))
 		defer srv.Close()
 
-		m := NewMatrix(MatrixConfig{OutboundURL: srv.URL, Token: " tok "})
+		m := NewMatrix(MatrixConfig{OutboundURL: srv.URL, Token: " tok ", GroupPolicy: "allowlist", GroupAllowFrom: []string{"@u:server"}})
 		m.bus = bus
 		m.nextBatch = " old token "
 		if err := m.syncOnce(context.Background()); err != nil {
@@ -258,22 +258,27 @@ func TestMatrixMatrixSyncOnce(t *testing.T) {
 	})
 
 	t.Run("publish error is ignored", func(t *testing.T) {
+		called := false
 		bus := &matrixBus{publishFn: func(context.Context, Inbound) error {
+			called = true
 			return errors.New("publish failed")
 		}}
 		srv := testutil.NewLocalServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{
 				"rooms":{"join":{"!room:server":{"timeline":{"events":[
-					{"type":"m.room.message","content":{"body":"hi"}}
+					{"type":"m.room.message","sender":"@u:server","event_id":"$pub1","content":{"body":"hi"}}
 				]}}}}
 			}`))
 		}))
 		defer srv.Close()
 
-		m := NewMatrix(MatrixConfig{OutboundURL: srv.URL, Token: "tok"})
+		m := NewMatrix(MatrixConfig{OutboundURL: srv.URL, Token: "tok", GroupPolicy: "allowlist", GroupAllowFrom: []string{"@u:server"}})
 		m.bus = bus
 		if err := m.syncOnce(context.Background()); err != nil {
 			t.Fatalf("syncOnce returned error: %v", err)
+		}
+		if !called {
+			t.Fatal("publishFn was not reached")
 		}
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,11 +16,13 @@ import (
 )
 
 type MatrixConfig struct {
-	Enabled     bool
-	InboundPath string
-	OutboundURL string
-	Token       string
-	Secret      string
+	Enabled        bool
+	InboundPath    string
+	OutboundURL    string
+	Token          string
+	Secret         string
+	GroupPolicy    string
+	GroupAllowFrom []string
 }
 
 type Matrix struct {
@@ -30,6 +33,9 @@ type Matrix struct {
 	done       chan struct{}
 	mu         sync.Mutex
 	nextBatch  string
+	botUserID  string
+	dedupMu    sync.Mutex
+	seenMsg    map[string]time.Time
 }
 
 var matrixLoopAfter = time.After
@@ -38,6 +44,7 @@ func NewMatrix(cfg MatrixConfig) *Matrix {
 	return &Matrix{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 40 * time.Second},
+		seenMsg:    map[string]time.Time{},
 	}
 }
 
@@ -51,6 +58,11 @@ func (m *Matrix) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	}
 	if strings.TrimSpace(m.cfg.OutboundURL) == "" || strings.TrimSpace(m.cfg.Token) == "" {
 		return fmt.Errorf("matrix outbound_url/token required")
+	}
+	if botID, err := m.fetchBotUserID(ctx); err != nil {
+		slog.Warn("matrix whoami failed; bot self-filter disabled", "error", err)
+	} else {
+		m.botUserID = botID
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
@@ -99,6 +111,52 @@ func (m *Matrix) DeliverOutbound(ctx context.Context, o Outbound) error {
 		return fmt.Errorf("matrix send status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+func (m *Matrix) fetchBotUserID(ctx context.Context) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(m.cfg.OutboundURL), "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/_matrix/client/v3/account/whoami", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(m.cfg.Token))
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", fmt.Errorf("matrix whoami status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		UserID string `json:"user_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.UserID), nil
+}
+
+func (m *Matrix) acceptEvent(eventID string) bool {
+	eventID = strings.TrimSpace(eventID)
+	if eventID == "" {
+		return true
+	}
+	now := time.Now()
+	cutoff := now.Add(-5 * time.Minute)
+	m.dedupMu.Lock()
+	defer m.dedupMu.Unlock()
+	for k, ts := range m.seenMsg {
+		if ts.Before(cutoff) {
+			delete(m.seenMsg, k)
+		}
+	}
+	if _, ok := m.seenMsg[eventID]; ok {
+		return false
+	}
+	m.seenMsg[eventID] = now
+	return true
 }
 
 func (m *Matrix) syncLoop(ctx context.Context) {
@@ -172,6 +230,18 @@ func (m *Matrix) syncOnce(ctx context.Context) error {
 	for roomID, room := range out.Rooms.Join {
 		for _, ev := range room.Timeline.Events {
 			if strings.TrimSpace(matrixString(ev["type"])) != "m.room.message" {
+				continue
+			}
+			sender := strings.TrimSpace(matrixString(ev["sender"]))
+			eventID := strings.TrimSpace(matrixString(ev["event_id"]))
+			if m.botUserID != "" && sender == m.botUserID {
+				continue
+			}
+			if !m.acceptEvent(eventID) {
+				continue
+			}
+			if !senderAllowed(m.cfg.GroupPolicy, sender, m.cfg.GroupAllowFrom) {
+				slog.Warn("matrix inbound from a sender the allowlist refuses", "user", sender, "room", roomID)
 				continue
 			}
 			content, _ := ev["content"].(map[string]any)

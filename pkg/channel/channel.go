@@ -381,7 +381,10 @@ func BuildProjectChannel(kind string, ch appcfg.ChannelsSection, stateRoot strin
 			GroupPolicy: ch.Mattermost.GroupPolicy, GroupAllowFrom: ch.Mattermost.GroupAllowFrom,
 		})
 	case "matrix":
-		return NewMatrix(MatrixConfig{Enabled: ch.Matrix.Enabled, OutboundURL: ch.Matrix.OutboundURL, Token: ch.Matrix.Token})
+		return NewMatrix(MatrixConfig{
+			Enabled: ch.Matrix.Enabled, OutboundURL: ch.Matrix.OutboundURL, Token: ch.Matrix.Token,
+			GroupPolicy: ch.Matrix.GroupPolicy, GroupAllowFrom: ch.Matrix.GroupAllowFrom,
+		})
 	case "homeassistant":
 		return NewHomeAssistant(HomeAssistantConfig{Enabled: ch.HomeAssistant.Enabled, OutboundURL: ch.HomeAssistant.OutboundURL, Token: ch.HomeAssistant.Token})
 	case "email":
