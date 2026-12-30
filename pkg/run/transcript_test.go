@@ -914,3 +914,45 @@ func TestUserInputPartsDegradesAFileThatNoLongerExists(t *testing.T) {
 	require.True(t, strings.HasPrefix(sent[1].Text, "[attachment] gone.pdf (application/pdf) — not sent: "),
 		"degraded text = %q", sent[1].Text)
 }
+
+// A meta user row persisted before the turn (a peer delivery note, a process
+// exit note) must be recognised by transcript reconciliation: the enriched copy
+// the run carries keeps the stored row's meta identity, so the same message is
+// not appended a second time as a plain user row — which would also drop the
+// note's origin from the last user row.
+func TestBuildTranscriptSessionKeepsStoredUserMetaIdentity(t *testing.T) {
+	ctx := llm.WithAgentSessionID(context.Background(), "s-meta")
+	db, err := state.OpenStateForTest(context.Background(), filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	require.NoError(t, sess.Ensure(ctx, "s-meta", "s-meta"))
+
+	const note = "Peer message delivery update: held by the receiving session"
+	row := llm.UserMessage(llm.Text(note))
+	row.IsMeta = true
+	row.Origin = state.MessageOriginPeerStatus
+	_, err = turn.PersistUserTurn(ctx, sess, turn.UserTurn{
+		SessionID:  "s-meta",
+		ModelInput: note,
+		Parts:      []llm.ContentPart{llm.Text(note)},
+		PartsJSON:  state.MessagePartsJSON(row, note),
+	})
+	require.NoError(t, err)
+
+	builder := transcriptSession{store: sess, systemPrompt: "sys"}.build
+	msgs, _, err := builder(ctx, []llm.ContentPart{llm.Text(note)})
+	require.NoError(t, err)
+	require.Equal(t, llm.RoleUser, msgs[len(msgs)-1].Role)
+	require.True(t, msgs[len(msgs)-1].IsMeta, "the enriched copy keeps the stored row's meta identity")
+
+	// Reconcile the run's message list the way transcriptProgress.flush does:
+	// the message already stored must not be written again.
+	require.NoError(t, sess.AppendMessageSequenceForRun(ctx, "s-meta", "run-1", msgs, "", ""))
+	var rows int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM fb_messages WHERE session_id=? AND role='user'`, "s-meta").Scan(&rows))
+	require.Equal(t, 1, rows, "the meta user message must be persisted once")
+	var partsJSON string
+	require.NoError(t, db.QueryRow(`SELECT parts FROM fb_messages WHERE session_id=? AND role='user' ORDER BY id DESC LIMIT 1`, "s-meta").Scan(&partsJSON))
+	require.Equal(t, state.MessageOriginPeerStatus, state.MessageOrigin(partsJSON))
+}

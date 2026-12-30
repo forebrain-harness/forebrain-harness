@@ -271,11 +271,22 @@ func (t transcriptSession) build(ctx context.Context, parts []llm.ContentPart) (
 		// whether the enriched text contains the stored raw text. When it
 		// does, they represent the same user turn and the enriched version
 		// replaces the raw one.
-		lastText := llm.TextContent(transcript[len(transcript)-1].Parts...)
+		last := transcript[len(transcript)-1]
+		lastText := llm.TextContent(last.Parts...)
 		curText := llm.TextContent(currentUser.Parts...)
 		if lastText != "" && strings.Contains(curText, lastText) {
 			messages = messages[:len(messages)-1]
 			appendActivations()
+			// The stored row already carries the identity the surface gave
+			// it — meta for a peer message or a process exit note, which
+			// nobody at this terminal typed. The enriched copy keeps it so
+			// the run's message aligns with the stored row (transcript
+			// reconciliation sees the same message and does not append a
+			// second, plain copy) and the first request reads it the way
+			// every later reload does.
+			if last.IsMeta {
+				currentUser.IsMeta = true
+			}
 			messages = append(messages, currentUser)
 		} else {
 			appendActivations()
