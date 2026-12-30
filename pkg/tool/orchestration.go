@@ -17,6 +17,7 @@ import (
 )
 
 const defaultToolConcurrency = 10
+const defaultMaxModelCallsPerTurn = 1000
 
 type ToolCallPlan struct {
 	ConcurrencySafe bool
@@ -28,6 +29,20 @@ func MaxToolConcurrencyFromEnv() int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		return defaultToolConcurrency
+	}
+	return n
+}
+
+// MaxModelCallsPerTurnFromEnv bounds how many provider requests one
+// orchestration turn may make. A model that keeps asking for tools would
+// otherwise loop forever: mid-turn compaction lifts the context-length limit
+// that would eventually have stopped it, so the only remaining stop is a
+// human pressing Esc — and a subagent has nobody watching it.
+func MaxModelCallsPerTurnFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN"))
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return defaultMaxModelCallsPerTurn
 	}
 	return n
 }

@@ -641,7 +641,30 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		}
 		return resolved, nil
 	}
+	// modelCalls counts the provider requests this turn has made. The loop
+	// below only ends on its own when the model stops asking for tools, and a
+	// mid-turn compaction lifts the context limit that would otherwise have
+	// stopped a runaway — so the bound is what stands between a model that
+	// keeps asking and an unbounded bill.
+	modelCalls := 0
+	modelCallLimit := tool.MaxModelCallsPerTurnFromEnv()
 	for {
+		if modelCalls >= modelCallLimit {
+			// A steer already committed (CommitNow makes Rollback a no-op) stays in
+			// session and is flushed below so a delivered user message is never
+			// missing from the transcript; an uncommitted delivery returns to the
+			// queue for the next turn to resubmit and leaves the provisional
+			// session tail, matching the failed-call unwind below. nil usage
+			// because latestUsage is scoped to the loop body.
+			if inFlightSteers != nil && inFlightSteers.Rollback() {
+				session = session[:sessionBeforeSteers]
+				inFlightSteers = nil
+			}
+			partialCapture.Set(session)
+			transcript.flush(context.WithoutCancel(ctx), session, modelForTranscript(), nil)
+			return nil, ErrModelCallLimit
+		}
+		modelCalls++
 		ctx = w.state.ContextWithRuntimeSessionMode(ctx)
 		// Snapshot the session right before the LLM call: this is where a
 		// cancellation occurs, and the snapshot must reflect everything
@@ -1644,6 +1667,14 @@ func (w *toolOrchestrationLLM) consumeResumeSnapshot(ctx context.Context, curren
 // for the user to speak. Surfaces treat it as a user cancel — no error card,
 // the run ends cancelled.
 var ErrTurnStoppedByRejection = errors.New("the user refused a tool call and stopped the turn")
+
+// ErrModelCallLimit is what a turn ends on when it has asked the model as
+// many times as MaxModelCallsPerTurnFromEnv allows and the model is still
+// asking for tools. Unlike a refusal this is not the mechanism working — it
+// is a runaway, so surfaces show it as an error and the run fails. Everything
+// the turn produced is already in the transcript: the loop flushes after each
+// block, and the bound flushes once more before it returns.
+var ErrModelCallLimit = errors.New("the turn stopped asking the model: it hit the per-turn model call limit")
 
 // rejectionTextFor is the model-facing text of one refused call. An
 // exit_plan_mode refusal keeps its composed guidance verbatim — the plan

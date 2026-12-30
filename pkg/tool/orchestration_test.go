@@ -47,6 +47,27 @@ func TestMaxToolConcurrencyFromEnv(t *testing.T) {
 	}
 }
 
+func TestMaxModelCallsPerTurnFromEnv(t *testing.T) {
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", "")
+	if got := MaxModelCallsPerTurnFromEnv(); got != 1000 {
+		t.Fatalf("empty env limit = %d, want default 1000", got)
+	}
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", "3")
+	if got := MaxModelCallsPerTurnFromEnv(); got != 3 {
+		t.Fatalf("limit=%d, want 3", got)
+	}
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", " 4 ")
+	if got := MaxModelCallsPerTurnFromEnv(); got != 4 {
+		t.Fatalf("trimmed limit=%d, want 4", got)
+	}
+	for _, raw := range []string{"bad", "0", "-2"} {
+		t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", raw)
+		if got := MaxModelCallsPerTurnFromEnv(); got != 1000 {
+			t.Fatalf("raw=%q: limit=%d, want default 1000", raw, got)
+		}
+	}
+}
+
 func TestStatePartitionToolCallsUsesRegisteredMetadata(t *testing.T) {
 	st := NewState(t.TempDir())
 	st.RegisterToolMeta(event.ToolMeta{Name: "read_file", ReadOnly: true, ConcurrencySafe: true})

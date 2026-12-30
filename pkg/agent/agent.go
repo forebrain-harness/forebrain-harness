@@ -26,6 +26,11 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 )
 
+// maxIterations bounds one Run. handleAgentIteration makes exactly one LLM
+// call, and Run only stops on its own when that call comes back without tool
+// calls, so a model that keeps asking for tools loops forever without it.
+const maxIterations = 1000
+
 // Agent runs a chat loop using an llm.LLM and optional tools.
 type Agent struct {
 	llm         llm.LLM
@@ -263,6 +268,9 @@ func (a *Agent) Run(ctx context.Context, parts ...llm.ContentPart) (result *Resu
 
 	for {
 		iteration++
+		if iteration > maxIterations {
+			return nil, ErrMaxIterations
+		}
 		a.tracer.Trace(AgentIterationEvent{
 			AgentName: a.name,
 			Iteration: iteration,

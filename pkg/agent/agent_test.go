@@ -298,6 +298,72 @@ func TestRun_ToolCall_ToolErrors_AgentContinues(t *testing.T) {
 	}
 }
 
+// runawayThenAnswerLLM asks for a tool on its first toolCalls calls and then
+// answers in plain text. On an unbounded loop it finishes by itself after
+// toolCalls+1 model calls (err == nil), so tests fail fast instead of hanging.
+// Execute runs sequentially on the Run goroutine in handleAgentIteration.
+type runawayThenAnswerLLM struct {
+	calls     int
+	toolCalls int
+}
+
+func (m *runawayThenAnswerLLM) Execute(_ context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	if m.calls <= m.toolCalls {
+		return toolCallResult("spin", "call-spin", "{}"), nil
+	}
+	return textResult("done"), nil
+}
+
+func TestRun_ToolCall_NeverAnswers_StopsAtMaxIterations(t *testing.T) {
+	const limit = 1000
+	spin := mustTool(t, "spin", func(_ context.Context, _ *struct{}) (string, error) {
+		return "again", nil
+	})
+
+	inner := &runawayThenAnswerLLM{toolCalls: limit + 20}
+	a := mustNew(t, inner, "agent", "desc")
+	if err := a.AddTool(spin); err != nil {
+		t.Fatalf("AddTool: %v", err)
+	}
+
+	result, err := a.Run(context.Background(), llm.Text("spin"))
+	const wantMsg = "agent stopped: it hit the maximum iteration count"
+	if err == nil || !strings.Contains(err.Error(), wantMsg) {
+		t.Fatalf("Run err = %v (model calls = %d), want error containing %q", err, inner.calls, wantMsg)
+	}
+	if result != nil {
+		t.Fatalf("result = %+v, want nil when the loop hit the bound", result)
+	}
+	if got := inner.calls; got != limit {
+		t.Fatalf("llm calls = %d, want exactly %d (check fires before the next call)", got, limit)
+	}
+}
+
+func TestRun_MaxIterationsSentinel(t *testing.T) {
+	const limit = 1000
+	spin := mustTool(t, "spin", func(_ context.Context, _ *struct{}) (string, error) {
+		return "again", nil
+	})
+
+	inner := &runawayThenAnswerLLM{toolCalls: limit + 20}
+	a := mustNew(t, inner, "agent", "desc")
+	if err := a.AddTool(spin); err != nil {
+		t.Fatalf("AddTool: %v", err)
+	}
+
+	result, err := a.Run(context.Background(), llm.Text("spin"))
+	if !errors.Is(err, agent.ErrMaxIterations) {
+		t.Fatalf("Run err = %v, want agent.ErrMaxIterations", err)
+	}
+	if result != nil {
+		t.Fatalf("result = %+v, want nil when the loop hit the bound", result)
+	}
+	if got := inner.calls; got != limit {
+		t.Fatalf("llm calls = %d, want %d", got, limit)
+	}
+}
+
 func TestRun_Handoff(t *testing.T) {
 	worker := mustNew(t, makeStub(textResult("worker done"), nil), "worker", "does work")
 

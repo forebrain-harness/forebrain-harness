@@ -2323,6 +2323,169 @@ func TestOrchestrationReportsTheSettledRequestAndBillsEveryCall(t *testing.T) {
 	}
 }
 
+// runawayToolLLM embeds noopLLM for llm.LLM satisfaction and overrides Execute.
+// It asks for the tool on its first toolCalls calls and then returns a plain-text
+// final answer, so an unbounded loop finishes on its own instead of hanging.
+type runawayToolLLM struct {
+	noopLLM
+	mu        sync.Mutex
+	calls     int
+	toolCalls int
+}
+
+func (m *runawayToolLLM) Execute(context.Context, []llm.Message, []*llm.Tool) (*llm.Result, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	if m.calls > m.toolCalls {
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("final answer")})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	}
+	msg := llm.AssistantMessage(nil, llm.ToolCall{
+		ID: fmt.Sprintf("call-%d", m.calls), Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "echo", Arguments: `{}`},
+	})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+func (m *runawayToolLLM) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
+func TestExecuteStopsATurnThatKeepsAskingTheModel(t *testing.T) {
+	const limit = 3
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", "3")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "echo", ReadOnly: true, ConcurrencySafe: true})
+	echo, err := llm.NewTool("echo", "echoes its input", func(context.Context, *struct{}) (string, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("echo tool: %v", err)
+	}
+
+	inner := &runawayToolLLM{toolCalls: limit + 20}
+	res, err := wrapToolOrchestrationLLM(inner, st).Execute(
+		context.Background(), []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{echo},
+	)
+	const wantMsg = "the turn stopped asking the model: it hit the per-turn model call limit"
+	if err == nil || !strings.Contains(err.Error(), wantMsg) {
+		t.Fatalf("execute err = %v (model calls = %d), want error containing %q", err, inner.count(), wantMsg)
+	}
+	if res != nil {
+		t.Fatalf("result = %+v, want nil when the turn hit the bound", res)
+	}
+	if got := inner.count(); got != limit {
+		t.Fatalf("model calls = %d, want exactly %d (never above limit)", got, limit)
+	}
+}
+
+func TestExecuteLeavesABoundedTurnAlone(t *testing.T) {
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", "3")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "echo", ReadOnly: true, ConcurrencySafe: true})
+	echo, err := llm.NewTool("echo", "echoes its input", func(context.Context, *struct{}) (string, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("echo tool: %v", err)
+	}
+
+	batch := llm.AssistantMessage(nil, llm.ToolCall{
+		ID: "call-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "echo", Arguments: `{}`},
+	})
+	answer := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	inner := &scriptedRoundLLM{results: []*llm.Result{{Message: &batch}, {Message: &answer}}}
+
+	res, err := wrapToolOrchestrationLLM(inner, st).Execute(
+		context.Background(), []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{echo},
+	)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "answer" {
+		t.Fatalf("result = %+v, want the answer the model gave on the second call", res)
+	}
+}
+
+func TestExecuteModelCallLimitIsSentinel(t *testing.T) {
+	const limit = 3
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", "3")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "echo", ReadOnly: true, ConcurrencySafe: true})
+	echo, err := llm.NewTool("echo", "echoes its input", func(context.Context, *struct{}) (string, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("echo tool: %v", err)
+	}
+
+	inner := &runawayToolLLM{toolCalls: limit + 20}
+	res, err := wrapToolOrchestrationLLM(inner, st).Execute(
+		context.Background(), []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{echo},
+	)
+	if !errors.Is(err, ErrModelCallLimit) {
+		t.Fatalf("execute err = %v, want errors.Is ErrModelCallLimit", err)
+	}
+	if res != nil {
+		t.Fatalf("result = %+v, want nil when the turn hit the bound", res)
+	}
+	if got := inner.count(); got != limit {
+		t.Fatalf("model calls = %d, want %d", got, limit)
+	}
+}
+
+func TestExecuteModelCallLimitReturnsUncommittedSteerToQueue(t *testing.T) {
+	t.Setenv("FOREBRAIN_MAX_MODEL_CALLS_PER_TURN", "1")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "echo", ReadOnly: true, ConcurrencySafe: true})
+	echo, err := llm.NewTool("echo", "echoes its input", func(context.Context, *struct{}) (string, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("echo tool: %v", err)
+	}
+
+	rt := NewTurnInputRuntime()
+	calls := 0
+	inner := llmExecFunc(func(context.Context, []llm.Message, []*llm.Tool) (*llm.Result, error) {
+		calls++
+		if calls == 1 {
+			rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("queued mid-turn")})
+			msg := llm.AssistantMessage(nil, llm.ToolCall{
+				ID: "call-1", Type: llm.ToolTypeFunction,
+				Function: llm.FunctionCall{Name: "echo", Arguments: `{}`},
+			})
+			return &llm.Result{Message: &msg}, nil
+		}
+		return nil, errors.New("model called again after hitting the limit")
+	})
+
+	res, err := wrapToolOrchestrationLLM(inner, st).Execute(
+		WithTurnInputRuntime(context.Background(), rt), []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{echo},
+	)
+	if !errors.Is(err, ErrModelCallLimit) {
+		t.Fatalf("execute err = %v, want ErrModelCallLimit", err)
+	}
+	if res != nil {
+		t.Fatalf("result = %+v, want nil when the turn hit the bound", res)
+	}
+	if calls != 1 {
+		t.Fatalf("model calls = %d, want 1", calls)
+	}
+	snap := rt.Snapshot()
+	if len(snap) != 1 || llm.TextContent(snap[0].Parts...) != "queued mid-turn" {
+		t.Fatalf("queue snapshot = %+v, want the uncommitted steer back in pending", snap)
+	}
+}
+
 func TestNestedUsageAccumulatorPropagatesToOuterAccumulator(t *testing.T) {
 	outer := llm.NewUsageAccumulator()
 	ctx := llm.WithUsageAccumulator(context.Background(), outer)

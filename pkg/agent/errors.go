@@ -28,6 +28,9 @@ var (
 	ErrNameRequired = errors.New("agent name is required")
 	// ErrSessionSaveFailed is returned when the memory save after a successful run fails.
 	ErrSessionSaveFailed = errors.New("session save failed")
+	// ErrMaxIterations is returned when the agent loop hits maxIterations
+	// without the model ever answering without tool calls.
+	ErrMaxIterations = errors.New("agent stopped: it hit the maximum iteration count")
 )
 
 // ToolAlreadyExistsError is returned when a tool with the same name is already registered.
