@@ -429,29 +429,27 @@ func (s *Server) logRows(ctx context.Context, rows []telemetry.EventRow) ([]logR
 	return out, nil
 }
 
-// logSessionTitles names the conversations it was given, one lookup per distinct
-// id. A server with no session store, and a conversation the store does not
-// know, both leave the title empty: a log record outlives the session it
-// belonged to, and that is not an error.
+// logSessionTitles names the conversations it was given, in one batched read
+// per chunk of ids. A server with no session store, and a conversation the
+// store does not know, both leave the title empty: a log record outlives the
+// session it belonged to, and that is not an error.
+//
+// A store error is swallowed and leaves every title of this call empty (a nil
+// map), not a partial map and never a 500 on the page. That differs from the
+// per-id loop only in dropping partial results on a store failure: every
+// failed lookup in that loop already read as "" to callers, which all index
+// the map and never write to it or iterate it. A title is decoration on a
+// read-only page, so a state database hiccup must not turn the log into a 500.
+// (Project names beside it are not decoration and do fail the request; that
+// older inconsistency is not this function's to settle.) Like the loop before
+// it, this swallows the error without logging and adds no import for logging.
 func (s *Server) logSessionTitles(ctx context.Context, ids []string) map[string]string {
-	titles := make(map[string]string, len(ids))
 	if s.Sessions == nil {
-		return titles
+		return nil
 	}
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		if _, seen := titles[id]; seen {
-			continue
-		}
-		// The same store call the conversation page makes when it names one
-		// session (handleChatSession).
-		title, err := s.Sessions.SessionTitle(ctx, id)
-		if err != nil {
-			continue
-		}
-		titles[id] = title
+	titles, err := s.Sessions.SessionTitles(ctx, ids)
+	if err != nil {
+		return nil
 	}
 	return titles
 }

@@ -247,6 +247,88 @@ func TestLogsListsRecordsWithNames(t *testing.T) {
 	require.Empty(t, body.Records[0].SessionTitle)
 }
 
+// TestLogsNamesEveryDistinctSessionOnThePage pins that a page mentioning several
+// conversations names each of them (including two rows naming the same session),
+// and that a conversation reads as unnamed both when its stored title is its own
+// id and when the store has no row for it: no session_title in the JSON either way.
+// The titles arrive in one batched read now; this is the page-level proof that
+// the batch answers what the per-id loop did on healthy stores.
+func TestLogsNamesEveryDistinctSessionOnThePage(t *testing.T) {
+	fixture := newLogFixture(t)
+	at := fixture.at
+	ctx := context.Background()
+	// Ensure stores the title it is given, so passing the id back is how a
+	// session ends up unnamed: SessionTitle reads a title equal to the id as
+	// none.
+	require.NoError(t, fixture.server.Sessions.Ensure(ctx, "cli-0002", "cli-0002"))
+	require.NoError(t, fixture.server.Sessions.Ensure(ctx, "cli-0003", "第三个会话"))
+	fixture.writeRecords(t,
+		telemetry.Record{Time: at, Level: "INFO", Kind: "log", Msg: "fixture", Project: fixture.project.ProjectKey, Session: fixture.session},
+		telemetry.Record{Time: at.Add(time.Second), Level: "INFO", Kind: "log", Msg: "named", Session: "cli-0003"},
+		telemetry.Record{Time: at.Add(2 * time.Second), Level: "INFO", Kind: "log", Msg: "named-again", Session: "cli-0003"},
+		telemetry.Record{Time: at.Add(3 * time.Second), Level: "INFO", Kind: "log", Msg: "unnamed", Session: "cli-0002"},
+		telemetry.Record{Time: at.Add(4 * time.Second), Level: "INFO", Kind: "log", Msg: "gone", Session: "cli-9999"},
+	)
+
+	recorder := fixture.get(t, "/api/logs", fixture.server.handleLogs)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var body struct {
+		Records []struct {
+			Msg          string `json:"msg"`
+			SessionTitle string `json:"session_title"`
+		} `json:"records"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.Len(t, body.Records, 5)
+
+	// Keyed by message, not by position: the page serves newest first, and
+	// pinning an order here would pin telemetry's sort instead of the naming.
+	titles := map[string]string{}
+	for _, row := range body.Records {
+		titles[row.Msg] = row.SessionTitle
+	}
+	require.Equal(t, map[string]string{
+		"fixture":     "Gemini 工具循环 400 排查",
+		"named":       "第三个会话",
+		"named-again": "第三个会话",
+		"unnamed":     "",
+		"gone":        "",
+	}, titles)
+}
+
+// TestLogsTitlesAreNilWhenSessionStoreFails pins the store-error contract of
+// logSessionTitles: a failing session store yields a nil map (not a partial or
+// non-nil empty map), and the log handler still serves HTTP 200 with empty
+// session_title rather than panicking or returning 500. A separate closed DB
+// backs Sessions here so Projects (and logProjectsByKey) stay healthy.
+func TestLogsTitlesAreNilWhenSessionStoreFails(t *testing.T) {
+	fixture := newLogFixture(t)
+	ctx := context.Background()
+	closedDB, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "closed.db"))
+	require.NoError(t, err)
+	require.NoError(t, closedDB.Close())
+	fixture.server.Sessions = state.NewSessionStore(closedDB, "main")
+
+	titles := fixture.server.logSessionTitles(ctx, []string{fixture.session, "cli-0003"})
+	require.Nil(t, titles)
+
+	fixture.writeRecords(t,
+		telemetry.Record{Time: fixture.at, Level: "INFO", Kind: "log", Msg: "still served", Session: fixture.session},
+	)
+	recorder := fixture.get(t, "/api/logs", fixture.server.handleLogs)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var body struct {
+		Records []struct {
+			Msg          string `json:"msg"`
+			SessionTitle string `json:"session_title"`
+		} `json:"records"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.Len(t, body.Records, 1)
+	require.Equal(t, "still served", body.Records[0].Msg)
+	require.Empty(t, body.Records[0].SessionTitle)
+}
+
 func TestLogsProjectFilterTakesTheProjectID(t *testing.T) {
 	fixture := newLogFixture(t)
 	at := fixture.at

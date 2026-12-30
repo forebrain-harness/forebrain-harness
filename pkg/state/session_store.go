@@ -1488,6 +1488,87 @@ func (s *SessionStore) SessionTitle(ctx context.Context, id string) (string, err
 	return title, nil
 }
 
+// sessionTitlesChunk caps one query's IN list, for the reason
+// sessionLastActiveChunk gives: SQLite's default bound parameter limit is 999,
+// and staying well under it keeps one caller's id list working regardless of how
+// the install tuned the driver.
+const sessionTitlesChunk = 400
+
+// SessionTitles is SessionTitle for a list: the same agent boundary, the same
+// reading of a session that was never named (it stores its id as its title,
+// which is not a name), and the same answer for an id with no row.
+//
+// What differs is the shape of the answer, and it differs the way
+// LastActiveByIDs's does: a session with no title is absent from the map rather
+// than present with an empty one. Callers index the map, so both read as no
+// title, and one JSON field with omitempty on it cannot tell them apart.
+//
+// The query is by exact id in bounded chunks — never a scan of the session
+// table — so naming a page of log records costs one round trip per chunk
+// instead of one per record. On SQLite that is a hundred indexed lookups
+// becoming one; on a server engine it is a hundred network round trips becoming
+// one, which is the case this exists for.
+//
+// Ids are deduplicated here rather than left to the caller: a page of records
+// mentions a handful of conversations many times each, and a repeated id in the
+// IN list is a bound parameter spent on nothing.
+func (s *SessionStore) SessionTitles(ctx context.Context, ids []string) (map[string]string, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	cleaned := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id == "" {
+			continue
+		}
+		if _, repeat := seen[id]; repeat {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	out := make(map[string]string, len(cleaned))
+	d := dbx.DialectOf(s.db)
+	for start := 0; start < len(cleaned); start += sessionTitlesChunk {
+		end := start + sessionTitlesChunk
+		if end > len(cleaned) {
+			end = len(cleaned)
+		}
+		chunk := cleaned[start:end]
+		placeholders := dbx.Placeholders(d, 1, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		args = append(args, s.AgentID())
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT id, title FROM fb_sessions WHERE id IN (`+placeholders+`) AND agent_id=`+dbx.Placeholder(d, len(chunk)+1), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, title string
+			if err := rows.Scan(&id, &title); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			// The two ways SessionTitle answers "": a row that stores the id as
+			// its title, and one whose title is only whitespace.
+			if title = strings.TrimSpace(title); title == "" || title == id {
+				continue
+			}
+			out[id] = title
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *SessionStore) SetParentSessionID(ctx context.Context, id string, parentSessionID string) error {
 	if s == nil || s.db == nil {
 		return nil

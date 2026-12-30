@@ -1357,6 +1357,133 @@ func TestLastActiveByIDs(t *testing.T) {
 	}
 }
 
+// TestSessionTitles pins the batch read the log page names its rows with: exact
+// ids in (never a table scan), rows for this agent's sessions only, the three
+// ways a session reads as unnamed (no row, a title equal to the id, or a title
+// that trims to empty under Go strings.TrimSpace), repeated input ids handled
+// without wrong output, bounded-chunk reads past sessionTitlesChunk, and an
+// empty non-nil map for empty input.
+func TestSessionTitles(t *testing.T) {
+	db := openStateDB(t)
+	ours := NewSessionStore(db, "owner")
+	theirs := NewSessionStore(db, "other")
+	ctx := context.Background()
+	if err := ours.Ensure(ctx, "named", "第一个名字"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ours.Ensure(ctx, "unnamed", "unnamed"); err != nil {
+		t.Fatal(err)
+	}
+	// fb_sessions.title carries CHECK (TRIM(title) <> '') on all three engines,
+	// and SQL TRIM strips only 0x20 spaces, so "\t" is stored verbatim while Go
+	// strings.TrimSpace reads it as empty. Spaces-only titles cannot be stored.
+	if err := ours.Ensure(ctx, "blank", "\t"); err != nil {
+		t.Fatalf("Ensure blank tab title (SQL TRIM strips only 0x20 spaces): %v", err)
+	}
+	if err := theirs.Ensure(ctx, "foreign", "别人的名字"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ours.SessionTitles(ctx, []string{
+		"named", "named", "unnamed", "blank", "foreign", "never-created", "  ", "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"named": "第一个名字"}
+	if len(got) != len(want) || got["named"] != want["named"] {
+		t.Fatalf("SessionTitles = %v, want exactly %v", got, want)
+	}
+	for _, absent := range []string{"unnamed", "blank", "foreign", "never-created"} {
+		if _, ok := got[absent]; ok {
+			t.Fatalf("%q must be absent from the map, got %q", absent, got[absent])
+		}
+	}
+
+	// One named row in chunk 1 and one in chunk 2, with a repeated input of the
+	// first straddling the input boundary, so dropping or resetting a chunk
+	// fails. After input deduplication cleaned holds 452 ids: 400 in chunk 1
+	// and 52 in chunk 2, with "named" at index 0 and "tail-named" at index 451.
+	// Only the two named rows exist as database rows, so the test stays fast.
+	many := make([]string, 0, sessionTitlesChunk+50)
+	for i := 0; i < sessionTitlesChunk+50; i++ {
+		many = append(many, fmt.Sprintf("bulk-%d", i))
+	}
+	if err := ours.SetTitle(ctx, "named", "跨块之后还在"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ours.Ensure(ctx, "tail-named", "第二块的名字"); err != nil {
+		t.Fatal(err)
+	}
+	many = append([]string{"named"}, many...)
+	many = append(many, "tail-named", "named")
+	got, err = ours.SessionTitles(ctx, many)
+	if err != nil {
+		t.Fatalf("chunked query: %v", err)
+	}
+	if len(got) != 2 || got["named"] != "跨块之后还在" || got["tail-named"] != "第二块的名字" {
+		t.Fatalf("chunked query lost or duplicated rows across the cap: %v", got)
+	}
+
+	if got, err := ours.SessionTitles(ctx, nil); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("nil input = %v, %v; want an empty non-nil map and no error", got, err)
+	}
+	if got, err := ours.SessionTitles(ctx, []string{}); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty input = %v, %v; want an empty non-nil map and no error", got, err)
+	}
+	if got, err := ours.SessionTitles(ctx, []string{"", "   "}); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("whitespace-only input = %v, %v; want an empty non-nil map and no error", got, err)
+	}
+	var nilStore *SessionStore
+	if got, err := nilStore.SessionTitles(ctx, []string{"named"}); err != nil || got != nil {
+		t.Fatalf("nil store input = %v, %v; want nil map and no error", got, err)
+	}
+}
+
+// TestSessionTitlesAgreesWithSessionTitle is the only thing that can silently
+// break here: two methods answering the same question, drifting apart. Every id
+// the batch read is given must come back with exactly what the single read says,
+// where an absent map key and an empty string are the same map-index answer.
+func TestSessionTitlesAgreesWithSessionTitle(t *testing.T) {
+	db := openStateDB(t)
+	ours := NewSessionStore(db, "owner")
+	theirs := NewSessionStore(db, "other")
+	ctx := context.Background()
+	if err := ours.Ensure(ctx, "named", "第一个名字"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ours.Ensure(ctx, "unnamed", "unnamed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ours.Ensure(ctx, "padded", "  前后有空格  "); err != nil {
+		t.Fatal(err)
+	}
+	if err := ours.Ensure(ctx, "blank", "\t"); err != nil {
+		t.Fatalf("Ensure blank tab title (SQL TRIM strips only 0x20 spaces): %v", err)
+	}
+	if err := theirs.Ensure(ctx, "foreign", "别人的名字"); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := []string{"named", "unnamed", "padded", "blank", "foreign", "never-created"}
+	batch, err := ours.SessionTitles(ctx, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		single, err := ours.SessionTitle(ctx, id)
+		if err != nil {
+			t.Fatalf("SessionTitle(%q): %v", id, err)
+		}
+		if batch[id] != single {
+			t.Fatalf("SessionTitles[%q] = %q but SessionTitle = %q", id, batch[id], single)
+		}
+	}
+	if len(batch) != 2 || batch["named"] != "第一个名字" || batch["padded"] != "前后有空格" {
+		t.Fatalf("SessionTitles present entries = %v, want only named and trimmed padded titles", batch)
+	}
+}
+
 // A fork is the same conversation as stored: the model is sent exactly what it
 // was sent from the source — the compaction checkpoint and what follows it,
 // tool calls and their results — the recorded prompt state comes along so the
