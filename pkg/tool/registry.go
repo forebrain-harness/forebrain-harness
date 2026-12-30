@@ -198,21 +198,39 @@ func RegisterDefaultTools(a ToolAdder, st *State, rt *AgentToolRuntime) error {
 		registerMeta(tPresent, "Use when your work produced final files the user should receive (download and preview cards)", "session", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true})
 	}
 	for _, t := range []*llm.Tool{t1, t2, t3} {
-		_ = st.Register(a, t)
+		if err := st.Register(a, t); err != nil {
+			return err
+		}
 	}
-	_ = st.Register(a, t7)
-	_ = st.Register(a, tRetrieve)
-	_ = st.Register(a, tProcess)
-	_ = st.Register(a, t16)
-	_ = st.Register(a, t17)
+	if err := st.Register(a, t7); err != nil {
+		return err
+	}
+	if err := st.Register(a, tRetrieve); err != nil {
+		return err
+	}
+	if err := st.Register(a, tProcess); err != nil {
+		return err
+	}
+	if err := st.Register(a, t16); err != nil {
+		return err
+	}
+	if err := st.Register(a, t17); err != nil {
+		return err
+	}
 	if t21 != nil {
-		_ = st.Register(a, t21)
+		if err := st.Register(a, t21); err != nil {
+			return err
+		}
 	}
 	if tLSP != nil {
-		_ = st.Register(a, tLSP)
+		if err := st.Register(a, tLSP); err != nil {
+			return err
+		}
 	}
 	if tPresent != nil {
-		_ = st.Register(a, tPresent)
+		if err := st.Register(a, tPresent); err != nil {
+			return err
+		}
 	}
 	return registerSessionAndMemoryTools(a, st, rt)
 }
@@ -439,8 +457,7 @@ func registerProductTools(a ToolAdder, st *State, rt *AgentToolRuntime) error {
 		return err
 	}
 	registerToolMeta(st, t1, "Use when blocked on a decision only the user can make: asks structured questions via the action queue", "session", event.ToolMeta{ReadOnly: true})
-	_ = st.Register(a, t1)
-	return nil
+	return st.Register(a, t1)
 }
 
 func newUserInteractionTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {

@@ -33,7 +33,9 @@ func registerSessionAndMemoryTools(a ToolAdder, st *State, rt *AgentToolRuntime)
 			return err
 		}
 		registerToolMeta(st, cb, contextBudgetMeta, "session", event.ToolMeta{ReadOnly: true, ConcurrencySafe: true})
-		_ = st.Register(a, cb)
+		if err := st.Register(a, cb); err != nil {
+			return err
+		}
 		stateRoot := rt.StateRoot()
 		if strings.TrimSpace(stateRoot) == "" {
 			return registerProductTools(a, st, rt)
@@ -76,14 +78,22 @@ func registerSessionAndMemoryTools(a ToolAdder, st *State, rt *AgentToolRuntime)
 			registerToolMeta(st, t3b, "Use when the plan is written and you're ready to leave plan mode for approval", "session", event.ToolMeta{ReadOnly: true})
 		}
 		registerToolMeta(st, t12, "Use when investigating or reviewing: save, read, or clear session-scoped working notes to synthesize later", "session", event.ToolMeta{})
-		_ = st.Register(a, t1)
+		if err := st.Register(a, t1); err != nil {
+			return err
+		}
 		if t3 != nil {
-			_ = st.Register(a, t3)
+			if err := st.Register(a, t3); err != nil {
+				return err
+			}
 		}
 		if t3b != nil {
-			_ = st.Register(a, t3b)
+			if err := st.Register(a, t3b); err != nil {
+				return err
+			}
 		}
-		_ = st.Register(a, t12)
+		if err := st.Register(a, t12); err != nil {
+			return err
+		}
 	}
 	// A batch task has no memory: it runs for a business system, not for the
 	// person whose preferences and history the memory tools serve.
@@ -111,7 +121,9 @@ func registerSessionAndMemoryTools(a ToolAdder, st *State, rt *AgentToolRuntime)
 			if meta, ok := memoryMeta[t.Name()]; ok {
 				registerToolMeta(st, t, meta.desc, "memory", meta.flags)
 			}
-			_ = st.Register(a, t)
+			if err := st.Register(a, t); err != nil {
+				return err
+			}
 		}
 	}
 	return registerProductTools(a, st, rt)

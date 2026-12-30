@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -267,5 +268,23 @@ func TestBatchToolSetHasNoHumanInTheLoop(t *testing.T) {
 		if !names[required] {
 			t.Fatalf("a coding conversation is missing %s, so the batch assertion proves nothing", required)
 		}
+	}
+}
+
+// refusingToolAdder 是一个 AddTool 永远失败的 ToolAdder。它存在的唯一理由是
+// 让注册错误可注入：*agent.Agent 在 loadLocked 内部构造，测试无法替换。
+type refusingToolAdder struct{ err error }
+
+func (r refusingToolAdder) AddTool(*llm.Tool) error { return r.err }
+
+// TestRegisterDefaultToolsReportsAnAgentThatRefusesATool 钉住的是：
+// 一个工具挂不上去时，装配失败必须被报出来，而不是让调用方拿着残缺的
+// 工具表继续上线。
+func TestRegisterDefaultToolsReportsAnAgentThatRefusesATool(t *testing.T) {
+	st := NewState(t.TempDir())
+	want := errors.New("agent refused the tool")
+	err := RegisterDefaultTools(refusingToolAdder{err: want}, st, &AgentToolRuntime{Cfg: &appcfg.Root{}})
+	if !errors.Is(err, want) {
+		t.Fatalf("RegisterDefaultTools err = %v, want %v", err, want)
 	}
 }
