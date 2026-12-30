@@ -1537,3 +1537,68 @@ func TestBoundSocketIsNotToldAboutAnotherSessionsTree(t *testing.T) {
 	require.Equal(t, ids[0], event.SessionID)
 	expectNoChatOp(t, theirsMsgs, "peer_tree_event", 700*time.Millisecond)
 }
+
+// TestChatSocketUnsubscribesNotifierOnErrorExit pins that a chat socket exiting
+// through a run_error return (not the readErrors disconnect branch) drops its
+// Notifier subscription. A leaked non-nil handler keeps accepting Publish into
+// the dead socket's queue, which marks the event delivered so pending never
+// sees it and Drain returns nothing.
+func TestChatSocketUnsubscribesNotifierOnErrorExit(t *testing.T) {
+	s := &Server{Home: t.TempDir(), Notifier: event.NewNotifier()}
+	up := websocket.Upgrader{}
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		s.serveChatSocket(r.Context(), c, wsConnOptions{stdio: true})
+	}))
+	defer server.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
+
+	const sessionID = "ws-unsub-error-exit"
+	var connected wsServerMsg
+	require.NoError(t, conn.ReadJSON(&connected))
+	require.Equal(t, "connected", connected.Op)
+
+	// Half a skill selection fails resolveExplicitSkillSelection after start_run
+	// has subscribed, returning through the run_error exit path.
+	require.NoError(t, conn.WriteJSON(wsClientMsg{
+		Op:        "start_run",
+		RequestID: "run-1",
+		SessionID: sessionID,
+		Message:   wsClientMessage{Content: "hi", SkillName: "name-without-path"},
+	}))
+	sawRunError := false
+	for {
+		var msg wsServerMsg
+		readErr := conn.ReadJSON(&msg)
+		if readErr != nil {
+			require.True(t, sawRunError, "socket closed before run_error: %v", readErr)
+			break
+		}
+		if msg.Op == "run_error" && msg.RequestID == "run-1" {
+			require.Equal(t, errSkillSelectionIncomplete.Error(), msg.Error)
+			sawRunError = true
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("chat socket handler did not return")
+	}
+
+	s.Notifier.Publish(sessionID, event.TaskEvent{EventKind: event.EventStarted})
+	got := s.Notifier.Drain(sessionID)
+	if len(got) != 1 {
+		t.Fatalf("event went to a dead socket subscription instead of pending after socket exit: drained %d event(s), want 1", len(got))
+	}
+	require.Equal(t, event.EventStarted, got[0].EventKind)
+}

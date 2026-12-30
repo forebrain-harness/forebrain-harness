@@ -335,3 +335,85 @@ func BenchmarkPublish(b *testing.B) {
 		n.Publish("bench", TaskEvent{EventKind: EventProgress})
 	}
 }
+
+// TestUnsubscribeForgetsTheSubscription 钉住退订之后的状态：槽位被真正移除，
+// 而且一个没有订阅者的会话不再占着 map 的 key。今天的实现把 list[idx] 置成
+// nil，于是每次 ws 重连都在切片上留一个永久的洞，Publish/PublishAll 每次都要
+// 把它们整段拷贝一遍。
+func TestUnsubscribeForgetsTheSubscription(t *testing.T) {
+	n := NewNotifier()
+	for i := 0; i < 100; i++ {
+		unsub := n.Subscribe("churn", func(TaskEvent) {})
+		unsub()
+	}
+	n.mu.RLock()
+	slots := len(n.subs["churn"])
+	_, keyed := n.subs["churn"]
+	n.mu.RUnlock()
+	if slots != 0 {
+		t.Fatalf("100 subscribe/unsubscribe pairs left %d slot(s) behind, want 0", slots)
+	}
+	if keyed {
+		t.Fatal("a session with no subscribers still holds a map key")
+	}
+}
+
+// TestUnsubscribeIsIdempotent 是退订幂等守卫，不是红→绿测试：若实现按捕获下标直接切片，
+// 第二次调用会删掉移位补位的邻居（unsubGone 在下标 0，会误删后面的 kept）；
+// 按指针身份查找或置 nil 的实现重复调用都安全，今天旧实现也通过。
+func TestUnsubscribeIsIdempotent(t *testing.T) {
+	n := NewNotifier()
+	var mu sync.Mutex
+	var gone, kept int
+	unsubGone := n.Subscribe("pair", func(TaskEvent) {
+		mu.Lock()
+		gone++
+		mu.Unlock()
+	})
+	n.Subscribe("pair", func(TaskEvent) {
+		mu.Lock()
+		kept++
+		mu.Unlock()
+	})
+
+	unsubGone()
+	unsubGone()
+	unsubGone()
+
+	n.Publish("pair", TaskEvent{EventKind: EventStarted})
+	mu.Lock()
+	defer mu.Unlock()
+	if gone != 0 {
+		t.Fatalf("an unsubscribed handler was called %d time(s)", gone)
+	}
+	if kept != 1 {
+		t.Fatalf("the surviving subscription was called %d time(s), want exactly 1", kept)
+	}
+}
+
+// TestUnsubscribeKeepsTheOrderOfTheSurvivors 钉住：删掉中间一个订阅之后，
+// 剩下的仍然按订阅顺序投递。这是把「按下标删除」写错时最容易破的性质。
+func TestUnsubscribeKeepsTheOrderOfTheSurvivors(t *testing.T) {
+	n := NewNotifier()
+	var mu sync.Mutex
+	var order []string
+	record := func(name string) func(TaskEvent) {
+		return func(TaskEvent) {
+			mu.Lock()
+			order = append(order, name)
+			mu.Unlock()
+		}
+	}
+	n.Subscribe("three", record("first"))
+	unsubMiddle := n.Subscribe("three", record("middle"))
+	n.Subscribe("three", record("last"))
+
+	unsubMiddle()
+	n.Publish("three", TaskEvent{EventKind: EventStarted})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 2 || order[0] != "first" || order[1] != "last" {
+		t.Fatalf("delivery order after removing the middle = %v, want [first last]", order)
+	}
+}

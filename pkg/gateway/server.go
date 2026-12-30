@@ -1482,6 +1482,13 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 	defer runEvtSub.Close()
 	var wsSid string
 	var unsubWS func()
+	// Unsubscribe on every exit path, not just the readErrors branch; the
+	// subscription closure is idempotent and is re-pointed on rebind.
+	defer func() {
+		if unsubWS != nil {
+			unsubWS()
+		}
+	}()
 	// The MCP status subscription is per bound session, like unsubWS, and is
 	// re-pointed on every switch so a socket only ever hears about the servers of
 	// the session it is showing. The callback enqueues rather than writes: it runs
