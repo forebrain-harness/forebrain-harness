@@ -278,6 +278,42 @@ func TestCreateWorktreeNeedsARepository(t *testing.T) {
 	}
 }
 
+// TestRemoveWorktree pins cleanup after a failed
+// worktree dispatch: the directory and the branch go, removing again is a
+// no-op, and the name is free for a new worktree.
+func TestRemoveWorktree(t *testing.T) {
+	repo := gitRepoFixture(t)
+	ctx := context.Background()
+	dir, err := CreateWorktree(ctx, repo, "remove-me")
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if err := RemoveWorktree(ctx, repo, "remove-me"); err != nil {
+		t.Fatalf("RemoveWorktree: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the worktree directory still exists after RemoveWorktree: stat err = %v", err)
+	}
+	if out := strings.TrimSpace(gitIn(t, repo, "branch", "--list", "remove-me")); out != "" {
+		t.Fatalf("the branch still exists after RemoveWorktree: %q", out)
+	}
+	if list := gitIn(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, dir) {
+		t.Fatalf("git still lists the removed worktree:\n%s", list)
+	}
+	if err := RemoveWorktree(ctx, repo, "remove-me"); err != nil {
+		t.Fatalf("a second RemoveWorktree must be a no-op, got %v", err)
+	}
+	if _, err := CreateWorktree(ctx, repo, "remove-me"); err != nil {
+		t.Fatalf("the removed name cannot be reused: %v", err)
+	}
+	if err := RemoveWorktree(ctx, repo, "../escape"); err == nil {
+		t.Fatal("RemoveWorktree with a non-kebab-case name must fail")
+	}
+	if err := RemoveWorktree(ctx, t.TempDir(), "demo"); err == nil {
+		t.Fatal("RemoveWorktree outside a repository must fail")
+	}
+}
+
 // TestLinkedWorktreeTopFindsTheInnermostWorktree pins the path-to-tree answer
 // the write ledger records: a file inside a linked worktree names that
 // worktree, the innermost one when worktrees are nested, and a path in the

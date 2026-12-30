@@ -138,6 +138,46 @@ func CreateWorktree(ctx context.Context, projectRoot, name string) (string, erro
 	return resolved, nil
 }
 
+// RemoveWorktree removes the worktree <main worktree>/.worktrees/<name> and
+// deletes its branch <name>. A worktree directory or branch that is already
+// gone is not an error, so cleanup of a failed dispatch is idempotent.
+func RemoveWorktree(ctx context.Context, projectRoot, name string) error {
+	name = strings.TrimSpace(name)
+	if !worktreeNamePattern.MatchString(name) {
+		return fmt.Errorf("worktree name %q is not a short kebab-case name", name)
+	}
+	projectRoot = strings.TrimSpace(projectRoot)
+	mainRoot := MainWorktreeRoot(ctx, projectRoot)
+	if mainRoot == "" {
+		return fmt.Errorf("worktree removal needs a git repository: %s is not inside one", projectRoot)
+	}
+	dir := filepath.Join(mainRoot, WorktreesDirName, name)
+	if _, err := shellDiffRun(ctx, shellDiffDiscoveryEnv(), worktreeCreateTimeout, nil,
+		"-C", mainRoot, "worktree", "remove", "--force", dir); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Already gone: git had no worktree left to remove and no directory
+		// remains at the path. A path still on disk is a real failure.
+		if _, statErr := os.Lstat(dir); !os.IsNotExist(statErr) {
+			return err
+		}
+	}
+	if _, err := shellDiffRun(ctx, shellDiffDiscoveryEnv(), worktreeCreateTimeout, nil,
+		"-C", mainRoot, "branch", "-D", name); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Already gone only when the branch ref really is absent; a branch
+		// that still exists failed to delete for a reason the caller needs.
+		if _, refErr := shellDiffRun(ctx, shellDiffDiscoveryEnv(), worktreeCreateTimeout, nil,
+			"-C", mainRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+name); refErr == nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // IsLinkedWorktreeTop reports whether dir is the top of a linked git
 // worktree: its .git is a file naming an administrative directory that holds a
 // commondir file, which git writes for linked worktrees only. A main

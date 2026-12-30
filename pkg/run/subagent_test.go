@@ -9389,6 +9389,45 @@ func TestDispatchSubagentCreatesAndRunsInItsWorktree(t *testing.T) {
 	}
 }
 
+// TestSubagentDispatchFailureRemovesWorktree pins cleanup of a worktree the
+// dispatch created before failing: an unknown subtype is resolved after the
+// tree is on disk, and the dispatch must take both the tree and its branch
+// away again so the name is not left orphaned.
+func TestSubagentDispatchFailureRemovesWorktree(t *testing.T) {
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	subagentWorktreeRepo(t, project)
+	fac, _ := newDispatchFactory(t)
+	fac.ProjectRoot = project
+	ran := false
+	_, _, err = dispatchSubagent(dispatchTestCtx(), fac, subagentDispatch{
+		taskID:   "task-worktree-unknown-type",
+		task:     "work in a worktree",
+		subtype:  "no-such-subagent-type",
+		worktree: "orphan-demo",
+		resolve:  agent.ResolvePublicSubtype,
+		run: func(_ context.Context, _ Factory, _ preparedSubagent) (string, error) {
+			ran = true
+			return "done", nil
+		},
+	})
+	if err == nil {
+		t.Fatal("dispatchSubagent with an unknown subtype must fail")
+	}
+	if ran {
+		t.Fatal("a dispatch that failed preparation must not run")
+	}
+	dir := filepath.Join(project, toolpkg.WorktreesDirName, "orphan-demo")
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("the failed dispatch left an orphan worktree directory at %s (stat err: %v)", dir, statErr)
+	}
+	if out, refErr := exec.Command("git", "-C", project, "show-ref", "--verify", "refs/heads/orphan-demo").CombinedOutput(); refErr == nil {
+		t.Fatalf("the failed dispatch left branch orphan-demo behind: %s", strings.TrimSpace(string(out)))
+	}
+}
+
 // TestDispatchSubagentRefusesAWorktreeInABatchContext pins the combination a
 // dispatch may not ask for: a batch task's unattended approval rule and an
 // isolation boundary cannot both hold, and the refusal names the reason.

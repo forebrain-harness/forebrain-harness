@@ -2088,6 +2088,10 @@ func ensureSubagentSession(ctx context.Context, fac Factory, entry agent.History
 // reach only forks born after them.
 const forkSystemPromptKey = "fork_system_prompt"
 
+// worktreeCleanupTimeout bounds the removal of a worktree a dispatch created
+// and never handed over to a running subagent.
+const worktreeCleanupTimeout = 60 * time.Second
+
 // forkSubagentToolRegistrar is the tool set a fork subagent runs with: the
 // dispatching runtime's own tools, cloned per registry.
 //
@@ -2166,6 +2170,8 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	// A batch task is refused: its unattended approval rule and an isolation
 	// boundary cannot be mixed without one of them lying about the other.
 	worktreeDir := ""
+	worktreeName := ""
+	worktreeOwned := false
 	if name := strings.TrimSpace(d.worktree); name != "" {
 		if tool.TaskWorkspaceFromContext(baseCtx) != "" {
 			return preparedSubagent{}, fmt.Errorf("a worktree dispatch needs an interactive session")
@@ -2175,7 +2181,22 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 			return preparedSubagent{}, err
 		}
 		worktreeDir = dir
+		worktreeName = name
+		worktreeOwned = true
 	}
+	// A worktree created above belongs to this dispatch until it hands the run
+	// over: every later error return removes the tree and its branch so a
+	// failed dispatch leaves neither an orphan worktree nor a taken name.
+	defer func() {
+		if !worktreeOwned || worktreeDir == "" {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), worktreeCleanupTimeout)
+		defer cancel()
+		if rmErr := tool.RemoveWorktree(cleanupCtx, fac.projectRoot(), worktreeName); rmErr != nil {
+			slog.Warn("remove orphan worktree after failed subagent dispatch", "worktree", worktreeDir, "err", rmErr)
+		}
+	}()
 	cat := SubagentCatalogFor(fac.appConfig(), fac.AgentName).ForProjectType(fac.projectType())
 	parent := strings.TrimSpace(tool.RunIDFromContext(baseCtx))
 	sid := strings.TrimSpace(llm.AgentSessionIDFromContext(baseCtx))
@@ -2439,6 +2460,7 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	// here on: the deferred release above stands down, and the execution
 	// releases the queue when it ends.
 	handedOver = true
+	worktreeOwned = false
 	return preparedSubagent{
 		ctx:             cctx,
 		cancel:          cancel,
