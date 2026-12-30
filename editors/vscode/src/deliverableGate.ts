@@ -78,7 +78,7 @@ export function browserOpenArgv(
   defaultBrowserBundleID: string,
 ): { name: string; args: string[] } {
   if (goos === 'darwin') return { name: 'open', args: ['-b', defaultBrowserBundleID, filePath] };
-  if (goos === 'windows') return { name: 'cmd', args: ['/c', 'start', '', filePath] };
+  if (goos === 'windows') return { name: 'rundll32', args: ['url.dll,FileProtocolHandler', filePath] };
   return { name: 'xdg-open', args: [filePath] };
 }
 

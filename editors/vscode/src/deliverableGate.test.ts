@@ -69,9 +69,16 @@ test('browserOpenArgv names the default browser on macOS and the OS launcher els
     name: 'open', args: ['-b', 'com.google.Chrome', '/tmp/a page.html'],
   });
   assert.deepEqual(browserOpenArgv('C:\\a.html', 'windows', ''), {
-    name: 'cmd', args: ['/c', 'start', '', 'C:\\a.html'],
+    name: 'rundll32', args: ['url.dll,FileProtocolHandler', 'C:\\a.html'],
   });
   assert.deepEqual(browserOpenArgv('/tmp/a.html', 'linux', ''), { name: 'xdg-open', args: ['/tmp/a.html'] });
+});
+
+test('browserOpenArgv keeps Windows metacharacters in one argument without cmd.exe', () => {
+  const filePath = 'C:\\out\\report&calc%1.html';
+  assert.deepEqual(browserOpenArgv(filePath, 'windows', ''), {
+    name: 'rundll32', args: ['url.dll,FileProtocolHandler', filePath],
+  });
 });
 
 test('bundleIDFromLSHandlersJSON picks https then http handler and falls back to Safari', () => {
