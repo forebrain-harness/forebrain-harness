@@ -2064,3 +2064,60 @@ func TestMemoryRecallUnavailableCitationHeadKeepsItsDeclaredRange(t *testing.T) 
 		"an unplaced citation still names the range it declared")
 	require.Contains(t, strings.Join(lines, "\n"), "Location not recorded. No highlight available.")
 }
+
+// TestMemoryRecallReplayDropsTheSwitchReadAndReadsAfterReplay pins the resume
+// path (plan 629): a read started by a session switch is abandoned when the
+// replay begins so it cannot race the replay's own store reads with its
+// deadline running, and a fresh read issued once the replay has drawn fills
+// the footer for the conversation on screen.
+func TestMemoryRecallReplayDropsTheSwitchReadAndReadsAfterReplay(t *testing.T) {
+	t.Cleanup(func() { setUIPanelActive(false) })
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallGrownFixture())
+	session.transcript = "stored conversation"
+	gate := make(chan struct{})
+	session.setGate(gate)
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	// The switch starts its read; it is still waiting on the gate.
+	requestMemoryRecallRead(r, state)
+	recallAwaitStart(t, session)
+	require.True(t, state.memoryRecallRead.inflight)
+
+	cmds := newCommandController(session, r, &stubSelector{}, nil, "")
+	cmds.beforeReplay = func() { state.abandonMemoryRecallRead() }
+	cmds.afterReplay = func() { requestMemoryRecallRead(r, state) }
+	cmds.replaySession("s-main", nil)
+
+	// The switch's read was cancelled by the replay start, and the read the
+	// replay issued after drawing is the one now waiting.
+	recallAwaitStart(t, session)
+	ctxs := session.contexts()
+	require.Len(t, ctxs, 2)
+	require.ErrorIs(t, ctxs[0].Err(), context.Canceled, "the switch's read is abandoned when the replay begins")
+	require.NoError(t, ctxs[1].Err(), "the post-replay read runs with its own live deadline")
+
+	// Let both reads answer: the abandoned generation's answer is dropped and
+	// the post-replay answer fills the footer entry.
+	close(gate)
+	for i := 0; i < 2; i++ {
+		require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	}
+	require.Equal(t, memoryRecallCounts{Cited: 3, Recalled: 5}, r.memoryRecall)
+	repaintPeerPanelScreen(r)
+	require.GreaterOrEqual(t, r.vpMemoriesSpan.row, 0, "the post-replay read fills the footer entry")
+}
+
+// TestReplayEmptyConversationStillRunsAfterReplay pins the emptied-conversation
+// shape (/rewind back past every message): a replay with nothing to draw still
+// runs afterReplay, so the recall figures read then cannot outlive their rows.
+func TestReplayEmptyConversationStillRunsAfterReplay(t *testing.T) {
+	session := newRecallReadSession(nil)
+	r := memoryRecallFooterScreen(t, 120, 40)
+	cmds := newCommandController(session, r, &stubSelector{}, nil, "")
+	after := 0
+	cmds.afterReplay = func() { after++ }
+	cmds.replaySession("s-empty", nil)
+	require.Equal(t, 1, after, "an empty replay still runs the after-replay hook")
+}

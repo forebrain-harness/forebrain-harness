@@ -255,6 +255,13 @@ func Run(ctx context.Context, opts Options) error {
 	cmds.resetScreen = func() {
 		resetStreamTranscript(renderer, &state)
 	}
+	// A replay replaces the screen and blocks the loop while it loads and
+	// redraws the conversation. A recall read that was started before it (by a
+	// session switch) would race those reads while its deadline ticks; the
+	// replay drops it and asks for a fresh read once it has finished drawing.
+	cmds.beforeReplay = func() {
+		state.abandonMemoryRecallRead()
+	}
 	// /peers picks a held message; its question is the idle loop's own, asked
 	// here with the message the person chose. The message joins the state's
 	// list first, so its settlement is reported and named the same way as one
@@ -288,6 +295,11 @@ func Run(ctx context.Context, opts Options) error {
 	cmds.afterReplay = func() {
 		state.refreshAgentRoster(&reducer)
 		state.agentWorking.sync(renderer, tracker)
+		// The transcript on screen is the one the store holds (and after
+		// /rewind, one whose hidden rows no longer count): read this
+		// conversation's recall view again for the footer and an open overlay,
+		// now that the replay no longer competes for the loop or the store.
+		requestMemoryRecallRead(renderer, &state)
 	}
 	var turnWorkedStatus string
 
@@ -602,8 +614,9 @@ func Run(ctx context.Context, opts Options) error {
 			defer state.resumeQueueAutosend()
 			if ev.RequestSessionSelect {
 				if selected, ok := cmds.handleResume(context.Background(), state.sessionID); ok {
-					switchStreamSession(context.Background(), &state, renderer, tracker, selected)
-					cmds.printSessionResumeContext(selected)
+					if switched, _, _ := switchStreamSession(context.Background(), &state, renderer, tracker, selected); switched {
+						cmds.printSessionResumeContext(state.sessionID)
+					}
 				}
 			}
 			if ev.RequestPicker != nil {
@@ -1549,8 +1562,9 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 		return true, false, ComposerSubmission{}, false
 	case "resume":
 		if selected, ok := cmds.handleResume(ctx, state.sessionID); ok {
-			switchStreamSession(ctx, state, renderer, tracker, selected)
-			cmds.printSessionResumeContext(selected)
+			if switched, _, _ := switchStreamSession(ctx, state, renderer, tracker, selected); switched {
+				cmds.printSessionResumeContext(state.sessionID)
+			}
 		}
 		return true, false, ComposerSubmission{}, false
 	case "permissions":
@@ -2402,9 +2416,6 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 	// The event funnel gates painting on the conversation being looked at,
 	// so the switch has to re-point it together with the surface.
 	state.session.SetViewingSession(next)
-	// The conversation's recall view is its own session tree's: the footer's
-	// entry is read again for the one now on screen (plan 629).
-	requestMemoryRecallRead(renderer, state)
 	syncPlanModeIndicator(renderer, state)
 	// The conversation's runtime follows the conversation: it is bound to its
 	// project's runner here, and the status line — failures and progress —
@@ -2481,6 +2492,11 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 			renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "model", Content: warning, Final: true})
 		}
 	}
+	// The conversation's recall view is its own session tree's: the footer's
+	// entry is read again for the one now on screen, once the switch's own
+	// blocking work (runtime bind, screen reset) is done (plan 629). A replay
+	// that follows drops this read and asks for its own when it has drawn.
+	requestMemoryRecallRead(renderer, state)
 	// The conversation just brought on screen may owe the person an approval its
 	// turn could not ask while it was off screen (plan 522 B2/B3): the same
 	// surface approval loop a turn runs re-asks it here. Nothing is asked when
@@ -6639,8 +6655,9 @@ func applySlashOutcome(ctx context.Context, cmds *commandController, renderer *R
 	}
 	if outcome.SelectSession && cmds != nil {
 		if selected, ok := cmds.handleResume(ctx, state.sessionID); ok && strings.TrimSpace(selected) != "" {
-			switchStreamSession(ctx, state, renderer, tracker, selected)
-			cmds.printSessionResumeContext(state.sessionID)
+			if switched, _, _ := switchStreamSession(ctx, state, renderer, tracker, selected); switched {
+				cmds.printSessionResumeContext(state.sessionID)
+			}
 		}
 	}
 	if outcome.ManagePermissions && cmds != nil {

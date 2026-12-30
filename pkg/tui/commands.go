@@ -49,6 +49,12 @@ type commandController struct {
 	// finds no card to settle and opens an orphan while the replayed one
 	// ticks forever.
 	replayCardsTo *Reducer
+	// beforeReplay, when wired by the main loop, runs at the start of a replay,
+	// before any of its store reads block the loop. A recall read started
+	// earlier (by a switch, or an open overlay) would race the replay's own
+	// reads with its deadline already running; the replay drops that read and
+	// asks for a fresh one once it has finished drawing (afterReplay).
+	beforeReplay func()
 	// afterReplay, when wired by the main loop, runs once a replay has drawn
 	// everything it rebuilt and taken over its cards. A replay can leave a
 	// subagent running — the process it ran in may be gone, or the replayed
@@ -107,10 +113,18 @@ func (c *commandController) replaySession(sessionID string, note func(messages i
 	if c == nil || c.renderer == nil || c.session == nil {
 		return
 	}
+	if c.beforeReplay != nil {
+		c.beforeReplay()
+	}
 	sid := strings.TrimSpace(sessionID)
 	turns, err := c.session.SurfaceTranscriptMessages(context.Background(), sid)
 	if err != nil {
 		c.renderer.PrintError(fmt.Errorf("failed to load session transcript: %w", err))
+		// beforeReplay already dropped any read started before the replay;
+		// the footer still settles for the conversation on screen.
+		if c.afterReplay != nil {
+			c.afterReplay()
+		}
 		return
 	}
 	events := []event.RunEvent(nil)
@@ -134,6 +148,12 @@ func (c *commandController) replaySession(sessionID string, note func(messages i
 		turns = primaryTranscriptTurns(turns)
 	}
 	if len(turns) == 0 && len(events) == 0 {
+		// An emptied conversation still settles what the loop tracks for it —
+		// after /rewind the footer's memory recall figures must not outlive the
+		// rows they counted.
+		if c.afterReplay != nil {
+			c.afterReplay()
+		}
 		return
 	}
 	// A replay replaces the screen rather than adding to it: what is on screen
