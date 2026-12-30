@@ -157,13 +157,15 @@ const reasonSourceTranscriptGone = "source transcript no longer present; cannot 
 
 // SessionOutcome is one imported (or refused) conversation.
 type SessionOutcome struct {
-	SourcePath string
-	TargetID   string
-	Title      string
-	Status     string
-	Reason     string
-	Messages   int
-	IsChild    bool
+	SourcePath    string
+	TargetID      string
+	Title         string
+	Status        string
+	Reason        string
+	Messages      int
+	IsChild       bool
+	ImagesWritten int
+	ImagesKept    int
 }
 
 // sessionUnit is one transcript to import, in source-agnostic form: where it
@@ -633,6 +635,9 @@ func importOneSession(ctx context.Context, opts *Options, unit sessionUnit, pars
 		return outcome, 0
 	}
 
+	rowsCopy := append([]parsedRow(nil), parsed.Rows...)
+	outcome.ImagesWritten, outcome.ImagesKept = externalizeSessionImages(project.Root, targetID, rowsCopy, opts.DryRun)
+
 	tx, err := dbx.BeginTx(ctx, opts.DB, nil)
 	if err != nil {
 		outcome.Status = StatusFailed
@@ -643,9 +648,11 @@ func importOneSession(ctx context.Context, opts *Options, unit sessionUnit, pars
 
 	// Assign, not declare: a failure here is what the outcome must report
 	// below, and a fresh err would leave the outer one nil.
-	if err = insertSession(ctx, tx, opts, targetID, parentID, parsed, project); err == nil {
+	parsedToWrite := *parsed
+	parsedToWrite.Rows = rowsCopy
+	if err = insertSession(ctx, tx, opts, targetID, parentID, &parsedToWrite, project); err == nil {
 		var inserted int
-		inserted, err = insertRows(ctx, tx, targetID, parsed)
+		inserted, err = insertRows(ctx, tx, targetID, &parsedToWrite)
 		if err == nil && ledger != nil {
 			// Codex plan records are not known yet — the extraction that
 			// produces them runs after the session import — so the row is
@@ -752,6 +759,12 @@ func appendSessionDelta(ctx context.Context, opts *Options, ledger *unitLedger, 
 		}
 		return outcome, 0
 	}
+	sessionCwd := ""
+	if err := opts.DB.QueryRowContext(ctx, migratedSessionCwdSelectSQL.For(dbx.DialectOf(opts.DB)), unit.TargetID, strings.TrimSpace(opts.AgentID)).Scan(&sessionCwd); err != nil {
+		sessionCwd = ""
+	}
+	outcome.ImagesWritten, outcome.ImagesKept = externalizeSessionImages(sessionCwd, unit.TargetID, newRows, opts.DryRun)
+
 	if opts.DryRun {
 		outcome.Status = StatusUpdated
 		outcome.Messages = len(newRows)

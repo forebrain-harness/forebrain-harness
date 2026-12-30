@@ -158,20 +158,41 @@ func countMCP(outcomes []MCPOutcome, scope string, native bool) int {
 
 // RunSource dispatches an import to its source implementation.
 func RunSource(ctx context.Context, source string, opts *Options, progress func(Progress)) (*Report, error) {
+	var report *Report
+	var err error
 	switch Kind(strings.TrimSpace(strings.ToLower(source))) {
 	case "", KindClaude:
-		return RunClaude(ctx, opts, progress)
+		report, err = RunClaude(ctx, opts, progress)
 	case KindCodex:
-		return RunCodex(ctx, opts, progress)
+		report, err = RunCodex(ctx, opts, progress)
 	case KindWorkBuddy:
-		return RunWorkBuddy(ctx, opts, progress)
+		report, err = RunWorkBuddy(ctx, opts, progress)
 	case KindQoderCN, KindQoder:
-		return RunQoder(ctx, Kind(strings.TrimSpace(strings.ToLower(source))), opts, progress)
+		report, err = RunQoder(ctx, Kind(strings.TrimSpace(strings.ToLower(source))), opts, progress)
 	case KindZCode:
-		return RunZCode(ctx, opts, progress)
+		report, err = RunZCode(ctx, opts, progress)
 	default:
 		return nil, fmt.Errorf("unknown migration source %q", source)
 	}
+	if err != nil || report == nil {
+		return report, err
+	}
+	if opts != nil && !opts.DryRun {
+		importWritten := 0
+		for _, outcome := range report.Sessions {
+			if outcome.Status == StatusMigrated || outcome.Status == StatusUpdated {
+				importWritten += outcome.ImagesWritten
+			}
+		}
+		backfillWritten, backfillKept, backfillErr := backfillInlineImages(ctx, opts)
+		if backfillErr != nil {
+			report.Notices = append(report.Notices, "image backfill incomplete: "+backfillErr.Error())
+		}
+		if importWritten+backfillWritten > 0 {
+			report.Notices = append(report.Notices, fmt.Sprintf("migrated images: externalized %d, kept inline %d", importWritten+backfillWritten, backfillKept))
+		}
+	}
+	return report, nil
 }
 
 // PlanSource previews an import from the named source without writing.
