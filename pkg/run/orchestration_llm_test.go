@@ -1537,10 +1537,74 @@ func outsideWorkspaceRunner(t *testing.T, projectRoot string, mode safety.AskFor
 	return r, st
 }
 
+// outsideScratchDir returns a fresh per-test directory outside both the
+// process temp root and the sandbox's always-writable scratch roots
+// (safety.ShellScratchRoots: $TMPDIR and /tmp on Unix). Moving TMPDIR alone
+// cannot take a t.TempDir() target out of the writable set whenever the test
+// process's own TMPDIR (for example GOTMPDIR under /private/tmp) already sits
+// inside /tmp — /tmp is a writable root by definition (plan 206).
+func outsideScratchDir(t *testing.T) string {
+	t.Helper()
+	cleanRoot := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			p = r
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		return filepath.Clean(p)
+	}
+	scratch := []string{cleanRoot(os.TempDir())}
+	for _, root := range safety.ShellScratchRoots() {
+		scratch = append(scratch, cleanRoot(root))
+	}
+	outsideAll := func(path string) bool {
+		path = cleanRoot(path)
+		for _, root := range scratch {
+			if rel, err := filepath.Rel(root, path); err == nil &&
+				(rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+				return false
+			}
+		}
+		return true
+	}
+	var parents []string
+	if dir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(dir) != "" {
+		parents = append(parents, dir)
+	}
+	if dir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(dir) != "" {
+		parents = append(parents, dir)
+	}
+	if filepath.Separator == '/' {
+		parents = append(parents, filepath.Join(string(filepath.Separator), "var", "tmp"))
+	}
+	for _, parent := range parents {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			continue
+		}
+		dir, err := os.MkdirTemp(parent, ".fb-outside-scratch-")
+		if err != nil {
+			continue
+		}
+		if !outsideAll(dir) {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
+	t.Fatal("no writable test directory outside OS temp scratch roots")
+	return ""
+}
+
 func outsideWorkspaceFile(t *testing.T) (projectRoot, target string) {
 	t.Helper()
-	projectRoot = t.TempDir()
-	outside := filepath.Join(t.TempDir(), "other-project")
+	base := outsideScratchDir(t)
+	projectRoot = filepath.Join(base, "project")
+	outside := filepath.Join(base, "other-project")
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1670,7 +1734,7 @@ func TestEditInsideWorkspaceNeedsNoApproval(t *testing.T) {
 // about them and still raises its prompt, so the property that matters is the
 // one asserted here: approving it changes nothing, the write stays refused.
 func TestEditInsideAnotherPrimaryWorkspaceStaysRefused(t *testing.T) {
-	home := t.TempDir()
+	home := outsideScratchDir(t)
 	activeWS := filepath.Join(home, "workspaces", "review")
 	siblingWS := filepath.Join(home, "workspace")
 	target := filepath.Join(siblingWS, "notes.md")
