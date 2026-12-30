@@ -611,3 +611,255 @@ func TestImageRefusalRecorderRecordsTheSubagentsOwnModel(t *testing.T) {
 		t.Fatalf("the conversation's model was recorded as refusing: ok=%v err=%v", ok, err)
 	}
 }
+
+// TestHistoryRefCarriesAnImageJudgesAReferenceWithoutDecodingIt walks the
+// reference-level predicate branch by branch against the decisions
+// rehydrateMessageFileMedia makes (transcript.go:446-542). Every row here is a
+// row the two must agree on; the deliberate over-count disagreements are
+// pinned by TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode.
+func TestHistoryRefCarriesAnImageJudgesAReferenceWithoutDecodingIt(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	// A real 1x1 png, the same bytes the turn-gate test uses.
+	pngBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	write := func(name string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return p
+	}
+	png := write("real.png", pngBytes)
+	text := write("notes.txt", []byte("this is not a picture at all"))
+	textPNG := write("fake.png", []byte("this is not a picture at all"))
+	pdf := write("doc.pdf", []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"))
+	gone := filepath.Join(dir, "deleted.png")
+
+	allMedia := llm.NativeMediaKinds{PDF: true, Audio: true, Video: true}
+	noMedia := llm.NativeMediaKinds{}
+
+	tests := []struct {
+		name     string
+		ref      state.FileRefInfo
+		resolver FileReferenceResolver
+		media    llm.NativeMediaKinds
+		want     bool
+	}{
+		{
+			name:     "a stored png whose file is there",
+			ref:      state.FileRefInfo{FileID: png, Label: "real.png", MIMEType: "image/png"},
+			resolver: PathResolver{},
+			media:    noMedia,
+			want:     true,
+		},
+		{
+			name:     "a stored png whose file is gone",
+			ref:      state.FileRefInfo{FileID: gone, Label: "deleted.png", MIMEType: "image/png"},
+			resolver: PathResolver{},
+			media:    noMedia,
+			want:     false,
+		},
+		{
+			name:     "a stored image mime over bytes that are text",
+			ref:      state.FileRefInfo{FileID: textPNG, Label: "fake.png", MIMEType: "image/png"},
+			resolver: PathResolver{},
+			media:    noMedia,
+			want:     false,
+		},
+		{
+			name:     "a mime that is not one of the four an image part can carry",
+			ref:      state.FileRefInfo{FileID: text, Label: "notes.txt", MIMEType: "image/tiff"},
+			resolver: PathResolver{},
+			media:    noMedia,
+			want:     false,
+		},
+		{
+			name:     "a pdf reference is a file part, never an image",
+			ref:      state.FileRefInfo{FileID: text, Label: "notes.txt", MIMEType: "application/pdf"},
+			resolver: PathResolver{},
+			media:    allMedia,
+			want:     false,
+		},
+		{
+			name:     "an untyped reference over png bytes is a picture",
+			ref:      state.FileRefInfo{FileID: png, Label: "real.png"},
+			resolver: PathResolver{},
+			media:    noMedia,
+			want:     true,
+		},
+		{
+			name:     "an untyped reference is asked native media first",
+			ref:      state.FileRefInfo{FileID: pdf, Label: "doc.pdf"},
+			resolver: PathResolver{},
+			media:    allMedia,
+			want:     false,
+		},
+		{
+			name:     "a reference no resolver can name",
+			ref:      state.FileRefInfo{FileID: "relative/not-absolute.png", Label: "x", MIMEType: "image/png"},
+			resolver: PathResolver{},
+			media:    noMedia,
+			want:     false,
+		},
+		{
+			name:     "no resolver at all",
+			ref:      state.FileRefInfo{FileID: png, Label: "real.png", MIMEType: "image/png"},
+			resolver: nil,
+			media:    noMedia,
+			want:     false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := historyRefCarriesAnImage(ctx, tc.resolver, tc.ref, tc.media); got != tc.want {
+				t.Fatalf("historyRefCarriesAnImage(%+v) = %v, want %v", tc.ref, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSessionHistoryCarriesImageCountsAnInlineImagePart pins the half of the
+// gate that has no reference to read: an image stored inline in parts_json
+// (what /migrate writes, and what any part with no source path writes) is
+// replayed as-is, so the gate must count it without opening any file.
+func TestSessionHistoryCarriesImageCountsAnInlineImagePart(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	if err := sess.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	r := &Runner{Deps: &Deps{SessionStore: sess}, FileResolver: PathResolver{}}
+	textOnly := withSessionModel("deepseek", "deepseek-v4-pro")
+
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	// SourcePath is empty, so MessagePartsJSON writes an inline image block and
+	// no file_reference: entry.FileRefs comes back empty for this row.
+	text := "look at this"
+	parts := state.MessagePartsJSON(llm.UserMessage(
+		llm.Text(text),
+		llm.ImageBase64("image/png", base64.StdEncoding.EncodeToString(png)),
+	), text)
+	if _, err := sess.AppendStructuredMessage(ctx, "s1", "user", text, "", parts, "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatalf("append user row: %v", err)
+	}
+
+	if !sessionHistoryCarriesImage(textOnly, r, "s1") {
+		t.Fatal("an inline image part is not counted: the gate only looked at file references")
+	}
+	if err := ImageTurnRefusal(textOnly, r, "s1", false); err == nil {
+		t.Fatal("a turn replaying an inline image must be refused on a text-only model")
+	}
+}
+
+// TestSessionHistoryCarriesImageCountsAnInlineImageOnAnAssistantRow pins that the
+// inline-parts scan is not skipped by the file-reference role filter: ParseMessage
+// keeps inline image parts on assistant rows and rehydration leaves them in place,
+// so the old gate counted them and the new gate must too.
+func TestSessionHistoryCarriesImageCountsAnInlineImageOnAnAssistantRow(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	if err := sess.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	r := &Runner{Deps: &Deps{SessionStore: sess}, FileResolver: PathResolver{}}
+	textOnly := withSessionModel("deepseek", "deepseek-v4-pro")
+
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	text := "assistant inline picture"
+	parts := state.MessagePartsJSON(llm.AssistantMessage([]llm.ContentPart{
+		llm.Text(text),
+		llm.ImageBase64("image/png", base64.StdEncoding.EncodeToString(png)),
+	}), text)
+	if _, err := sess.AppendStructuredMessage(ctx, "s1", "assistant", text, "", parts, "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatalf("append assistant row: %v", err)
+	}
+
+	if !sessionHistoryCarriesImage(textOnly, r, "s1") {
+		t.Fatal("an inline image part on an assistant row is not counted: role filter ran before the inline scan")
+	}
+	if err := ImageTurnRefusal(textOnly, r, "s1", false); err == nil {
+		t.Fatal("a turn replaying an assistant-row inline image must be refused on a text-only model")
+	}
+}
+
+// TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode pins the
+// size-cap over-count case among the gate's deliberate one-way disagreements
+// (the deviation table lists the three false-positive shapes; none may
+// under-count): a file whose header names a sendable image but whose size puts
+// it past llm.MaxImageDecodeBytes. The rehydrator refuses it and substitutes an
+// UnsendableImageNote, so the request carries no picture; the gate counts it,
+// because answering that exactly means reading and decoding the very file the
+// change exists to stop reading. The gate therefore over-refuses, in a
+// conversation that is already refusing every turn, with the sentence that says
+// how out. It must never under-refuse.
+func TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	if err := sess.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	r := &Runner{Deps: &Deps{SessionStore: sess}, FileResolver: PathResolver{}}
+	textOnly := withSessionModel("deepseek", "deepseek-v4-pro")
+
+	// A real png header, then nothing but zeroes past the decode ceiling. The
+	// file is sparse, so this costs an inode and not 48 MiB of disk.
+	huge := filepath.Join(t.TempDir(), "huge.png")
+	head, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	f, err := os.Create(huge)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := f.Write(head); err != nil {
+		t.Fatalf("write header: %v", err)
+	}
+	if err := f.Truncate(llm.MaxImageDecodeBytes + 1); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	text := "look at this"
+	parts := state.MessagePartsJSON(llm.UserMessage(llm.Text(text)), text)
+	parts = state.AppendRawPartJSON(parts, state.FileReferencePartJSON(huge, "huge.png", "image/png"))
+	if _, err := sess.AppendStructuredMessage(ctx, "s1", "user", text, "", parts, "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatalf("append user row: %v", err)
+	}
+
+	if !sessionHistoryCarriesImage(textOnly, r, "s1") {
+		t.Fatal("an oversized picture is counted: the gate reads the header, not the ladder's verdict")
+	}
+	if err := ImageTurnRefusal(textOnly, r, "s1", false); err == nil {
+		t.Fatal("and so the turn is refused, which is the over-refusal this trade accepts")
+	}
+}

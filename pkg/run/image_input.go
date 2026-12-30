@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -210,8 +212,13 @@ func withImageRefusalRecorder(ctx context.Context, r *Runner, sessionID string) 
 }
 
 // sessionHistoryCarriesImage reports whether the next request of the session
-// would replay an image: its history is rebuilt exactly as the request builds
-// it (transcriptSession.history) and searched for image parts.
+// would replay an image. It reads the stored references and at most the head
+// of each file they name — never the pictures themselves: the question is
+// whether a request would carry one, and rehydrating to answer it decoded,
+// downscaled and base64-encoded every image in the conversation on every
+// turn that asked. transcriptCarriesFileReference is the same rule for the
+// non-image half. An image stored inline in parts_json is answered from the
+// parsed parts, not from a reference — there is no reference.
 func sessionHistoryCarriesImage(ctx context.Context, r *Runner, sessionID string) bool {
 	sid := strings.TrimSpace(sessionID)
 	if r == nil || r.Deps == nil || r.SessionStore == nil || sid == "" {
@@ -221,14 +228,115 @@ func sessionHistoryCarriesImage(ctx context.Context, r *Runner, sessionID string
 	if err != nil {
 		return false
 	}
-	for _, msg := range rehydrateImageReferences(ctx, r.FileResolver, entries, NativeMediaKinds(ctx, r, sid), r.pageCount()) {
-		for _, part := range msg.Parts {
+	media := NativeMediaKinds(ctx, r, sid)
+	for _, entry := range entries {
+		// An image stored inline in parts_json replays as-is on rows whose parsed
+		// parts keep image parts (ParseMessageParts image case,
+		// pkg/state/message_parts.go:563-576; assistant parts kept by
+		// llm.AssistantMessage, message_parts.go:396-402 and llm.go:489-491;
+		// system rows are already flattened to text at message_parts.go:413-414).
+		// The old gate scanned rebuilt parts on every row, so this inline scan
+		// runs BEFORE the reference-only role filter below: skipping it for
+		// assistant rows would under-refuse inline images there. /migrate writes
+		// inline blocks (pkg/migrate/parse.go:445/:449, codex_parse.go:432,
+		// workbuddy_parse.go:263, zcode_parse.go:583/:604) and so does
+		// contentBlocksJSON when SourcePath is empty (pkg/state/usage.go:191),
+		// and always for URL parts (usage.go:145). Inline blocks have no
+		// file_reference for the loop below to see.
+		for _, part := range entry.Message.Parts {
 			if part.Type == llm.ContentTypeImageBase64 || part.Type == llm.ContentTypeImageURL {
+				return true
+			}
+		}
+		// References only rehydrate into parts on user and tool rows
+		// (rehydrateMessageFileMedia's guard, transcript.go:447), so a reference
+		// on an assistant or system row never becomes a part.
+		if entry.Message.Role != llm.RoleUser && entry.Message.Role != llm.RoleTool {
+			continue
+		}
+		for _, ref := range entry.FileRefs {
+			if historyRefCarriesAnImage(ctx, r.FileResolver, ref, media) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// imageSniffBytes is what llm.ImageMIMEType and llm.NativeMediaMIMEType each
+// look at. Both sniffs are documented authoritative on the head alone, so the
+// gate never reads past it: it is asking whether a request would carry a
+// picture, not building the picture.
+const imageSniffBytes = 512
+
+// readFileHead opens path and returns its first n bytes. ok is false when the
+// file cannot be opened at all — the same fact that makes
+// rehydrateMessageFileMedia substitute an unsendable note, and the one the
+// gate's "a stored image whose file is gone is not counted" rule rests on.
+func readFileHead(path string, n int) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	head := make([]byte, n)
+	read, _ := f.Read(head)
+	return head[:read], true
+}
+
+// historyRefCarriesAnImage answers, from a stored reference alone, whether
+// rehydrateMessageFileMedia would put an image part where that reference's
+// placeholder sits. It mirrors the rehydrator's branch order —
+// transcript.go:446-542 — and reads at most the first 512 bytes of the file,
+// because both MIME sniffs are authoritative on the head.
+//
+// Where it is coarser than the rehydrator it errs one way only — over-counting
+// (false positive), never under-counting: it does not run the encoding ladder
+// (so a header-valid image over llm.MaxImageDecodeBytes, an over-budget or
+// oversized webp, an image over the pixel ceiling, or bytes corrupt past the
+// header are counted where the rehydrator substitutes an
+// llm.UnsendableImageNote), it does not re-check placeholder presence, and on
+// tool rows it sniffs bytes where the rehydrator feeds a stored non-four
+// image/* MIME straight to ImagePartWithin. All three disagreements refuse a
+// turn in a conversation that is already refusing, with the sentence that
+// says how out; under-counting would send pixels to a model that cannot take
+// them and pay a provider 400. An empty ImageMIMEType on the 512-byte head is
+// decisive the safe way: llm.ImageFile names no type then (llm.go:228-231) and
+// ImagePartWithin either refuses the stored MIME or fails decode
+// (image_scale.go:94-145), so an empty sniff never hides a real image part.
+func historyRefCarriesAnImage(ctx context.Context, resolver FileReferenceResolver, ref state.FileRefInfo, media llm.NativeMediaKinds) bool {
+	mime := strings.TrimSpace(ref.MIMEType)
+	if mime != "" && !strings.HasPrefix(mime, "image/") {
+		// A PDF, an audio clip or a video replays as a file part when the
+		// model takes that kind, and as the placeholder it has always been
+		// otherwise. Neither is an image (transcript.go:459-468).
+		return false
+	}
+	if resolver == nil {
+		return false
+	}
+	absPath, ok := resolver.ResolveFilePath(ctx, ref.FileID)
+	if !ok {
+		// An unresolved reference keeps its placeholder (transcript.go:475-479).
+		return false
+	}
+	head, ok := readFileHead(absPath, imageSniffBytes)
+	if !ok {
+		return false
+	}
+	if mime == "" && media.Any() {
+		// An untyped reference is asked which of the two it is, native media
+		// first, exactly as the rehydrator asks it (transcript.go:469 and
+		// :604-608).
+		if kind := llm.NativeMediaKindOfMIME(llm.NativeMediaMIMEType(absPath, head)); media.Has(kind) {
+			return false
+		}
+	}
+	// llm.ImageFile names no type for bytes that are not one of the four
+	// formats it sends, and llm.ImagePartWithin refuses the same four's
+	// complement — so an empty sniff here is the rehydrator's own "not an
+	// image part" (llm.go:229-231, image_scale.go:94-103).
+	return llm.ImageMIMEType(absPath, head) != ""
 }
 
 // imageInputRefusedModel names this session's model when the catalog says it
