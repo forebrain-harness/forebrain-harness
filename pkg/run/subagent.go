@@ -337,10 +337,11 @@ type FanoutResult struct {
 	// Status is "cancelled" for a task whose subagent the user stopped; empty
 	// otherwise, when OK and Error tell the outcome.
 	Status string `json:"status,omitempty"`
-	// TaskID, RanFor, ResetsAt and Next are set when the task's subagent
-	// started and then failed: the account subagent_run gives, so the
-	// dispatching agent continues that subagent instead of starting over.
-	// RanFor is the elapsed the engine's own reading spells ("8h 32m 48s").
+	// TaskID is set on success, subagent failure and stop; RanFor — the
+	// elapsed the engine's own reading spells ("8h 32m 48s") — is set when it
+	// succeeded or failed (a stopped task gets no RanFor). ResetsAt is set on
+	// failure; Next is set on failure (how to continue) or on a stop (stop
+	// advice). Plain-error, skipped or never-started tasks set none of these.
 	TaskID   string `json:"task_id,omitempty"`
 	RanFor   string `json:"ran_for,omitempty"`
 	ResetsAt string `json:"resets_at,omitempty"`
@@ -4263,6 +4264,7 @@ func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error 
 					defer wg.Done()
 					defer func() { <-sem }()
 
+					taskStart := time.Now()
 					execRes, err := execGeneralSubagent(WithSubagentModelOverride(withSubagentTaskIndex(fanoutCtx, i), taskPins[i]), fac, taskID, title, task, subType, worktree)
 					// A task the user stopped is not a failure: fail_fast does
 					// not take the other tasks down with it.
@@ -4314,7 +4316,6 @@ func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error 
 						results[i] = FanoutResult{Index: i, Title: title, Task: task, SubagentType: subType, Worktree: worktree, Error: err.Error(), OK: false}
 						return
 					}
-					taskStart := time.Now()
 					results[i] = FanoutResult{
 						Index:        i,
 						Title:        title,

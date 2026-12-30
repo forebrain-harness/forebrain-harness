@@ -2695,6 +2695,72 @@ func TestFanoutTellsTheDispatcherHowEachSubagentFailed(t *testing.T) {
 	}
 }
 
+// A successful fanout task reports the time it actually ran, not the few
+// microseconds between execGeneralSubagent returning and RanFor being read.
+func TestFanoutReportsHowLongASuccessfulTaskRan(t *testing.T) {
+	exec := &fixedSubagentExecutor{output: "probe answered", delay: 150 * time.Millisecond}
+	a, _, callCtx := newSubagentToolsFor(t, exec)
+	fanTool, ok := aToolByName(a, "subagent_fanout")
+	if !ok {
+		t.Fatal("subagent_fanout not registered")
+	}
+	args := `{"tasks":[{"title":"Probe","prompt":"answer briefly","subagent_type":"general-purpose"},{"title":"Second","prompt":"answer briefly","subagent_type":"general-purpose"}],"max_parallel":2}`
+	out, err := fanTool.Handle(callCtx, args)
+	if err != nil {
+		t.Fatalf("subagent_fanout: %v", err)
+	}
+	report, ok := out.(string)
+	if !ok {
+		t.Fatalf("subagent_fanout output = %T, want string", out)
+	}
+	for _, prefix := range []string{"## [1/2] Probe ok", "## [2/2] Second ok"} {
+		found := false
+		for _, line := range strings.Split(report, "\n") {
+			if !strings.HasPrefix(line, prefix) {
+				continue
+			}
+			found = true
+			_, ran, hasRan := strings.Cut(line, " ran_for=")
+			if !hasRan {
+				t.Fatalf("successful task section has no ran_for: %q", line)
+			}
+			d, parsed := toolpkg.ParseDuration(ran)
+			if !parsed || d < 100*time.Millisecond {
+				t.Fatalf("successful task has ran_for=%s, want a duration >= 100ms (parsed %v, ok=%v)", ran, d, parsed)
+			}
+		}
+		if !found {
+			t.Fatalf("report missing section %q:\n%s", prefix, report)
+		}
+	}
+	summary := strings.SplitN(report, "\n", 2)[0]
+	const summaryPrefix = "2 tasks 2 ok 0 failed "
+	rest := strings.TrimPrefix(summary, summaryPrefix)
+	if rest == summary {
+		t.Fatalf("fanout summary line = %q, want prefix %q plus a duration", summary, summaryPrefix)
+	}
+	d, parsed := toolpkg.ParseDuration(rest)
+	if !parsed || d < 100*time.Millisecond {
+		t.Fatalf("fanout summary duration = %q, want a duration >= 100ms (parsed %v, ok=%v)", rest, d, parsed)
+	}
+}
+
+// fanoutSummaryLine takes the longest parseable task duration and spells it
+// the engine's own way ("1m 30s"); "<0.1s" never enters longest.
+func TestFanoutSummaryLineTakesTheLongestTask(t *testing.T) {
+	line := fanoutSummaryLine([]FanoutResult{{OK: true, RanFor: "1m30s"}, {OK: true, RanFor: "12s"}, {OK: false, RanFor: "<0.1s"}})
+	if !strings.Contains(line, "1m 30s") {
+		t.Fatalf("fanoutSummaryLine = %q, want it to contain the longest task's 1m 30s", line)
+	}
+	short := fanoutSummaryLine([]FanoutResult{{OK: true, RanFor: "<0.1s"}})
+	if strings.Contains(short, "0.1s") {
+		t.Fatalf("fanoutSummaryLine = %q, want no duration when every task reports <0.1s", short)
+	}
+	if toolpkg.FormatDuration(0) != "" {
+		t.Fatalf("toolpkg.FormatDuration(0) = %q, want empty string", toolpkg.FormatDuration(0))
+	}
+}
+
 func mapKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for key := range m {
@@ -2760,6 +2826,7 @@ type fixedSubagentExecutor struct {
 	pinnedModel     string
 	forkChild       bool
 	hookAgentID     string
+	delay           time.Duration
 }
 
 type panickingSubagentExecutor struct{}
@@ -2821,6 +2888,9 @@ func (f *forkCaptureLLMForTest) Execute(ctx context.Context, messages []llm.Mess
 }
 
 func (h *fixedSubagentExecutor) RunSubagentExec(ctx context.Context, req SubagentExecRequest) (string, error) {
+	if h.delay > 0 {
+		time.Sleep(h.delay)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.task = req.Task
