@@ -790,6 +790,53 @@ func TestImageViewerCommandIsPlatformSpecific(t *testing.T) {
 	}
 }
 
+func TestImageViewerCommandUsesShellFreeWindowsLauncher(t *testing.T) {
+	cases := []struct {
+		name     string
+		goos     string
+		target   string
+		wantName string
+		wantArgs []string
+	}{
+		{
+			name:     "windows path with metacharacters",
+			goos:     "windows",
+			target:   `C:\out\report&calc%1.png`,
+			wantName: "rundll32",
+			wantArgs: []string{"url.dll,FileProtocolHandler", `C:\out\report&calc%1.png`},
+		},
+		{
+			name:     "windows oauth url with query ampersand",
+			goos:     "windows",
+			target:   "https://example.com/auth?state=abc&code_def=1",
+			wantName: "rundll32",
+			wantArgs: []string{"url.dll,FileProtocolHandler", "https://example.com/auth?state=abc&code_def=1"},
+		},
+		{
+			name:     "darwin unchanged",
+			goos:     "darwin",
+			target:   "/tmp/a b.png",
+			wantName: "open",
+			wantArgs: []string{"/tmp/a b.png"},
+		},
+		{
+			name:     "linux unchanged",
+			goos:     "linux",
+			target:   "/tmp/a b.png",
+			wantName: "xdg-open",
+			wantArgs: []string{"/tmp/a b.png"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			name, args := imageViewerCommandFor(tc.target, tc.goos)
+			if name != tc.wantName || !reflect.DeepEqual(args, tc.wantArgs) {
+				t.Fatalf("imageViewerCommandFor(%q, %q) = (%q, %v), want (%q, %v)", tc.target, tc.goos, name, args, tc.wantName, tc.wantArgs)
+			}
+		})
+	}
+}
+
 // TestOpenWithSystemViewerLetsTheViewerOutliveTheHandler pins the root cause of
 // "open image does nothing": the launcher hands the path to the platform and
 // exits on its own schedule, so a launcher killed the moment the handler
@@ -797,7 +844,7 @@ func TestImageViewerCommandIsPlatformSpecific(t *testing.T) {
 // the handler's return and then records that it finished.
 func TestOpenWithSystemViewerLetsTheViewerOutliveTheHandler(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("the viewer program is cmd.exe on Windows")
+		t.Skip("the Windows rundll32 launcher argv is covered by TestImageViewerCommandUsesShellFreeWindowsLauncher")
 	}
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "opened")
@@ -836,7 +883,7 @@ func TestOpenWithSystemViewerLetsTheViewerOutliveTheHandler(t *testing.T) {
 func fakeViewer(t *testing.T, body string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("the viewer program is cmd.exe on Windows")
+		t.Skip("the Windows rundll32 launcher argv is covered by TestImageViewerCommandUsesShellFreeWindowsLauncher")
 	}
 	dir := t.TempDir()
 	program, _ := imageViewerCommand("x.png")

@@ -98,11 +98,15 @@ func (h *headBuffer) Write(p []byte) (int, error) {
 
 // imageViewerCommand is the platform's "open this file" command.
 func imageViewerCommand(path string) (string, []string) {
-	switch runtime.GOOS {
+	return imageViewerCommandFor(path, runtime.GOOS)
+}
+
+func imageViewerCommandFor(path, goos string) (string, []string) {
+	switch goos {
 	case "darwin":
 		return "open", []string{path}
 	case "windows":
-		return "cmd", []string{"/c", "start", "", path}
+		return "rundll32", []string{"url.dll,FileProtocolHandler", path}
 	default:
 		return "xdg-open", []string{path}
 	}
