@@ -1395,11 +1395,21 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	if err := llm.Configure(tokenEstimateOptions(r.Home, r.Config())); err != nil {
 		return err
 	}
-	_ = tool.RegisterDefaultTools(a, r.tools, rt)
-	_ = RegisterSkillTool(a, r.tools)
-	_ = RegisterCaptureTool(a, r.tools, r)
-	_ = RegisterBrowserTools(a, r.tools, r)
-	_ = RegisterSubagentTool(a, r.subagentFactory())
+	if err := tool.RegisterDefaultTools(a, r.tools, rt); err != nil {
+		return err
+	}
+	if err := RegisterSkillTool(a, r.tools); err != nil {
+		return err
+	}
+	if err := RegisterCaptureTool(a, r.tools, r); err != nil {
+		return err
+	}
+	if err := RegisterBrowserTools(a, r.tools, r); err != nil {
+		return err
+	}
+	if err := RegisterSubagentTool(a, r.subagentFactory()); err != nil {
+		return err
+	}
 	// This agent's workspace skills and its trusted project skill root are
 	// listed in the catalog; the user, ~/.agents, ~/.claude, ~/.codex and system
 	// roots are listed too, as layers of their own. Either default can be
@@ -1459,7 +1469,9 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// offered the tool that asks it: same fact as batchProject's, one layer up
 	// where the service being asked about exists.
 	if r.ProjectType() != state.ProjectTypeBatch {
-		_ = RegisterSkillPublishTool(a, r.tools, svc, r.fullAccessEnabled)
+		if err := RegisterSkillPublishTool(a, r.tools, svc, r.fullAccessEnabled); err != nil {
+			return err
+		}
 	}
 	a.SetTracer(pickUserTracer(r.userTracer))
 	r.mainCfg = cfg
