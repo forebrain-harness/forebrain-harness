@@ -688,3 +688,57 @@ func TestAbandonedRunReaperStartDoesNotWaitForItsFirstPass(t *testing.T) {
 	close(release)
 	stop()
 }
+
+// TestAbandonedRunReaperStopInterruptsItsFirstPass 钉住 stop() 的契约：
+// 它取消的是回收器自己的 loopCtx，所以首轮也必须跑在那个 ctx 上——
+// 否则一次 stop() 要等一个它管不着的调用方 ctx 才能返回。
+//
+// 注意这里断言的不是「stop() 立刻返回」：Settle 转发到的
+// CollectRunDeliverables 用 context.WithoutCancel 刻意脱离取消
+// （deliverables.go 的 top-up 入口），一个被取消的 turn 已经写下的文件仍然是用户该收到的。
+// 本测试的 Settle 自己尊重 ctx，所以它验的是 ReapOnce 把哪个 ctx 交了下来。
+func TestAbandonedRunReaperStopInterruptsItsFirstPass(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, state.NewSessionStore(db, "main").Ensure(ctx, "s1", "s1"))
+	dead := &state.RunStore{DB: db, Owner: "owner-dead"}
+	stopLease, err := dead.HoldOwnerLease(ctx)
+	require.NoError(t, err)
+	_, err = dead.CreateRun(ctx, "s1", "a turn the process never finished")
+	require.NoError(t, err)
+	stopLease()
+
+	settling := make(chan struct{})
+	var once sync.Once
+	reaper := AbandonedRunReaper{
+		Runs: dead,
+		Settle: func(settleCtx context.Context, _, _ string) {
+			once.Do(func() { close(settling) })
+			// 尊重交下来的 ctx：这正是本测试要观察的那个 ctx。
+			<-settleCtx.Done()
+		},
+		Publish: func(context.Context, string, string, string, any) error { return nil },
+	}
+
+	// Start 的调用方 ctx 永远不会被取消（Background），所以只有 loopCtx
+	// 能让 Settle 返回。
+	stop := reaper.Start(ctx)
+	select {
+	case <-settling:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first pass never reached Settle")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop()
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop() waited on a first pass it should have been able to interrupt")
+	}
+}

@@ -1,9 +1,11 @@
 package turn
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -977,5 +979,61 @@ func TestRunDueMaintainsAfterSettleFires(t *testing.T) {
 	defer mu.Unlock()
 	if len(order) != 2 || order[0] != "settle" || order[1] != "maintain" {
 		t.Fatalf("order = %v, want settle then maintain", order)
+	}
+}
+
+// TestSchedulerAFireThatPanicsKeepsTheProcessAndReleasesItsClaim 钉住两件事：
+// 一次 panic 的 fire 不能带走进程（Go 里任何 goroutine 的未恢复 panic 都会终止它），
+// 也不能带走这个 job 的 claim——否则那个 job 永远不能再 fire。
+func TestSchedulerAFireThatPanicsKeepsTheProcessAndReleasesItsClaim(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	var logs bytes.Buffer
+	now := time.Date(2026, 3, 15, 8, 0, 0, 0, time.UTC)
+	clock := now // 可变：第二轮 fire 之前要把它推过 next_run_at（见下面第二段注释）
+	job := state.CronJob{ID: "job-panic", Ag: "main", ProjectID: "prj-1", Sched: "every 1h", Prompt: "x", Enabled: true}
+	if err := ApplySchedule(&job, now.Add(-2*time.Hour)); err != nil {
+		t.Fatalf("ApplySchedule: %v", err)
+	}
+	if err := store.InsertJob(ctx, job); err != nil {
+		t.Fatalf("InsertJob: %v", err)
+	}
+	s := &Scheduler{
+		Store:   store,
+		AgentID: "main",
+		Log:     slog.New(slog.NewTextHandler(&logs, nil)),
+		Deps: SchedulerDeps{
+			// StartFire 是注入进来的运行时回调，生产实现走完整的 run 启动
+			// 路径；它 panic 就是本测试要模拟的事故。
+			StartFire:    func(context.Context, CronFire) error { panic("the fire's runtime panicked") },
+			FireRunState: func(context.Context, string) (FireRun, error) { return FireRun{}, nil },
+			Now:          func() time.Time { return clock },
+		},
+	}
+
+	s.RunDue(ctx)
+	// waitIdle 等的是 s.running 清空；claim 没被释放的话它 2 秒后 Fatal。
+	waitIdle(t, s)
+
+	out := logs.String()
+	if !strings.Contains(out, "cron: fire panicked") {
+		t.Fatalf("a fire that panicked left no trace:\n%s", out)
+	}
+	if !strings.Contains(out, "job=job-panic") {
+		t.Fatalf("the log line does not name the job:\n%s", out)
+	}
+	if !strings.Contains(out, "the fire's runtime panicked") {
+		t.Fatalf("the log line does not carry the panic value:\n%s", out)
+	}
+
+	// claim 已经还回去了，所以同一个 job 下一轮还能被 fire 一次。
+	// 第一次 fire 已经把 next_run_at 推到 now+1h（`nextFire` → `ParseSchedule("every 1h", now)`），
+	// 而 `DueJobs` 只返回 `next_run_at <= now` 的行——**时钟停在 now，第二轮一条都不会 fire**。
+	// 照既有 `TestSchedulerHoldsAJobWhileItsFireRuns` 的写法把时钟推过下一轮。
+	clock = now.Add(2 * time.Hour)
+	s.RunDue(ctx)
+	waitIdle(t, s)
+	if got := strings.Count(logs.String(), "cron: fire panicked"); got != 2 {
+		t.Fatalf("the job fired %d times after its first fire panicked, want 2:\n%s", got, logs.String())
 	}
 }

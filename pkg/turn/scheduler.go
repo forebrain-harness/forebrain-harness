@@ -233,6 +233,11 @@ func (s *Scheduler) runDueJobs(ctx context.Context) {
 		}
 		go func(j state.CronJob) {
 			defer s.release(j.ID)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					s.logger().Error("cron: fire panicked", "job", j.ID, "panic", recovered)
+				}
+			}()
 			s.fire(ctx, j, "schedule")
 		}(job)
 	}
@@ -276,6 +281,11 @@ func (s *Scheduler) RunNow(ctx context.Context, jobID string) error {
 	}
 	go func() {
 		defer s.release(job.ID)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.logger().Error("cron: fire panicked", "job", job.ID, "panic", recovered)
+			}
+		}()
 		s.fire(ctx, *job, "manual")
 	}()
 	return nil
@@ -522,6 +532,11 @@ func (s *Scheduler) runDueHeartbeats(ctx context.Context) {
 		}
 		go func(beat state.Heartbeat) {
 			defer s.release("hb:" + beat.SessionID)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					s.logger().Error("heartbeat: fire panicked", "session", beat.SessionID, "panic", recovered)
+				}
+			}()
 			s.fireHeartbeat(ctx, beat)
 		}(hb)
 	}

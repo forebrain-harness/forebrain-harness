@@ -546,13 +546,18 @@ func (r AbandonedRunReaper) subagentSpawnFacts(ctx context.Context, runID string
 // goroutine rather than before it: settling a dead run's deliverables can take
 // up to turnDeliverableTimeout each, and a process must not hold its startup
 // for the runs another one left behind (owner, 2026-11-21 — the frame is a
-// cycle late instead).
+// cycle late instead). Every pass, the first included, runs on the loop's own
+// context, so stop reaches the pass in flight; the caller's context decides
+// when the reaper was built, not how long a pass may run. A Settle already in
+// progress still runs to its own bound: CollectRunDeliverables detaches from
+// cancellation on purpose, because a cancelled turn's writes are still the
+// user's to receive.
 func (r AbandonedRunReaper) Start(ctx context.Context) (stop func()) {
 	loopCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.ReapOnce(ctx)
+		r.ReapOnce(loopCtx)
 		ticker := time.NewTicker(state.RunOwnerLease)
 		defer ticker.Stop()
 		for {
