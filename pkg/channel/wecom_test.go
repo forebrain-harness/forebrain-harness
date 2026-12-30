@@ -337,6 +337,74 @@ func TestWeComDeliverOutbound(t *testing.T) {
 	}
 }
 
+func TestWeComDeliverOutboundChunksByByteBudget(t *testing.T) {
+	cases := []struct {
+		name      string
+		input     string
+		wantCount int
+	}{
+		{name: "1400 CJK runes split into three byte-budgeted messages", input: strings.Repeat("汉", 1400), wantCount: 3},
+		{name: "4500 ascii runes are not silently truncated", input: strings.Repeat("x", 4500), wantCount: 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetWeComGlobals(t)
+			contents := make(chan string, 32)
+			srv := testutil.NewLocalServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/cgi-bin/message/send" || r.URL.Query().Get("access_token") != "tok" {
+					t.Errorf("unexpected request path=%s rawQuery=%s", r.URL.Path, r.URL.RawQuery)
+					rw.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var body struct {
+					ToUser  string `json:"touser"`
+					MsgType string `json:"msgtype"`
+					AgentID int    `json:"agentid"`
+					Text    struct {
+						Content string `json:"content"`
+					} `json:"text"`
+					Safe int `json:"safe"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode send body: %v", err)
+					_ = json.NewEncoder(rw).Encode(map[string]any{"errcode": 500, "errmsg": "bad json"})
+					return
+				}
+				contents <- body.Text.Content
+				if body.ToUser != "user" || body.MsgType != "text" || body.AgentID != 42 || body.Safe != 0 {
+					t.Errorf("unexpected payload fields: %+v", body)
+				}
+				if len(body.Text.Content) > 2048 {
+					_ = json.NewEncoder(rw).Encode(map[string]any{"errcode": 84007, "errmsg": "content too long"})
+					return
+				}
+				_ = json.NewEncoder(rw).Encode(map[string]any{"errcode": 0})
+			}))
+			defer srv.Close()
+			wecomAPIBase = srv.URL
+
+			w := NewWeCom(WeComConfig{Enabled: true, CorpID: "corp", CorpSecret: "sec", AgentID: 42})
+			w.accessToken = "tok"
+			w.tokenExpires = time.Now().Add(time.Hour)
+			if err := w.DeliverOutbound(context.Background(), Outbound{SessionID: "corp:user", Text: tc.input}); err != nil {
+				t.Fatalf("DeliverOutbound returned error: %v", err)
+			}
+			got := make([]string, 0, len(contents))
+			for range len(contents) {
+				got = append(got, <-contents)
+			}
+			if len(got) != tc.wantCount || strings.Join(got, "") != tc.input {
+				t.Fatalf("chunks = %d (want %d), joined runes = %d (want %d)", len(got), tc.wantCount, len([]rune(strings.Join(got, ""))), len([]rune(tc.input)))
+			}
+			for i, c := range got {
+				if c == "" || len(c) > 2048 {
+					t.Fatalf("chunk %d byte len = %d, want 1..2048", i, len(c))
+				}
+			}
+		})
+	}
+}
+
 func TestWeComGetAccessToken(t *testing.T) {
 	resetWeComGlobals(t)
 	w := NewWeCom(WeComConfig{})
@@ -488,10 +556,6 @@ func TestWeComCryptoAndHelpers(t *testing.T) {
 	if wecomUser("corp:user") != "user" || wecomUser("user") != "user" || wecomUser(" ") != "" {
 		t.Fatal("wecomUser mismatch")
 	}
-	if wecomTruncateUTF8(" abc ", 0) != "" || wecomTruncateUTF8(" abc ", 10) != "abc" || wecomTruncateUTF8("こんにちはさようなら", 2) != "こん" {
-		t.Fatal("wecomTruncateUTF8 mismatch")
-	}
-
 	w := NewWeCom(WeComConfig{})
 	if !w.acceptMessage("") {
 		t.Fatal("blank msg id should be accepted")

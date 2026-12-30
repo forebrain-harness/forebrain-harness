@@ -84,6 +84,84 @@ func TestTelegramDeliverOutbound(t *testing.T) {
 	}
 }
 
+func TestTelegramDeliverOutboundChunksLongText(t *testing.T) {
+	utf16Units := func(s string) int {
+		n := 0
+		for _, r := range s {
+			if r > 0xFFFF {
+				n += 2
+			} else {
+				n++
+			}
+		}
+		return n
+	}
+	cases := []struct {
+		name      string
+		input     string
+		wantCount int
+	}{
+		{name: "9000 ascii becomes three posts", input: strings.Repeat("a", 9000), wantCount: 3},
+		{name: "supplementary emoji counted as two utf16 units", input: strings.Repeat("🙂", 3000), wantCount: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := telegramAPIBase
+			t.Cleanup(func() { telegramAPIBase = orig })
+			payloads := make(chan map[string]any, 32)
+			srv := testutil.NewLocalServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode body: %v", err)
+					rw.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				payloads <- body
+				text, _ := body["text"].(string)
+				if utf16Units(text) > 4096 {
+					rw.WriteHeader(http.StatusBadRequest)
+					_, _ = rw.Write([]byte(`{"ok":false,"description":"message text is too long"}`))
+					return
+				}
+				_, _ = rw.Write([]byte(`{"ok":true}`))
+			}))
+			defer srv.Close()
+			telegramAPIBase = srv.URL + "/bot"
+
+			err := NewTelegram(TelegramConfig{BotToken: "token"}).DeliverOutbound(context.Background(), Outbound{SessionID: " 123:456 ", Text: tc.input})
+			if err != nil {
+				t.Fatalf("DeliverOutbound returned error on valid long text: %v", err)
+			}
+			got := make([]map[string]any, 0, len(payloads))
+			for range len(payloads) {
+				got = append(got, <-payloads)
+			}
+			if len(got) != tc.wantCount {
+				t.Fatalf("sendMessage calls = %d, want %d", len(got), tc.wantCount)
+			}
+			var sb strings.Builder
+			for i, p := range got {
+				txt, _ := p["text"].(string)
+				if txt == "" || utf16Units(txt) > 4096 {
+					t.Fatalf("chunk %d utf16 units = %d (empty=%v)", i, utf16Units(txt), txt == "")
+				}
+				sb.WriteString(txt)
+				rid, hasReply := p["reply_to_message_id"]
+				if i == 0 {
+					if !hasReply || rid.(float64) != 456 {
+						t.Fatalf("first chunk missing reply_to_message_id=456: %v", p)
+					}
+				} else if hasReply {
+					t.Fatalf("chunk %d must not carry reply_to_message_id: %v", i, p)
+				}
+			}
+			if sb.String() != tc.input {
+				t.Fatalf("joined chunks differ from input: got %d runes, want %d", len([]rune(sb.String())), len([]rune(tc.input)))
+			}
+		})
+	}
+}
+
 func TestPollOnce(t *testing.T) {
 	orig := telegramAPIBase
 	t.Cleanup(func() { telegramAPIBase = orig })

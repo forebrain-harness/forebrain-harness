@@ -83,6 +83,113 @@ func TestDiscordDeliverOutbound(t *testing.T) {
 	}
 }
 
+func TestDiscordDeliverOutboundChunksLongText(t *testing.T) {
+	t.Run("4500 ascii runes become three posts", func(t *testing.T) {
+		orig := discordAPIBase
+		t.Cleanup(func() { discordAPIBase = orig })
+		contents := make(chan string, 16)
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+				rw.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			content, _ := body["content"].(string)
+			contents <- content
+			if len([]rune(content)) > 2000 {
+				http.Error(rw, "content too long", http.StatusBadRequest)
+				return
+			}
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		discordAPIBase = srv.URL
+
+		input := strings.Repeat("a", 4500)
+		if err := NewDiscord(DiscordConfig{BotToken: "token"}).DeliverOutbound(context.Background(), Outbound{SessionID: " C1 ", Text: input}); err != nil {
+			t.Fatalf("DeliverOutbound error: %v", err)
+		}
+		got := make([]string, 0, len(contents))
+		for range len(contents) {
+			got = append(got, <-contents)
+		}
+		if len(got) != 3 || strings.Join(got, "") != input {
+			t.Fatalf("chunks = %d, want 3 with exact join", len(got))
+		}
+		for i, c := range got {
+			if n := len([]rune(c)); n == 0 || n > 2000 {
+				t.Fatalf("chunk %d rune count = %d", i, n)
+			}
+		}
+	})
+
+	t.Run("cjk counted by runes not bytes", func(t *testing.T) {
+		orig := discordAPIBase
+		t.Cleanup(func() { discordAPIBase = orig })
+		contents := make(chan string, 16)
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+				rw.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			content, _ := body["content"].(string)
+			contents <- content
+			if len([]rune(content)) > 2000 {
+				http.Error(rw, "content too long", http.StatusBadRequest)
+				return
+			}
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		discordAPIBase = srv.URL
+
+		input := strings.Repeat("汉", 2100)
+		if err := NewDiscord(DiscordConfig{BotToken: "token"}).DeliverOutbound(context.Background(), Outbound{SessionID: "C1", Text: input}); err != nil {
+			t.Fatalf("DeliverOutbound error: %v", err)
+		}
+		got := make([]string, 0, len(contents))
+		for range len(contents) {
+			got = append(got, <-contents)
+		}
+		if len(got) != 2 || strings.Join(got, "") != input {
+			t.Fatalf("cjk chunks = %d, want 2 with exact join", len(got))
+		}
+	})
+
+	t.Run("stops after first failed chunk", func(t *testing.T) {
+		orig := discordAPIBase
+		t.Cleanup(func() { discordAPIBase = orig })
+		var calls atomic.Int32
+		srv := testutil.NewLocalServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			n := calls.Add(1)
+			content, _ := body["content"].(string)
+			if n == 2 || len([]rune(content)) > 2000 {
+				http.Error(rw, "boom", http.StatusBadGateway)
+				return
+			}
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		discordAPIBase = srv.URL
+
+		err := NewDiscord(DiscordConfig{BotToken: "token"}).DeliverOutbound(context.Background(), Outbound{SessionID: "C1", Text: strings.Repeat("a", 4500)})
+		if err == nil || !strings.Contains(err.Error(), "discord send status=502") {
+			t.Fatalf("expected discord send status=502 error, got %v", err)
+		}
+		if n := calls.Load(); n != 2 {
+			t.Fatalf("POST calls = %d, want 2 (stop immediately after failed chunk 2)", n)
+		}
+	})
+}
+
 func TestConnectAndRead(t *testing.T) {
 	orig := discordGatewayURL
 	origIdentify := identifyConn

@@ -87,14 +87,25 @@ func (t *Telegram) DeliverOutbound(ctx context.Context, o Outbound) error {
 	if chatID == "" {
 		return fmt.Errorf("telegram session_id invalid")
 	}
-	payload := map[string]any{
-		"chat_id": chatID,
-		"text":    strings.TrimSpace(o.Text),
+	chunks := splitOutboundText(strings.TrimSpace(o.Text), 4096, func(r rune) int {
+		if r > 0xFFFF {
+			return 2
+		}
+		return 1
+	})
+	for i, chunk := range chunks {
+		payload := map[string]any{
+			"chat_id": chatID,
+			"text":    chunk,
+		}
+		if i == 0 && replyTo > 0 {
+			payload["reply_to_message_id"] = replyTo
+		}
+		if err := t.callTelegramAPI(ctx, "sendMessage", payload, nil); err != nil {
+			return err
+		}
 	}
-	if replyTo > 0 {
-		payload["reply_to_message_id"] = replyTo
-	}
-	return t.callTelegramAPI(ctx, "sendMessage", payload, nil)
+	return nil
 }
 
 func (t *Telegram) pollLoop(ctx context.Context) {

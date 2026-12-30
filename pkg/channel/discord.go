@@ -100,22 +100,31 @@ func (d *Discord) DeliverOutbound(ctx context.Context, o Outbound) error {
 		return fmt.Errorf("discord session_id invalid")
 	}
 	url := discordAPIBase + "/channels/" + channelID + "/messages"
-	payload := map[string]any{"content": strings.TrimSpace(o.Text)}
-	raw, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		return err
+	post := func(content string) error {
+		payload := map[string]any{"content": content}
+		raw, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bot "+strings.TrimSpace(d.cfg.BotToken))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := d.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			return fmt.Errorf("discord send status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		return nil
 	}
-	req.Header.Set("Authorization", "Bot "+strings.TrimSpace(d.cfg.BotToken))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("discord send status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(body)))
+	chunks := splitOutboundText(strings.TrimSpace(o.Text), 2000, func(rune) int { return 1 })
+	for _, chunk := range chunks {
+		if err := post(chunk); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type WeComConfig struct {
@@ -189,39 +190,48 @@ func (w *WeCom) DeliverOutbound(ctx context.Context, o Outbound) error {
 	if err != nil {
 		return err
 	}
-	payload := map[string]any{
-		"touser":  touser,
-		"msgtype": "text",
-		"agentid": w.cfg.AgentID,
-		"text": map[string]string{
-			"content": wecomTruncateUTF8(o.Text, 2048),
-		},
-		"safe": 0,
+	sendChunk := func(content string) error {
+		payload := map[string]any{
+			"touser":  touser,
+			"msgtype": "text",
+			"agentid": w.cfg.AgentID,
+			"text": map[string]string{
+				"content": content,
+			},
+			"safe": 0,
+		}
+		raw, err := wecomMarshalJSON(payload)
+		if err != nil {
+			return err
+		}
+		endpoint := wecomAPIBase + "/cgi-bin/message/send?access_token=" + url.QueryEscape(token)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := w.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		var sendResp struct {
+			ErrCode int    `json:"errcode"`
+			ErrMsg  string `json:"errmsg"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&sendResp); err != nil {
+			return err
+		}
+		if sendResp.ErrCode != 0 {
+			return fmt.Errorf("wecom send failed errcode=%d errmsg=%s", sendResp.ErrCode, strings.TrimSpace(sendResp.ErrMsg))
+		}
+		return nil
 	}
-	raw, err := wecomMarshalJSON(payload)
-	if err != nil {
-		return err
-	}
-	endpoint := wecomAPIBase + "/cgi-bin/message/send?access_token=" + url.QueryEscape(token)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	var sendResp struct {
-		ErrCode int    `json:"errcode"`
-		ErrMsg  string `json:"errmsg"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&sendResp); err != nil {
-		return err
-	}
-	if sendResp.ErrCode != 0 {
-		return fmt.Errorf("wecom send failed errcode=%d errmsg=%s", sendResp.ErrCode, strings.TrimSpace(sendResp.ErrMsg))
+	chunks := splitOutboundText(strings.TrimSpace(o.Text), 2048, func(r rune) int { return utf8.RuneLen(r) })
+	for _, chunk := range chunks {
+		if err := sendChunk(chunk); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -349,17 +359,6 @@ func wecomUser(sessionID string) string {
 		return strings.TrimSpace(parts[1])
 	}
 	return sid
-}
-
-func wecomTruncateUTF8(s string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	rs := []rune(strings.TrimSpace(s))
-	if len(rs) <= max {
-		return string(rs)
-	}
-	return string(rs[:max])
 }
 
 type WXBizMsgCrypt struct {
