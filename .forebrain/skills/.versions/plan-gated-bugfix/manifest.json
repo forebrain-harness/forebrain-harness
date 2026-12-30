@@ -1,6 +1,6 @@
 {
   "name": "plan-gated-bugfix",
-  "current": 3,
+  "current": 4,
   "versions": [
     {
       "v": 1,
@@ -27,6 +27,17 @@
       "at": "2026-11-30T04:42:04Z",
       "kind": "published",
       "note": "v3：落盘句对齐 plan 395 统一存储——计划模式内直接写项目 plans/NNN-\u003cslug\u003e.md＋README 索引行（与 improve/audit 共享目录），批准后直接实施、不再二次落盘；补计划集一句。owner 2026-11-30 明确指令自动发布。",
+      "stat": {
+        "files": 1,
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "v": 4,
+      "at": "2026-12-30T14:16:11Z",
+      "kind": "published",
+      "note": "v4：活动目录与版本库对齐——补 tmux 真机验收命令里的 peer 目录隔离变量（FOREBRAIN_PEERS_DIR / FOREBRAIN_PEER_SOCKET_DIR / FOREBRAIN_PEERS_CC_DIR / FOREBRAIN_PEER_CC_SOCKET_DIR），内容取自 2026-12-01 提交 1275ff9e 的最后版本。",
       "stat": {
         "files": 1,
         "added": 1,
