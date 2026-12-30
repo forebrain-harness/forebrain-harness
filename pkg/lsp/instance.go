@@ -1297,26 +1297,30 @@ func (i *Instance) stopGeneration(gen *generation, ctx context.Context) {
 func (i *Instance) AddFolder(ctx context.Context, root string) error {
 	folder := WorkspaceFolder{URI: PathToURI(root), Name: filepath.Base(root)}
 	i.mu.Lock()
-	known := false
 	for _, f := range i.folders {
 		if f.URI == folder.URI {
-			known = true
-			break
+			i.mu.Unlock()
+			return nil
 		}
 	}
-	if !known {
-		i.folders = append(i.folders, folder)
-	}
 	i.mu.Unlock()
-	if known {
-		return nil
-	}
-	return i.Notify("workspace/didChangeWorkspaceFolders", map[string]any{
+	if err := i.Notify("workspace/didChangeWorkspaceFolders", map[string]any{
 		"event": map[string]any{
 			"added":   []WorkspaceFolder{folder},
 			"removed": []WorkspaceFolder{},
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, f := range i.folders {
+		if f.URI == folder.URI {
+			return nil
+		}
+	}
+	i.folders = append(i.folders, folder)
+	return nil
 }
 
 // Registrations returns the registerOptions of the live registrations for

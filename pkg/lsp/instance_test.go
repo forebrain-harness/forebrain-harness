@@ -1150,6 +1150,36 @@ func TestAddFolder(t *testing.T) {
 	}
 }
 
+func TestAddFolderFailedNotifyDoesNotRecord(t *testing.T) {
+	inst, _ := startFake(t, map[string]any{
+		"crash_after_requests": 1,
+		"state_dir":            t.TempDir(),
+	}, func(s *InstanceSpec) {
+		s.RestartOnCrash = false
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out map[string]any
+	_ = inst.Call(ctx, "fake/env", nil, &out)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for inst.State() != StateFailed {
+		if time.Now().After(deadline) {
+			t.Fatalf("state = %s, want %s", inst.State(), StateFailed)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	root := t.TempDir()
+	if err := inst.AddFolder(ctx, root); err == nil {
+		t.Fatal("AddFolder on a failed instance returned nil, want error")
+	}
+	if got := inst.Folders(); containsString(got, PathToURI(root)) {
+		t.Errorf("Folders() = %v, contains unacknowledged folder %s", got, PathToURI(root))
+	}
+}
+
 func containsString(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {
