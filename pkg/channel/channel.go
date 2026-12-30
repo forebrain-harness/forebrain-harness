@@ -376,7 +376,10 @@ func BuildProjectChannel(kind string, ch appcfg.ChannelsSection, stateRoot strin
 	case "signal":
 		return NewSignal(SignalConfig{Enabled: ch.Signal.Enabled, OutboundURL: ch.Signal.OutboundURL, Token: ch.Signal.Token})
 	case "mattermost":
-		return NewMattermost(MattermostConfig{Enabled: ch.Mattermost.Enabled, OutboundURL: ch.Mattermost.OutboundURL, Token: ch.Mattermost.Token})
+		return NewMattermost(MattermostConfig{
+			Enabled: ch.Mattermost.Enabled, OutboundURL: ch.Mattermost.OutboundURL, Token: ch.Mattermost.Token,
+			GroupPolicy: ch.Mattermost.GroupPolicy, GroupAllowFrom: ch.Mattermost.GroupAllowFrom,
+		})
 	case "matrix":
 		return NewMatrix(MatrixConfig{Enabled: ch.Matrix.Enabled, OutboundURL: ch.Matrix.OutboundURL, Token: ch.Matrix.Token})
 	case "homeassistant":

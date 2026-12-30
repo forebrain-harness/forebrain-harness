@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,11 +17,13 @@ import (
 )
 
 type MattermostConfig struct {
-	Enabled     bool
-	InboundPath string
-	OutboundURL string
-	Token       string
-	Secret      string
+	Enabled        bool
+	InboundPath    string
+	OutboundURL    string
+	Token          string
+	Secret         string
+	GroupPolicy    string
+	GroupAllowFrom []string
 }
 
 type Mattermost struct {
@@ -253,6 +256,10 @@ func (m *Mattermost) connectAndConsume(ctx context.Context) error {
 			continue
 		}
 		if m.isDuplicate(post.ID) {
+			continue
+		}
+		if !senderAllowed(m.cfg.GroupPolicy, post.UserID, m.cfg.GroupAllowFrom) {
+			slog.Warn("mattermost inbound from a sender the allowlist refuses", "user", post.UserID, "channel", post.ChannelID)
 			continue
 		}
 		_ = m.bus.PublishInbound(ctx, Inbound{

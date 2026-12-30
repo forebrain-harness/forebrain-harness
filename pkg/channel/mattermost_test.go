@@ -235,7 +235,7 @@ func TestMattermostConnectAndConsume(t *testing.T) {
 	defer srv.Close()
 
 	bus := &mattermostBus{err: errors.New("ignored")}
-	m := NewMattermost(MattermostConfig{OutboundURL: srv.URL, Token: " tok "})
+	m := NewMattermost(MattermostConfig{OutboundURL: srv.URL, Token: " tok ", GroupPolicy: "allowlist", GroupAllowFrom: []string{"u"}})
 	m.bus = bus
 	m.botUserID = "bot"
 	err := m.connectAndConsume(context.Background())
@@ -322,7 +322,7 @@ func TestMattermostConnectAndConsumeErrorsAndCancel(t *testing.T) {
 	})
 	defer cancelSrv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	m = NewMattermost(MattermostConfig{OutboundURL: cancelSrv.URL})
+	m = NewMattermost(MattermostConfig{OutboundURL: cancelSrv.URL, GroupPolicy: "allowlist", GroupAllowFrom: []string{"u"}})
 	m.bus = &mattermostBus{onPublish: func() {
 		close(connected)
 		cancel()
@@ -432,7 +432,7 @@ func TestMattermostLoopBackoffAndStop(t *testing.T) {
 	})
 	defer normalSrv.Close()
 	ctx, cancel = context.WithCancel(context.Background())
-	m = NewMattermost(MattermostConfig{OutboundURL: normalSrv.URL})
+	m = NewMattermost(MattermostConfig{OutboundURL: normalSrv.URL, GroupPolicy: "allowlist", GroupAllowFrom: []string{"u"}})
 	m.bus = &mattermostBus{onPublish: cancel}
 	m.done = make(chan struct{})
 	go m.loop(ctx)
