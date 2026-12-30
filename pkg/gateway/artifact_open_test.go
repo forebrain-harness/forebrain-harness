@@ -3,7 +3,6 @@ package gateway
 import (
 	"os"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,8 +19,9 @@ func TestArtifactOpenCommandRoutesBrowserAndSystemViewer(t *testing.T) {
 	if got, args := artifactOpenCommand("/tmp/page.html", "linux", ""); got != "xdg-open" || args[0] != "/tmp/page.html" {
 		t.Fatalf("linux html command = %s %v", got, args)
 	}
-	if got, args := artifactOpenCommand(`C:\page.html`, "windows", ""); got != "cmd" || strings.Join(args[:3], "|") != "/c|start|" {
-		t.Fatalf("windows html command = %s %v", got, args)
+	windowsTarget := `C:\out\report&calc%1.html`
+	if got, args := artifactOpenCommand(windowsTarget, "windows", ""); got != "rundll32" || len(args) != 2 || args[0] != "url.dll,FileProtocolHandler" || args[1] != windowsTarget {
+		t.Fatalf("windows html command = %s %v, want rundll32 with exact target", got, args)
 	}
 }
 

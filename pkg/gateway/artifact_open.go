@@ -30,7 +30,9 @@ func artifactOpenCommand(filePath, goos, browserBundle string) (string, []string
 		}
 		return "open", []string{filePath}
 	case "windows":
-		return "cmd", []string{"/c", "start", "", filePath}
+		// rundll32 hands the target straight to ShellExecute; cmd.exe /c start
+		// would parse `&`, `%`, `^` in an agent-chosen filename or URL as syntax.
+		return "rundll32", []string{"url.dll,FileProtocolHandler", filePath}
 	default:
 		return "xdg-open", []string{filePath}
 	}
