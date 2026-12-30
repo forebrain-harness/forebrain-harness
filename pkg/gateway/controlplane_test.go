@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
@@ -996,4 +997,147 @@ func TestAdminShutdownRequiresControlPlaneAuth(t *testing.T) {
 	if reached != 1 {
 		t.Fatalf("authenticated POST /admin/shutdown reached the handler %d times, want 1", reached)
 	}
+}
+
+func TestControlPlaneSecurityHeadersOnServeHTTPChain(t *testing.T) {
+	s := &Server{Env: tokenAuthEnv("gw-secret")}
+	s.StaticFS = fstest.MapFS{
+		"index.html":         {Data: []byte("<!doctype html><title>ui</title>")},
+		"assets/app-HASH.js": {Data: []byte("console.log('hashed asset');\n")},
+	}
+	srv := NewRestServer("")
+	s.attachStaticUI(srv)
+	chain, err := ServeHTTPChain(s.Env, s, srv.Handler)
+	require.NoError(t, err)
+
+	imgSrcDirective := func(csp string) string {
+		for _, part := range strings.Split(csp, ";") {
+			d := strings.TrimSpace(part)
+			if strings.HasPrefix(d, "img-src ") {
+				return strings.TrimSpace(strings.TrimPrefix(d, "img-src "))
+			}
+		}
+		return ""
+	}
+
+	assertDeny := func(method, target string, auth bool, wantCode int) {
+		t.Helper()
+		req := httptest.NewRequest(method, target, nil)
+		if auth {
+			req.Header.Set("Authorization", "Bearer gw-secret")
+		}
+		rr := httptest.NewRecorder()
+		chain.ServeHTTP(rr, req)
+		require.Equal(t, wantCode, rr.Code, target)
+		h := rr.Header()
+		require.Equal(t, "nosniff", h.Get("X-Content-Type-Options"), target)
+		require.Equal(t, "DENY", h.Get("X-Frame-Options"), target)
+		require.Equal(t, "no-referrer", h.Get("Referrer-Policy"), target)
+		csp := h.Get("Content-Security-Policy")
+		require.Contains(t, csp, "default-src 'self'", target)
+		require.Contains(t, csp, "script-src 'self' 'wasm-unsafe-eval'", target)
+		require.Contains(t, csp, "img-src 'self' data: blob:;", target)
+		require.Equal(t, "'self' data: blob:", imgSrcDirective(csp), target)
+		require.NotContains(t, imgSrcDirective(csp), "https:", target)
+		require.Contains(t, csp, "frame-ancestors 'none'", target)
+		require.Contains(t, csp, "connect-src 'self' ws: wss:", target)
+	}
+
+	assertDeny(http.MethodGet, "/", true, http.StatusOK)
+	assertDeny(http.MethodGet, "/", false, http.StatusOK)
+	assertDeny(http.MethodGet, "/assets/app-HASH.js", true, http.StatusOK)
+	assertDeny(http.MethodGet, "/settings", true, http.StatusOK)
+	assertDeny(http.MethodPost, "/api/resources", false, http.StatusUnauthorized)
+	assertDeny(http.MethodGet, "/api/does-not-exist", true, http.StatusNotFound)
+	assertDeny(http.MethodGet, "/ws/chat", false, http.StatusUnauthorized)
+
+	previewURLs := []string{
+		"/api/chat/sessions/s1/artifacts/a1/content?disposition=inline",
+		"/api/chat/sessions/s1/messages/12/attachments/0?disposition=inline",
+		"/api/chat/sessions/s1/artifacts/a1/preview.pdf",
+		"/api/files/f1/download?disposition=inline",
+	}
+	for _, target := range previewURLs {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer gw-secret")
+		rr := httptest.NewRecorder()
+		chain.ServeHTTP(rr, req)
+		require.Equal(t, http.StatusNotFound, rr.Code, target)
+		h := rr.Header()
+		require.Equal(t, "nosniff", h.Get("X-Content-Type-Options"), target)
+		require.Equal(t, "SAMEORIGIN", h.Get("X-Frame-Options"), target)
+		require.Equal(t, "no-referrer", h.Get("Referrer-Policy"), target)
+		require.Equal(t, "frame-ancestors 'self'", h.Get("Content-Security-Policy"), target)
+	}
+
+	negativeURLs := []string{
+		"/api/files/f1/download?disposition=attachment",
+		"/api/files/f1/download",
+		"/api/chat/sessions/s1/artifacts/a1/content",
+		"/api/chat/sessions/s1/messages/12/attachments/0?disposition=attachment",
+		"/api/files/f1/text?disposition=inline",
+		"/api/files/a/b/download?disposition=inline",
+		"/api/chat/sessions/s1/messages/12/attachments/0/extra?disposition=inline",
+	}
+	for _, target := range negativeURLs {
+		assertDeny(http.MethodGet, target, true, http.StatusNotFound)
+	}
+	assertDeny(http.MethodPost, "/api/files/f1/download?disposition=inline", true, http.StatusMethodNotAllowed)
+}
+
+func TestControlPlaneAuthFailureLogsOnlyScheme(t *testing.T) {
+	runCase := func(name, headerKey, headerVal, secret, wantScheme string) {
+		t.Run(name, func(t *testing.T) {
+			// captureDefaultSlogAt swaps the process-global slog default with a
+			// non-thread-safe bytes.Buffer: never call t.Parallel here or in subtests.
+			logs := captureDefaultSlogAt(t, slog.LevelInfo)
+			s := &Server{Env: tokenAuthEnv("gw-secret")}
+			chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/resources", nil)
+			if headerKey != "" {
+				req.Header.Set(headerKey, headerVal)
+			}
+			rr := httptest.NewRecorder()
+			chain.ServeHTTP(rr, req)
+			require.Equal(t, http.StatusUnauthorized, rr.Code)
+
+			out := logs.String()
+			if headerVal != "" {
+				require.NotContains(t, out, headerVal)
+			}
+			if secret != "" {
+				require.NotContains(t, out, secret)
+			}
+			require.NotContains(t, out, "auth=")
+			require.Contains(t, out, "gateway control plane auth failed")
+			require.Contains(t, out, "auth_scheme="+wantScheme)
+		})
+	}
+
+	runCase("bearer", "Authorization", "Bearer wrong-bearer-token-7788", "wrong-bearer-token-7788", "bearer")
+	runCase("other", "Authorization", "raw-token-without-scheme-9922", "raw-token-without-scheme-9922", "other")
+	runCase("api-key", "X-API-Key", "wrong-api-key-6633", "wrong-api-key-6633", "api-key")
+	runCase("none", "", "", "", "none")
+}
+
+func TestHardenControlPlaneResponsesInnerCSPOverride(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
+		w.WriteHeader(http.StatusOK)
+	})
+	h := hardenControlPlaneResponses(inner)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/artifacts/a1/content?disposition=inline", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.Equal(t, []string{"sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"}, rr.Header().Values("Content-Security-Policy"))
+	require.Equal(t, "SAMEORIGIN", rr.Header().Get("X-Frame-Options"))
+	require.Equal(t, "nosniff", rr.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, "no-referrer", rr.Header().Get("Referrer-Policy"))
 }

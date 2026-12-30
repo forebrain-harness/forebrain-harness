@@ -244,6 +244,22 @@ func writeControlPlaneUnauthorized(w http.ResponseWriter, body string) {
 	_, _ = w.Write([]byte(body))
 }
 
+// gatewayAuthScheme classifies the credential header shape the same way
+// ControlPlaneTokenFromRequest reads it, without ever returning the secret.
+func gatewayAuthScheme(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		return "bearer"
+	}
+	if auth != "" {
+		return "other"
+	}
+	if strings.TrimSpace(r.Header.Get("X-API-Key")) != "" {
+		return "api-key"
+	}
+	return "none"
+}
+
 func writeControlPlaneAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errGatewayTokenMissing):
@@ -255,7 +271,7 @@ func writeControlPlaneAuthError(w http.ResponseWriter, r *http.Request, err erro
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"cross-origin request refused"}`))
 	default:
-		slog.Error("gateway control plane auth failed", "path", r.URL.Path, "auth", telemetry.RedactLogLine(r.Header.Get("Authorization")))
+		slog.Error("gateway control plane auth failed", "path", r.URL.Path, "auth_scheme", gatewayAuthScheme(r))
 		writeControlPlaneUnauthorized(w, `{"error":"unauthorized"}`)
 	}
 }
@@ -424,8 +440,61 @@ func controlPlaneChannelSections(env *process.Environment) []appcfg.ChannelsSect
 	return out
 }
 
-// ServeHTTPChain builds the gateway's outermost HTTP chain: access log,
-// stranger rate limiter, chat websocket and control plane, in that order.
+const controlPlaneCSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob:; font-src 'self' data:; " +
+	"connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+// hardenControlPlaneResponses stamps security headers on the caller's header
+// map and never wraps ResponseWriter, so statusRecorder keeps its Hijacker and
+// Flusher. Use Set rather than Add: inline HTML and SVG artifact handlers set
+// their own sandbox Content-Security-Policy after this runs and must replace
+// the outer policy instead of intersecting with it.
+func hardenControlPlaneResponses(inner http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		if isControlPlaneInlinePreview(r) {
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+			h.Set("Content-Security-Policy", "frame-ancestors 'self'")
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Content-Security-Policy", controlPlaneCSP)
+		}
+		inner.ServeHTTP(w, r)
+	})
+}
+
+// isControlPlaneInlinePreview matches only the four exact GET route shapes the
+// SPA loads in same-origin <iframe>s: artifact content/preview.pdf
+// (ArtifactPreview.vue) and attachment downloads (AttachmentPreviewDialog.vue,
+// api.ts). All other requests get DENY and frame-ancestors 'none'.
+func isControlPlaneInlinePreview(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	if len(parts) == 5 && parts[1] == "api" && parts[2] == "files" && parts[3] != "" && parts[4] == "download" {
+		return attachmentWantsInline(r)
+	}
+	if len(parts) < 8 || parts[1] != "api" || parts[2] != "chat" || parts[3] != "sessions" || parts[4] == "" {
+		return false
+	}
+	if len(parts) == 8 && parts[5] == "artifacts" && parts[6] != "" && parts[7] == "preview.pdf" {
+		return true
+	}
+	if !attachmentWantsInline(r) {
+		return false
+	}
+	if len(parts) == 8 && parts[5] == "artifacts" && parts[6] != "" && parts[7] == "content" {
+		return true
+	}
+	return len(parts) == 9 && parts[5] == "messages" && parts[6] != "" && parts[7] == "attachments" && parts[8] != ""
+}
+
+// ServeHTTPChain builds the gateway's outermost HTTP chain: response hardening,
+// access log, stranger rate limiter, chat websocket and control plane, in that
+// order.
 //
 // The trusted proxies are parsed once here from the live configuration, and
 // the one resolver they produce serves the access log, the limiter and the
@@ -454,7 +523,7 @@ func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) (h
 	withChannels := ControlPlaneHTTPMiddleware(env, gw, gw.channelHandler(inner))
 	// The access log wraps the whole chain, limiter and websocket included, so
 	// every request an operator could wonder about is reported.
-	return telemetry.AccessLogMiddlewareWithClientIP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chain := telemetry.AccessLogMiddlewareWithClientIP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The limiter bounds what can be sent without the gateway's
 		// credentials: guesses at the token, the sign-in exchange, the login
 		// page. A request that carries them is the owner's own page at work —
@@ -494,7 +563,8 @@ func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) (h
 			return
 		}
 		withChannels.ServeHTTP(w, r)
-	}), resolver.ClientIP), nil
+	}), resolver.ClientIP)
+	return hardenControlPlaneResponses(chain), nil
 }
 
 // requestAuthorized reports whether r carries the gateway's credentials under
