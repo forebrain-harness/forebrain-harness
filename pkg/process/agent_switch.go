@@ -570,6 +570,24 @@ func (env *Environment) InvalidateTenantBaseRunner(ctx context.Context, agentID 
 	_, _ = env.tenantRuntime(agentID, env.activeTenantConfig(nil), true)
 }
 
+// InvalidateAllTenantBaseRunners rebuilds every cached tenant base runner
+// from current config (used after agents.create so every tenant's sibling
+// workspace list includes the new agent). In-flight runs keep their runner.
+func (env *Environment) InvalidateAllTenantBaseRunners(ctx context.Context) {
+	if env == nil {
+		return
+	}
+	env.tenantsMu.Lock()
+	ids := make([]string, 0, len(env.tenants))
+	for id := range env.tenants {
+		ids = append(ids, id)
+	}
+	env.tenantsMu.Unlock()
+	for _, id := range ids {
+		env.InvalidateTenantBaseRunner(ctx, id)
+	}
+}
+
 // SiblingWorkspaceRootsFor lists the workspaces of every primary agent other
 // than agentID under the current config (recomputed after agents.create).
 func (env *Environment) SiblingWorkspaceRootsFor(agentID string) []string {

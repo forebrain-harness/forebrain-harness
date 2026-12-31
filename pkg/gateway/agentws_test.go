@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -450,3 +453,188 @@ func stateMessageRole(i int) string {
 	}
 	return "assistant"
 }
+
+func TestAgentWSAgentsConfigModelsPropagationAndFirstTouch(t *testing.T) {
+	ctx := context.Background()
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "c1", "object": "chat.completion", "created": 1, "model": "gpt-test",
+			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": "B3_FIRST_TOUCH_ANSWER"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7},
+		})
+	}))
+	defer llmSrv.Close()
+
+	t.Setenv("FOREBRAIN_B3_KEY", "test-key")
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	boolT := true
+	seedCfg := appcfg.Root{
+		Gateway: appcfg.Gateway{
+			AgentWSEnabled: &boolT, AgentWSPath: "/ws/agent",
+			Auth: appcfg.GatewayAuth{Token: "gw-secret"},
+		},
+	}
+	seedCfg.Agents.Definitions = map[string]appcfg.AgentDefinition{"main": {Primary: true, DefaultModel: "llm-b3"}}
+	seedCfg.Agents.Definitions["main"] = appcfg.AgentDefinition{Primary: true, DefaultModel: "llm-b3"}
+	seedCfg.Features.Memories = &boolFalse
+	// Write startup-only FileRoot YAML (gateway + token) on disk.
+	yamlDoc := "gateway:\n  auth:\n    token: gw-secret\n  agent_ws_enabled: true\n  agent_ws_path: /ws/agent\n"
+	require.NoError(t, os.WriteFile(cfgPath, []byte(yamlDoc), 0o600))
+
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "state"), 0o755))
+	db, err := state.OpenStateForTest(ctx, state.StateDBPath(home))
+	require.NoError(t, err)
+	seedConfigRoot(t, db, seedCfg)
+	_, err = (&state.LLMModelStore{DB: db}).Create(ctx, state.LLMModel{
+		ID: "llm-b3", Provider: "openai", Model: "gpt-test", APIKey: "${FOREBRAIN_B3_KEY}",
+		BaseURL: llmSrv.URL + "/v1", APIPath: "/chat/completions", ParamsJSON: `{"stream":false}`,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	// Open installs process-wide validator/model overrides/OAuth store over
+	// this test home; clear them on cleanup so later tests never touch a closed DB.
+	t.Cleanup(func() {
+		state.SetSectionValidator(nil)
+		llm.SetModelOverrides(nil, nil)
+		mcp.SetOAuthOverlayStore(nil)
+	})
+
+	mkReplica := func() (*process.Environment, *Server, *httptest.Server) {
+		env, err := process.Open(ctx, process.OpenOptions{
+			Home: home, ConfigPath: cfgPath, NoLaunchProject: true, SessionSource: "webchat",
+		})
+		require.NoError(t, err)
+		t.Cleanup(env.Close)
+		s := &Server{
+			Home: home, Env: env, Runner: env.Runner, RunRT: env.Deps.RunRT,
+			Sessions: env.Deps.SessionStore, MemoryStore: env.Deps.MemoryStore, Projects: env.Tenant("main").ProjectStore,
+		}
+		env.Runner.Events = s.RunEvents()
+		s.Core = turn.New(turn.WithRunExecutor(env.NewRunExecutor("webchat", process.RunExecutorOptions{PreviewMax: 4096})))
+		chain, err := ServeHTTPChain(env, s, http.NotFoundHandler())
+		require.NoError(t, err)
+		srv := httptest.NewServer(chain)
+		t.Cleanup(srv.Close)
+		return env, s, srv
+	}
+
+	envA, _, srvA := mkReplica()
+	envB, _, srvB := mkReplica()
+	envC, _, srvC := mkReplica()
+
+	callWS := func(srv *httptest.Server, id, method string, params map[string]any) map[string]any {
+		c := dialAgentWSChain(t, srv.URL)
+		require.NoError(t, c.WriteJSON(map[string]any{"type": "req", "id": id, "method": method, "params": params}))
+		return collectAgentSingleOrTerminal(t, c, id)
+	}
+
+	// 1. Replica A creates agent.
+	resCreate := callWS(srvA, "cr1", "agents.create", map[string]any{"name": "User 99", "agentId": "sa-user-99"})
+	require.Equal(t, true, resCreate["ok"], resCreate)
+
+	// Repeat create -> ok:false with message containing "already exists".
+	resDup := callWS(srvA, "cr2", "agents.create", map[string]any{"name": "User 99", "agentId": "sa-user-99"})
+	require.Equal(t, false, resDup["ok"])
+	require.Contains(t, resDup["error"].(map[string]any)["message"], "already exists")
+
+	// A config.get immediately has entry.
+	resCfgA := callWS(srvA, "cgA", "config.get", map[string]any{})
+	entriesA := resCfgA["payload"].(map[string]any)["parsed"].(map[string]any)["agents"].(map[string]any)["entries"].(map[string]any)
+	require.Contains(t, entriesA, "sa-user-99")
+
+	// B has NEVER synced since create: local config snapshot still lacks sa-user-99.
+	_, bHas := envB.Deps.Config().Agents.Definitions["sa-user-99"]
+	require.False(t, bHas, "precondition: replica B should not have synced new agent yet")
+
+	// B's FIRST touch is an fs op -> entrance SyncConfigFromDB makes agent visible.
+	resLS := callWS(srvB, "lsB", "workspace.fs.ls", map[string]any{"agentId": "sa-user-99", "path": ".", "hideHidden": false})
+	require.Equal(t, true, resLS["ok"], resLS)
+	_, bHasAfter := envB.Deps.Config().Agents.Definitions["sa-user-99"]
+	require.True(t, bHasAfter, "fs entrance sync must have updated B config")
+
+	// C never synced: its FIRST agent turn (a full round) succeeds after entrance sync.
+	_, cHas := envC.Deps.Config().Agents.Definitions["sa-user-99"]
+	require.False(t, cHas, "precondition: replica C not synced yet")
+	cConn := dialAgentWSChain(t, srvC.URL)
+	require.NoError(t, cConn.WriteJSON(map[string]any{
+		"type": "req", "id": "c-turn", "method": "agent",
+		"params": map[string]any{
+			"message": "hello from fresh replica", "sessionKey": "agent:sa-user-99:app:20261231-300000",
+			"createSessionIfMissing": true, "idempotencyKey": "gateway-ws-round-b3-fresh", "timeout": 60,
+		},
+	}))
+	var cFrames []map[string]any
+	for i := 0; i < 200; i++ {
+		_ = cConn.SetReadDeadline(time.Now().Add(20 * time.Second))
+		_, raw, err := cConn.ReadMessage()
+		require.NoError(t, err)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(raw, &m))
+		cFrames = append(cFrames, m)
+		if m["type"] == "res" && m["id"] == "c-turn" {
+			p, _ := m["payload"].(map[string]any)
+			if m["ok"] == false || (p != nil && p["status"] != "accepted") {
+				break
+			}
+		}
+	}
+	lastC := cFrames[len(cFrames)-1]
+	require.Equal(t, true, lastC["ok"], "B3 first agent turn on never-synced C failed: %v", lastC)
+
+	// B config.get now visible too.
+	resCfgB := callWS(srvB, "cgB", "config.get", map[string]any{})
+	entriesB := resCfgB["payload"].(map[string]any)["parsed"].(map[string]any)["agents"].(map[string]any)["entries"].(map[string]any)
+	require.Contains(t, entriesB, "sa-user-99")
+
+	// Workspace directory created on shared home.
+	require.DirExists(t, filepath.Join(home, "workspaces", "sa-user-99"))
+
+	// models.list and workspace.models.list return array shapes over WS.
+	resML := callWS(srvA, "ml", "models.list", map[string]any{})
+	require.Equal(t, true, resML["ok"])
+	mlP := resML["payload"].(map[string]any)
+	require.Contains(t, mlP, "decisionModels")
+	_, isSliceDM := mlP["decisionModels"].([]any)
+	require.True(t, isSliceDM, "decisionModels must be JSON array")
+
+	resWM := callWS(srvA, "wml", "workspace.models.list", map[string]any{})
+	require.Equal(t, true, resWM["ok"])
+	_, isSliceM := resWM["payload"].(map[string]any)["models"].([]any)
+	require.True(t, isSliceM)
+
+	// agents.list includes created agent.
+	resList := callWS(srvA, "al", "agents.list", map[string]any{})
+	require.Equal(t, true, resList["ok"])
+	foundAgent := false
+	for _, a := range resList["payload"].(map[string]any)["agents"].([]any) {
+		if a.(map[string]any)["id"] == "sa-user-99" {
+			foundAgent = true
+		}
+	}
+	require.True(t, foundAgent)
+	_ = envA
+}
+
+func collectAgentSingleOrTerminal(t *testing.T, c *websocket.Conn, id string) map[string]any {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, raw, err := c.ReadMessage()
+		require.NoError(t, err)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(raw, &m))
+		if m["type"] == "res" && m["id"] == id {
+			p, _ := m["payload"].(map[string]any)
+			if p != nil && p["status"] == "accepted" {
+				continue
+			}
+			return m
+		}
+	}
+	t.Fatal("no matching res frame")
+	return nil
+}
+
+var boolFalse = false

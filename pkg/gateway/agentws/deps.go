@@ -3,6 +3,7 @@ package agentws
 import (
 	"context"
 
+	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
@@ -46,4 +47,12 @@ type Deps struct {
 	ForwardInternalOp func(ctx context.Context, runID, sessionID, op string, body any) (forwarded bool, status int, respBody []byte, err error)
 	// CompactLocalSession runs manual compaction locally on this replica.
 	CompactLocalSession func(ctx context.Context, sessionID string) (compacted bool, reason string, err error)
+	// UpdateAgentsSection runs a read-modify-write of config section "agents"
+	// through ConfigStore.UpdateSection (validator enforced).
+	UpdateAgentsSection func(ctx context.Context, fn func(*appcfg.AgentsSection) error) error
+	// AgentsChanged propagates a local agents-section write to local runtime
+	// state and rebuilds cached tenant base runners (sibling recompute).
+	AgentsChanged func(ctx context.Context, agentID string)
+	// ListModels returns model catalog rows (same source as GET /api/models).
+	ListModels func(ctx context.Context) ([]turn.ModelRecord, error)
 }

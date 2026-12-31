@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
@@ -77,6 +78,16 @@ func (s *Server) agentWSDeps() agentws.Deps {
 			if s.Env == nil {
 				return ""
 			}
+			// Resolve workspace path from config without building a base
+			// runner (fs ops and pre-sync dir creation need no runner Load).
+			if resolver, err := appcfg.NewResolver(s.Env.Root, s.liveCfg()); err == nil {
+				for _, item := range resolver.All() {
+					if item.ID == agentID {
+						_ = appcfg.EnsurePrimaryAgentDirs(item)
+						return item.WorkspaceRoot
+					}
+				}
+			}
 			t := s.Env.Tenant(agentID)
 			_ = appcfg.EnsurePrimaryAgentDirs(t.Summary)
 			return t.Summary.WorkspaceRoot
@@ -105,6 +116,46 @@ func (s *Server) agentWSDeps() agentws.Deps {
 		CancelLocalRun: func(ctx context.Context, sessionID, runID string) bool {
 			invoked, _ := s.cancelRun(ctx, sessionID, runID)
 			return invoked
+		},
+		UpdateAgentsSection: func(ctx context.Context, fn func(*appcfg.AgentsSection) error) error {
+			store, err := s.Env.ConfigStore()
+			if err != nil {
+				return err
+			}
+			return store.UpdateSection(ctx, "agents", func(cur json.RawMessage) (json.RawMessage, error) {
+				var ag appcfg.AgentsSection
+				if len(cur) > 0 {
+					if uerr := json.Unmarshal(cur, &ag); uerr != nil {
+						return nil, uerr
+					}
+				}
+				if err := fn(&ag); err != nil {
+					return nil, err
+				}
+				return json.Marshal(ag)
+			})
+		},
+		AgentsChanged: func(ctx context.Context, agentID string) {
+			if s.Env != nil {
+				if err := s.Env.SyncConfigFromDB(ctx); err == nil {
+					s.Env.InvalidateTenantBaseRunner(ctx, agentID)
+					s.Env.InvalidateAllTenantBaseRunners(ctx)
+				}
+			}
+		},
+		ListModels: func(ctx context.Context) ([]turn.ModelRecord, error) {
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			var listing turn.ModelCatalogListing
+			if s.Core != nil {
+				listing = s.Core.ListModelCatalogLive(cctx, turn.ModelCatalogQuery{})
+			} else {
+				listing = turn.ListModelCatalogLive(cctx, nil, turn.ModelCatalogQuery{})
+			}
+			if listing.Records == nil {
+				listing.Records = []turn.ModelRecord{}
+			}
+			return listing.Records, nil
 		},
 		CompactLocalSession: func(ctx context.Context, sessionID string) (bool, string, error) {
 			return s.compactSessionLocal(ctx, sessionID)

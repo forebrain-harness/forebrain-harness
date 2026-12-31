@@ -313,6 +313,10 @@ func (h *Handler) handleRequest(ctx context.Context, c *Conn, f Frame) {
 			h.handleSkillOrCompact(c, f)
 			return
 		}
+		if IsAgentConfigMethod(f.Method) {
+			h.handleAgentConfig(c, f)
+			return
+		}
 		_ = c.SendError(f.ID, Errf(CodeInvalidRequest, "unsupported method: "+f.Method, map[string]any{"reason": "unknown_method"}))
 	}
 }
