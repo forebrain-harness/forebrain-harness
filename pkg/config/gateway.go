@@ -46,7 +46,38 @@ func controlPlaneReservedPath(path string) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/") ||
 		p == "/v1" || strings.HasPrefix(p, "/v1/") ||
 		p == "/ws/chat" ||
+		p == "/ws/openclaw" || strings.HasPrefix(p, "/ws/openclaw/") ||
 		p == "/internal" || strings.HasPrefix(p, "/internal/")
+}
+
+// GatewayOpenclawOwnsPath reports whether path is one of the OpenClaw
+// compatibility endpoints for gw (the configured WS upgrade path, or an HTTP
+// fs endpoint under its TrimSuffix prefix). Reserved from channel inbound
+// paths and never anonymously readable.
+func GatewayOpenclawOwnsPath(gw Gateway, path string) bool {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return false
+	}
+	if p == gw.EffectiveOpenclawPath() {
+		return true
+	}
+	fsBase := gw.OpenclawFSPathPrefix() + "/api/workspace/fs"
+	return p == fsBase || strings.HasPrefix(p, fsBase+"/")
+}
+
+// GatewayRateLimitExemptPath reports whether path skips the stranger IP rate
+// limiter. The OpenClaw WS handshake carries no header credential — its token
+// rides in the connect frame — and Java opens short connections from one
+// backend IP for every user, which would otherwise trip 40 r/s. Only the WS
+// upgrade path is exempt, and only while the switch is on: HTTP fs calls carry
+// a Bearer header and are already exempt through requestAuthorized, and
+// authentication itself is never skipped here.
+func GatewayRateLimitExemptPath(gw Gateway, path string) bool {
+	if !gw.EffectiveOpenclawCompat() {
+		return false
+	}
+	return strings.TrimSpace(path) == gw.EffectiveOpenclawPath()
 }
 
 // GatewayControlPlaneAuthExemptPath reports whether a request may skip
@@ -84,7 +115,7 @@ func GatewayAllowsAnonymousGET(path string) bool {
 	if p == "" {
 		return false
 	}
-	if p == "/ws/chat" {
+	if p == "/ws/chat" || p == "/ws/openclaw" || strings.HasPrefix(p, "/ws/openclaw/") {
 		return false
 	}
 	if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/v1") {

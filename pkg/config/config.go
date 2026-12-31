@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 type Gateway struct {
 	HTTPAddr string      `yaml:"http_addr,omitempty" json:"http_addr,omitempty"`
 	Auth     GatewayAuth `yaml:"auth,omitempty" json:"auth,omitempty"`
@@ -8,6 +10,43 @@ type Gateway struct {
 	// proxy is trusted, loopback included: every request is attributed to its
 	// TCP peer (plan 530).
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty" json:"trusted_proxies,omitempty"`
+	// OpenclawCompat mounts the OpenClaw WS RPC compatibility endpoint (and its
+	// workspace fs HTTP endpoints under the derived prefix). Unset or false
+	// leaves the endpoint unmounted (404, no upgrade).
+	OpenclawCompat *bool `yaml:"openclaw_compat,omitempty" json:"openclaw_compat,omitempty"`
+	// OpenclawPath is the exact WebSocket upgrade path, default /ws/openclaw.
+	// A trailing slash is preserved: a deployment mounted at
+	// /chatibsharness2/ upgrades on /chatibsharness2/, and its HTTP fs prefix
+	// is that path with the one trailing slash removed (plan 649).
+	OpenclawPath string `yaml:"openclaw_path,omitempty" json:"openclaw_path,omitempty"`
+}
+
+// EffectiveOpenclawCompat reports whether the OpenClaw compatibility endpoint
+// is switched on. The default is off.
+func (g Gateway) EffectiveOpenclawCompat() bool {
+	return boolValue(g.OpenclawCompat, false)
+}
+
+// EffectiveOpenclawPath returns the configured OpenClaw WebSocket path with a
+// leading slash, defaulting to /ws/openclaw. Any configured trailing slash is
+// preserved so the exact upgrade path and the TrimSuffix fs prefix agree.
+func (g Gateway) EffectiveOpenclawPath() string {
+	p := strings.TrimSpace(g.OpenclawPath)
+	if p == "" {
+		return "/ws/openclaw"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return p
+}
+
+// OpenclawFSPathPrefix is the path prefix the OpenClaw workspace fs HTTP
+// endpoints hang under: the whole WS path with its trailing slash removed
+// (never the last segment removed). /ws/openclaw -> /ws/openclaw, and
+// /chatibsharness2/ -> /chatibsharness2.
+func (g Gateway) OpenclawFSPathPrefix() string {
+	return strings.TrimSuffix(g.EffectiveOpenclawPath(), "/")
 }
 
 // GatewayAuth holds the token every control-plane request has to carry. Token

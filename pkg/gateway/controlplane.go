@@ -530,13 +530,21 @@ func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) (h
 		// one load of it fans out into more asset and API requests than any
 		// burst sized for strangers, and throttling the holder of the token
 		// protects nothing the token does not already grant.
-		if !requestAuthorized(env, r) && !rl.allow(resolver.ClientIP(r)) {
+		if !requestAuthorized(env, r) && !openclawRateLimitExempt(env, r.URL.Path) && !rl.allow(resolver.ClientIP(r)) {
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
 		if r.URL.Path == "/ws/chat" {
 			if gw != nil {
 				gw.HandleChatWS(w, r)
+			} else {
+				http.NotFound(w, r)
+			}
+			return
+		}
+		if openclawWSPathMatch(env, r.URL.Path) {
+			if gw != nil {
+				gw.HandleOpenclawWS(w, r)
 			} else {
 				http.NotFound(w, r)
 			}

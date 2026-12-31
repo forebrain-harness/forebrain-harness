@@ -21,6 +21,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/channel"
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	"github.com/forebrain-harness/forebrain-harness/pkg/gateway/openclawrpc"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
@@ -103,6 +104,9 @@ type Server struct {
 
 	runEventsOnce sync.Once
 	runEvents     *runEventBus
+
+	openclawOnce sync.Once
+	openclawRPC  *openclawrpc.Handler
 
 	// observedOriginMu guards observedOrigin, the address a browser last
 	// reached this gateway at. It mirrors the gateway.observed_origin row that
