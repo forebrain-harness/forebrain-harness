@@ -309,6 +309,10 @@ func (h *Handler) handleRequest(ctx context.Context, c *Conn, f Frame) {
 			h.HandleFSRequest(f.ID, c, f.Method, f.Params)
 			return
 		}
+		if IsSkillOrCompactMethod(f.Method) {
+			h.handleSkillOrCompact(c, f)
+			return
+		}
 		_ = c.SendError(f.ID, Errf(CodeInvalidRequest, "unsupported method: "+f.Method, map[string]any{"reason": "unknown_method"}))
 	}
 }

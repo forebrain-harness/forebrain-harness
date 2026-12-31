@@ -44,4 +44,6 @@ type Deps struct {
 	// owns runID (or the session's live run owner when runID is empty).
 	// forwarded=false with nil error means no other replica owns it (act local).
 	ForwardInternalOp func(ctx context.Context, runID, sessionID, op string, body any) (forwarded bool, status int, respBody []byte, err error)
+	// CompactLocalSession runs manual compaction locally on this replica.
+	CompactLocalSession func(ctx context.Context, sessionID string) (compacted bool, reason string, err error)
 }

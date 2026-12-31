@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,4 +341,112 @@ func TestAgentWSFSChainCustomTrailingSlashPrefixRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	_ = r2.Body.Close()
 	require.Equal(t, http.StatusNotFound, r2.StatusCode)
+}
+
+func TestAgentWSCrossReplicaCompactForwardedToSessionOwner(t *testing.T) {
+	ctx := context.Background()
+	// Fake summary LLM server.
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "c1", "object": "chat.completion", "created": 1, "model": "gpt-test",
+			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": "REMOTE_COMPACT_SUMMARY"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+	}))
+	defer llmSrv.Close()
+
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "compact-cross.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	boolT := true
+	cfg := &appcfg.Root{Gateway: appcfg.Gateway{
+		AgentWSEnabled: &boolT,
+		Auth:           appcfg.GatewayAuth{Token: "gw-secret"},
+	}}
+	cfg.LLMModels = []appcfg.LLMModelConfig{{
+		ID: "m1", Provider: "openai", Model: "gpt-test", APIKey: "k",
+		BaseURL: llmSrv.URL + "/v1", APIPath: "/chat/completions", Params: appcfg.LLMRequestParams(`{"stream":false}`),
+	}}
+	cfg.Agents.Definitions = map[string]appcfg.AgentDefinition{"main": {Primary: true, DefaultModel: "m1"}}
+
+	rsA := &state.RunStore{DB: db, Owner: "gw-ca"}
+	rsB := &state.RunStore{DB: db, Owner: "gw-cb"}
+	stopA, err := rsA.HoldOwnerLease(ctx)
+	require.NoError(t, err)
+	t.Cleanup(stopA)
+	stopB, err := rsB.HoldOwnerLease(ctx)
+	require.NoError(t, err)
+	t.Cleanup(stopB)
+
+	ssMain := state.NewSessionStore(db, "main")
+	sid := "agent:main:app:20261231-230000"
+	require.NoError(t, ssMain.Ensure(ctx, sid, sid))
+	for i := 0; i < 10; i++ {
+		_, _ = ssMain.Append(ctx, sid, stateMessageRole(i), "message body for compaction turn "+strings.Repeat("x", 20))
+	}
+
+	// Create a live run owned by A so LiveRunPeer(sid) resolves replica A.
+	liveRun, err := rsA.CreateRun(ctx, sid, "live on A")
+	require.NoError(t, err)
+
+	newEnv := func(rs *state.RunStore) *process.Environment {
+		d := &run.Deps{Home: home, AgentName: "main", WorkspaceRoot: filepath.Join(home, "workspace"), SessionStore: ssMain, RunRT: rs}
+		d.SetConfig(cfg)
+		return &process.Environment{Deps: d, Root: home, SQL: db, Control: run.NewController()}
+	}
+	envA, envB := newEnv(rsA), newEnv(rsB)
+	sA := &Server{Home: home, Env: envA, RunRT: rsA, Sessions: ssMain}
+	sB := &Server{Home: home, Env: envB, RunRT: rsB, Sessions: ssMain}
+
+	chainA, err := ServeHTTPChain(envA, sA, http.NotFoundHandler())
+	require.NoError(t, err)
+	var internalHits int32
+	chainAWrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == internalRunOpPath {
+			atomic.AddInt32(&internalHits, 1)
+		}
+		chainA.ServeHTTP(w, r)
+	})
+	srvA := httptest.NewServer(chainAWrapped)
+	defer srvA.Close()
+	srvB := httptest.NewServer(chainBNoop(t, envB, sB))
+	defer srvB.Close()
+
+	require.NoError(t, rsA.RegisterReplica(ctx, state.RunOwnerKindGateway, "http://"+strings.TrimPrefix(srvA.URL, "http://"), "host-ca"))
+	require.NoError(t, rsB.RegisterReplica(ctx, state.RunOwnerKindGateway, "http://"+strings.TrimPrefix(srvB.URL, "http://"), "host-cb"))
+
+	fwdFn := sB.agentWSDeps().ForwardInternalOp
+	require.NotNil(t, fwdFn)
+	fwd, status, body, ferr := fwdFn(ctx, "", sid, "agentws_compact", map[string]any{"key": sid})
+	require.NoError(t, ferr)
+	require.True(t, fwd, "compact should forward to session's live-run owner A")
+	require.Equal(t, http.StatusOK, status, string(body))
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(body, &payload))
+	require.Equal(t, true, payload["ok"], string(body))
+	require.Equal(t, true, payload["compacted"], string(body))
+	require.Equal(t, int32(1), atomic.LoadInt32(&internalHits), "internal run-op HTTP request must physically reach A")
+	bRow, _, err := ssMain.LatestCompactBoundary(ctx, sid)
+	require.NoError(t, err)
+	require.Greater(t, bRow, int64(0))
+
+	// Cleanup live run row before db close to avoid reap noise.
+	_ = rsA.SetStatus(ctx, liveRun.ID, state.RunStatusCancelled)
+}
+
+func chainBNoop(t *testing.T, env *process.Environment, s *Server) http.Handler {
+	t.Helper()
+	ch, err := ServeHTTPChain(env, s, http.NotFoundHandler())
+	require.NoError(t, err)
+	return ch
+}
+
+func stateMessageRole(i int) string {
+	if i%2 == 0 {
+		return "user"
+	}
+	return "assistant"
 }

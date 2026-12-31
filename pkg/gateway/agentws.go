@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -104,6 +105,9 @@ func (s *Server) agentWSDeps() agentws.Deps {
 		CancelLocalRun: func(ctx context.Context, sessionID, runID string) bool {
 			invoked, _ := s.cancelRun(ctx, sessionID, runID)
 			return invoked
+		},
+		CompactLocalSession: func(ctx context.Context, sessionID string) (bool, string, error) {
+			return s.compactSessionLocal(ctx, sessionID)
 		},
 		ForwardInternalOp: func(ctx context.Context, runID, sessionID, op string, body any) (bool, int, []byte, error) {
 			raw, err := json.Marshal(body)
@@ -225,6 +229,54 @@ func (s *Server) handleAgentWSInternalAbort(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "cancelled": invoked})
+}
+
+// compactSessionLocal runs manual compaction for sessionID using its owning
+// tenant's session store and session runner (does not preempt a live run; the
+// caller only invokes it between rounds per client contract).
+func (s *Server) compactSessionLocal(ctx context.Context, sessionID string) (bool, string, error) {
+	if s.Env == nil {
+		return false, "environment unavailable", errors.New("environment unavailable")
+	}
+	_ = s.Env.SyncConfigFromDB(ctx)
+	agentID, _ := s.Env.SessionAgentID(ctx, sessionID)
+	if agentID == "" {
+		agentID = s.Env.ActiveTenantID()
+	}
+	t := s.Env.Tenant(agentID)
+	runner := s.Env.RunnerForSession(ctx, sessionID)
+	if runner == nil {
+		runner = t.BaseRunner
+	}
+	res, err := run.CompactionService(runner, t.SessionStore).ManualCompactSession(ctx, sessionID, "agentws")
+	if err != nil {
+		return false, err.Error(), err
+	}
+	compacted := res.BoundaryID != "" || res.ReplacedTurns > 0
+	return compacted, res.Reason, nil
+}
+
+// handleAgentWSInternalCompact executes a compact forwarded by a peer replica
+// to this session's run owner (internalRunOps entry agentws_compact).
+func (s *Server) handleAgentWSInternalCompact(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Key) == "" {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	compacted, reason, err := s.compactSessionLocal(r.Context(), req.Key)
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "compacted": false, "reason": reason})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "compacted": compacted, "reason": reason})
 }
 
 // agentWSPathMatch reports whether path is the exact configured external agent
