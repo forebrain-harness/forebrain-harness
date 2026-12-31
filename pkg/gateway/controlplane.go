@@ -550,6 +550,14 @@ func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) (h
 			}
 			return
 		}
+		if agentWSFSRouteMatch(env, r.URL.Path) {
+			if gw != nil {
+				gw.HandleAgentWSFS(w, r)
+			} else {
+				http.NotFound(w, r)
+			}
+			return
+		}
 		// Replica-to-replica traffic is mounted ahead of the control plane,
 		// because it authenticates on its own terms (plan 213 §3.2): the shared
 		// token plus a registered source address, never a browser cookie.

@@ -167,6 +167,38 @@ func (s *Server) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	h.ServeWS(w, r)
 }
 
+// HandleAgentWSFS serves the two HTTP workspace fs endpoints
+// (upload/download). Auth is enforced on every call by Bearer token inside
+// the handler (never cookie or query token).
+func (s *Server) HandleAgentWSFS(w http.ResponseWriter, r *http.Request) {
+	h := s.agentWS()
+	if h == nil || !h.Enabled() {
+		http.NotFound(w, r)
+		return
+	}
+	fsBase := h.FSPrefix() + "/api/workspace/fs"
+	switch r.URL.Path {
+	case fsBase + "/upload":
+		h.ServeUpload(w, r)
+	case fsBase + "/download":
+		h.ServeDownload(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// attachAgentWSFSRoutes mounts the two HTTP fs paths on the control-plane
+// router too (ServeHTTPChain also mounts them ahead of middleware so custom
+// prefixes never depend on /api prefix rules).
+func (s *Server) attachAgentWSFSRoutes(routes Routes) {
+	if s == nil || routes == nil || s.liveCfg() == nil {
+		return
+	}
+	fsBase := s.liveCfg().Gateway.AgentWSFSPathPrefix() + "/api/workspace/fs"
+	routes.Post(fsBase+"/upload", s.HandleAgentWSFS)
+	routes.Get(fsBase+"/download", s.HandleAgentWSFS)
+}
+
 // handleAgentWSInternalAbort performs a forwarded chat.abort on the replica
 // that owns the run (internalRunOps entry agentws_abort).
 func (s *Server) handleAgentWSInternalAbort(w http.ResponseWriter, r *http.Request) {
@@ -231,4 +263,16 @@ func (s *Server) sessionTenantAgentID(ctx context.Context, sessionID string) str
 		return s.Runner.AgentName
 	}
 	return ""
+}
+
+// agentWSFSRouteMatch reports whether path is one of the two configured HTTP
+// fs endpoints (mounted ahead of control-plane middleware because customer
+// prefixes such as /chatibsharness2 are not under /api and Java authenticates
+// via Bearer header checked in HandleAgentWSFS).
+func agentWSFSRouteMatch(env *process.Environment, path string) bool {
+	if env == nil || env.Deps == nil || env.Deps.Config() == nil {
+		return false
+	}
+	fsBase := env.Deps.Config().Gateway.AgentWSFSPathPrefix() + "/api/workspace/fs"
+	return path == fsBase+"/upload" || path == fsBase+"/download"
 }

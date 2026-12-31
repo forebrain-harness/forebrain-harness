@@ -1,6 +1,7 @@
 package gateway
 
 func (s *Server) AttachExtraRoutes(routes Routes) {
+	s.attachAgentWSFSRoutes(routes)
 	if s != nil {
 		s.approvalRecovery.Do(func() { go s.recoverResolvedApprovalWaits() })
 	}

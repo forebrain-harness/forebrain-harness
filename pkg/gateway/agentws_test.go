@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -279,4 +280,64 @@ func TestAgentWSCrossReplicaAbortForwardedToRunOwner(t *testing.T) {
 	require.Greater(t, len(aFrames)-1, lastEvEnd)
 	require.Equal(t, "end", lastEvData["phase"])
 	require.Equal(t, true, lastEvData["aborted"])
+}
+
+func TestAgentWSFSChainCustomTrailingSlashPrefixRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	boolT := true
+	cfg := &appcfg.Root{Gateway: appcfg.Gateway{
+		AgentWSEnabled: &boolT, AgentWSPath: "/chatibsharness2/",
+		Auth: appcfg.GatewayAuth{Token: "gw-secret"},
+	}}
+	env := (&process.Environment{Deps: &run.Deps{Home: home}, Root: home, SQL: nil}).WithDepsConfig(cfg)
+	s := &Server{Home: home, Env: env}
+	chain, err := ServeHTTPChain(env, s, http.NotFoundHandler())
+	require.NoError(t, err)
+	srv := httptest.NewServer(chain)
+	defer srv.Close()
+
+	// Anonymous request 401, never control-plane HTML 401.
+	anon, err := http.Post(srv.URL+"/chatibsharness2/api/workspace/fs/upload?agentId=main&path=a.txt", "application/octet-stream", strings.NewReader("x"))
+	require.NoError(t, err)
+	_ = anon.Body.Close()
+	require.Equal(t, http.StatusUnauthorized, anon.StatusCode)
+
+	// Authenticated upload via custom trailing-slash prefix URL.
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/chatibsharness2/api/workspace/fs/upload?agentId=main&path=sub/a.txt", strings.NewReader("chain-payload"))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer gw-secret")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	dlReq, err := http.NewRequest(http.MethodGet, srv.URL+"/chatibsharness2/api/workspace/fs/download?agentId=main&path=sub/a.txt", nil)
+	require.NoError(t, err)
+	dlReq.Header.Set("Authorization", "Bearer gw-secret")
+	dl, err := http.DefaultClient.Do(dlReq)
+	require.NoError(t, err)
+	defer dl.Body.Close()
+	require.Equal(t, http.StatusOK, dl.StatusCode)
+	buf := new(strings.Builder)
+	_, err = io.Copy(buf, dl.Body)
+	require.NoError(t, err)
+	require.Equal(t, "chain-payload", buf.String())
+	require.FileExists(t, filepath.Join(home, "workspace", "sub", "a.txt"))
+
+	// Switch off -> 404 no upgrade/serve.
+	offCfg := *cfg
+	off := false
+	offCfg.Gateway.AgentWSEnabled = &off
+	env.WithDepsConfig(&offCfg)
+	chain2, err := ServeHTTPChain(env, s, http.NotFoundHandler())
+	require.NoError(t, err)
+	srv2 := httptest.NewServer(chain2)
+	defer srv2.Close()
+	req2, _ := http.NewRequest(http.MethodGet, srv2.URL+"/chatibsharness2/api/workspace/fs/download?agentId=main&path=sub/a.txt", nil)
+	req2.Header.Set("Authorization", "Bearer gw-secret")
+	r2, err := http.DefaultClient.Do(req2)
+	require.NoError(t, err)
+	_ = r2.Body.Close()
+	require.Equal(t, http.StatusNotFound, r2.StatusCode)
 }
