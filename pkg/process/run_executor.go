@@ -114,7 +114,7 @@ func (x *runExecutor) Run(ctx context.Context, req turn.TurnRequest, started fun
 	// Resolve the session's owning tenant store so tenant B's turn writes to
 	// tenant B's store even while tenant A is the process's active preference.
 	// A row that does not exist yet is born under the active tenant (or the
-	// caller's pre-created row, as openclaw compat EnsureAt does).
+	// caller's pre-created row when one already exists).
 	tenStore := x.env.sessionStoreFor(ctx, sid)
 	if tenStore == nil {
 		return nil, fmt.Errorf("session store unavailable for tenant session %s", sid)

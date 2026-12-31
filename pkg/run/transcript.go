@@ -218,7 +218,7 @@ func (t transcriptSession) build(ctx context.Context, parts []llm.ContentPart) (
 		// Baseline byte-for-byte unchanged when no per-turn instruction was seeded.
 		return messages, n, nil
 	}
-	// Per-request transient system instruction (OpenClaw extraSystemPrompt):
+	// Per-request transient system instruction:
 	// prepended as a system message to THIS request's message slice only.
 	// It is never written to the transcript store, never added to fb_session_prompt_state
 	// (which is first-write-wins), and therefore never enters compacted history.
@@ -672,8 +672,8 @@ func replacePlaceholder(parts *[]llm.ContentPart, placeholder string, replacemen
 type extraSystemPromptContextKey struct{}
 
 // WithExtraSystemPrompt seeds a transient per-request system instruction on
-// ctx (OpenClaw extraSystemPrompt contract: overridden per turn by passing a
-// fresh ctx per request, never persisted into conversation history).
+// ctx: callers override it per turn by passing a fresh ctx per request, and it
+// is never persisted into conversation history.
 func WithExtraSystemPrompt(ctx context.Context, prompt string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
