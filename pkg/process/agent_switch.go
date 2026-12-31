@@ -362,11 +362,12 @@ func (env *Environment) tenantRuntime(agentID string, cfgOverride *appcfg.Root, 
 				oldRunner = slot.baseRunner
 				slot.baseRunner = rb
 				slot.cfgStamp = stamp
-				// If env.Runner pointed at the base runner we just replaced
-				// (the active tenant's), move the pointer to the new base
-				// runner before the old one is retired so later LoadConfig /
-				// SyncConfigFromDB never touch a retired instance.
-				if env.Runner == oldRunner || (agentID == env.ActiveTenantID() && oldRunner == nil) {
+				// Only move env.Runner when it already pointed at the base runner
+				// we just replaced (or an active slot had no base runner while a
+				// non-nil env.Runner exists). A fixture/surface env whose
+				// env.Runner was nil must stay nil.
+				if (oldRunner != nil && env.Runner == oldRunner) ||
+					(oldRunner == nil && env.Runner != nil && agentID == env.ActiveTenantID()) {
 					env.Runner = rb
 				}
 			}

@@ -1276,3 +1276,27 @@ func TestTenantBaseRunnerDBOnlyAgentAndInvalidationKeepsRunnerLive(t *testing.T)
 		t.Fatal("second DB-only tenant base runner not built")
 	}
 }
+
+// TestTenantAndBoundRunnerDoNotInstallRunnerIntoNilEnvRunner pins the surface
+// fixture contract: an Environment whose env.Runner is nil (surface tests that
+// leave ActivateSessionModel a no-op) must not receive a tenant-built base
+// runner on env.Runner as a side effect of Tenant() or BoundRunnerForSession.
+func TestTenantAndBoundRunnerDoNotInstallRunnerIntoNilEnvRunner(t *testing.T) {
+	env := openMultiTenantEnv(t, nil)
+	ctx := context.Background()
+	sid := "sess-fixture-nil-runner"
+	ss := state.NewSessionStore(env.SQL, "main")
+	if err := ss.EnsureAt(ctx, sid, sid, state.SessionBirth{Source: "webchat"}); err != nil {
+		t.Fatalf("EnsureAt: %v", err)
+	}
+	env.Runner = nil
+
+	_ = env.Tenant("main")
+	if env.Runner != nil {
+		t.Fatal("Tenant() installed a base runner into a nil env.Runner")
+	}
+	_, _ = env.BoundRunnerForSession(ctx, sid)
+	if env.Runner != nil {
+		t.Fatal("BoundRunnerForSession() installed a base runner into a nil env.Runner")
+	}
+}
