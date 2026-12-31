@@ -55,8 +55,8 @@ func (env *Environment) applyComposedConfigLocked(loaded appcfg.Root) error {
 		// the effective tool list and the system prefix derived from it must
 		// not move mid-session. Runner.Load keeps the live MCP sessions
 		// because the list (and its fingerprint) is unchanged.
-		if env.deps().MemoryStore != nil && env.Deps != env.Runner.Deps {
-			env.Runner.Deps.MemoryStore = env.deps().MemoryStore
+		if t := env.Tenant(env.ActiveTenantID()); t.MemoryStore != nil && env.Runner.AgentName == env.ActiveTenantID() {
+			env.Runner.Deps.MemoryStore = t.MemoryStore
 		}
 	}
 	if env.Runner == nil || env.Deps != env.Runner.Deps {
@@ -77,15 +77,12 @@ func (env *Environment) applyComposedConfigLocked(loaded appcfg.Root) error {
 			return fmt.Errorf("config adopted, but some project runners kept their previous configuration: %w", err)
 		}
 	}
-	if env.deps().SessionStore != nil {
-		// Only the mode follows the configuration. The session's source and
-		// project identity were decided once in Open and applying a
-		// configuration has no standing to move them.
-		env.deps().SessionStore.SetMemoryMode(memory.SessionModeFor(next))
-		// The approval preset follows the same rule (plan 203 §2b): a new
-		// setting is what the sessions created from now on are born with, and
-		// the ones already running keep the row they were given.
-		env.deps().SessionStore.SetApprovalPresetDefault(string(next.ApprovalPreset.Effective()))
+	// Update the birth defaults of every cached tenant store, never a store's
+	// bound tenant id. New sessions of any tenant get the new defaults; rows
+	// already created keep what they were born with.
+	for _, ss := range env.allTenantSessionStores() {
+		ss.SetMemoryMode(memory.SessionModeFor(next))
+		ss.SetApprovalPresetDefault(string(next.ApprovalPreset.Effective()))
 	}
 	env.refreshSandboxRuntimeLocked()
 	if env.rulesHook != nil {
@@ -158,7 +155,7 @@ func (env *Environment) AdoptLaunchTrust() error {
 	// trust record and needs none. Any other folder keeps the decision re-read
 	// above, unchanged.
 	if env.SQL != nil {
-		if p, ok, perr := state.NewProjectStore(env.SQL, env.deps().AgentName).GetByRoot(context.Background(), env.LaunchProject.Project.Root); perr == nil && ok &&
+		if p, ok, perr := state.NewProjectStore(env.SQL, env.ActiveTenantID()).GetByRoot(context.Background(), env.LaunchProject.Project.Root); perr == nil && ok &&
 			state.NormalizeProjectType(p.ProjectType) == state.ProjectTypeBatch {
 			if batch, berr := ProjectLaunchContext(env.Root, p); berr == nil {
 				launch = batch

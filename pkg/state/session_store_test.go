@@ -4107,3 +4107,41 @@ func TestUpdateMessagePartsIfUnchangedRefusesAStaleRow(t *testing.T) {
 		t.Fatalf("empty parts stored as %q, want []", got)
 	}
 }
+
+func TestSessionAgentIDBypassesOwnershipGate(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenStateForTest(ctx, filepath.Join(t.TempDir(), "tenant-agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	sA := NewSessionStore(db, "sa-a")
+	sB := NewSessionStore(db, "sa-b")
+	if err := sA.Ensure(ctx, "sess-a", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sB.Ensure(ctx, "sess-b", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even called from tenant A's store, SessionAgentID returns B's owner
+	// instead of ErrSessionNotOwned, because the caller must learn the owner
+	// before it can pick that tenant's store.
+	if got, err := sA.SessionAgentID(ctx, "sess-b"); err != nil || got != "sa-b" {
+		t.Fatalf("SessionAgentID(sess-b) = %q, %v; want sa-b, nil", got, err)
+	}
+	if got, err := sB.SessionAgentID(ctx, "sess-a"); err != nil || got != "sa-a" {
+		t.Fatalf("SessionAgentID(sess-a) = %q, %v; want sa-a, nil", got, err)
+	}
+	if got, err := sA.SessionAgentID(ctx, "missing-session"); err != nil || got != "" {
+		t.Fatalf("SessionAgentID(missing) = %q, %v; want empty, nil", got, err)
+	}
+	// Three-dialect arms all present with dialect-correct placeholders.
+	if sessionAgentIDSQL.SQLite == "" || sessionAgentIDSQL.MySQL == "" ||
+		!strings.Contains(sessionAgentIDSQL.SQLite, "?") ||
+		!strings.Contains(sessionAgentIDSQL.MySQL, "?") ||
+		!strings.Contains(sessionAgentIDSQL.Postgres, "$1") {
+		t.Fatalf("sessionAgentIDSQL dialect arms malformed: %+v", sessionAgentIDSQL)
+	}
+}

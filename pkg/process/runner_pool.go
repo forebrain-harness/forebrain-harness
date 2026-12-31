@@ -69,9 +69,7 @@ const DefaultProjectRunnerPoolSize = 8
 // RunnerPool serves the Runner a session should run on.
 type RunnerPool struct {
 	env *Environment
-	// projects is the store the pool resolves session→project through.
-	projects *state.ProjectStore
-	max      int
+	max int
 
 	mu sync.Mutex
 	// entries is keyed by agentID + "\x00" + projectID + "\x00" + updatedAt,
@@ -82,6 +80,11 @@ type RunnerPool struct {
 	sessions map[string]string
 	// lru orders entries oldest-used first for eviction.
 	lru []*poolEntry
+	// stale holds entries invalidated by a scoped RebindAgent that could not
+	// be closed immediately (bound to a session or running a turn). They are
+	// detached from p.entries and p.sessions so no new resolution reaches them,
+	// and are closed only once their runner is idle (or at pool Close).
+	stale []*poolEntry
 	// sweepMu guards sweepStop, the channel that ends the idle sweeper.
 	sweepMu   sync.Mutex
 	sweepStop chan struct{}
@@ -125,6 +128,8 @@ var (
 
 type poolEntry struct {
 	key     string
+	agentID string
+	stale   bool
 	runner  *run.Runner
 	project state.Project
 	// cfgLaunch is the launch-project trust decision this entry's sandbox and
@@ -323,8 +328,7 @@ func (env *Environment) EnsureRunnerPool() {
 	})
 }
 
-// CloseRunnerPool tears down the pool's runners. Called on primary-agent
-// switches and process shutdown.
+// CloseRunnerPool tears down the pool's runners. Called on process shutdown only.
 func (env *Environment) CloseRunnerPool() {
 	if env == nil {
 		return
@@ -345,13 +349,26 @@ func NewRunnerPool(env *Environment, max int) *RunnerPool {
 	}
 	p := &RunnerPool{
 		env:      env,
-		projects: state.NewProjectStore(env.SQL, env.deps().AgentName),
 		max:      max,
 		entries:  make(map[string]*poolEntry),
 		sessions: make(map[string]string),
 	}
 	p.startSweep()
 	return p
+}
+
+func (p *RunnerPool) tenantIDFor(ctx context.Context, sessionID string) string {
+	if p == nil || p.env == nil {
+		return ""
+	}
+	return p.env.tenantIDForSession(ctx, sessionID)
+}
+
+func (p *RunnerPool) projectsFor(tenantID string) *state.ProjectStore {
+	if p == nil || p.env == nil {
+		return nil
+	}
+	return p.env.tenantStoreRuntime(tenantID).ProjectStore
 }
 
 // startSweep runs the idle sweeper: every interval it releases the MCP
@@ -388,6 +405,7 @@ func (p *RunnerPool) startSweep() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				p.evictStaleEntries(ctx, time.Now())
 				p.sweepToolState(ctx, time.Now())
+				p.closeIdleRetiredEntries(time.Now())
 				cancel()
 			}
 		}
@@ -482,7 +500,7 @@ func (p *RunnerPool) sweepIdleEntries(now time.Time) {
 // the entry is removed, so a resolution that arrived mid-query un-candidates
 // the entry instead of being evicted out from under.
 func (p *RunnerPool) evictStaleEntries(ctx context.Context, now time.Time) {
-	if p == nil || p.env.deps().SessionStore == nil {
+	if p == nil || p.env == nil || p.env.SQL == nil {
 		return
 	}
 	p.mu.Lock()
@@ -510,14 +528,23 @@ func (p *RunnerPool) evictStaleEntries(ctx context.Context, now time.Time) {
 	if len(candidates) == 0 {
 		return
 	}
-	ids := make([]string, 0, 16)
+	lastActive := make(map[string]int64, 32)
 	for _, cand := range candidates {
-		ids = append(ids, cand.sessions...)
-	}
-	lastActive, err := p.env.deps().SessionStore.LastActiveByIDs(ctx, ids)
-	if err != nil {
-		slog.Warn("runner pool eviction: read session activity", "err", err)
-		return
+		if len(cand.sessions) == 0 {
+			continue
+		}
+		ss := p.env.tenantStoreRuntime(cand.entry.agentID).SessionStore
+		if ss == nil {
+			ss = p.env.deps().SessionStore
+		}
+		part, err := ss.LastActiveByIDs(ctx, cand.sessions)
+		if err != nil {
+			slog.Warn("runner pool eviction: read session activity", "err", err)
+			return
+		}
+		for k, v := range part {
+			lastActive[k] = v
+		}
 	}
 	p.mu.Lock()
 	var evicted []*poolEntry
@@ -591,7 +618,7 @@ func entryEvictableLocked(entry *poolEntry, sessions []string, lastActive map[st
 // same threshold as eviction, deliberately: it is one rule about when a
 // conversation's leftovers stop mattering, applied everywhere it does.
 func (p *RunnerPool) sweepToolState(ctx context.Context, now time.Time) {
-	if p == nil || p.env.deps().SessionStore == nil {
+	if p == nil || p.env == nil || p.env.SQL == nil {
 		return
 	}
 	p.mu.Lock()
@@ -612,7 +639,14 @@ func (p *RunnerPool) sweepToolState(ctx context.Context, now time.Time) {
 		}
 		ids := st.SessionIDs()
 		if len(ids) > 0 {
-			lastActive, err := p.env.deps().SessionStore.LastActiveByIDs(ctx, ids)
+			ss := runner.SessionStore
+			if ss == nil {
+				ss = p.env.deps().SessionStore
+			}
+			if ss == nil {
+				continue
+			}
+			lastActive, err := ss.LastActiveByIDs(ctx, ids)
 			if err != nil {
 				slog.Warn("runner pool state sweep: read session activity", "err", err)
 				continue
@@ -640,16 +674,22 @@ func (p *RunnerPool) RunnerForSession(ctx context.Context, sessionID string) *ru
 	if p == nil || p.env == nil {
 		return nil
 	}
-	base := p.env.Runner
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || p.projects == nil {
+	tenantID := p.tenantIDFor(ctx, sessionID)
+	t := p.env.Tenant(tenantID)
+	base := t.BaseRunner
+	if base == nil {
+		base = p.env.Runner
+	}
+	projects := t.ProjectStore
+	if sessionID == "" || projects == nil {
 		return base
 	}
-	project, ok, err := p.projects.ProjectForSession(ctx, sessionID)
+	project, ok, err := projects.ProjectForSession(ctx, sessionID)
 	if err != nil || !ok {
 		return base
 	}
-	entry, err := p.entryForSession(ctx, sessionID, project)
+	entry, err := p.entryForSession(ctx, sessionID, project, tenantID)
 	if err != nil || entry == nil {
 		return base
 	}
@@ -672,31 +712,37 @@ func (p *RunnerPool) BoundRunnerForSession(ctx context.Context, sessionID string
 	if p == nil || p.env == nil {
 		return nil, false
 	}
-	base := p.env.Runner
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || p.projects == nil {
+	tenantID := p.tenantIDFor(ctx, sessionID)
+	t := p.env.Tenant(tenantID)
+	base := t.BaseRunner
+	if base == nil {
+		base = p.env.Runner
+	}
+	projects := t.ProjectStore
+	if sessionID == "" || projects == nil {
 		return base, base != nil
 	}
 	// A session bound ahead of its first turn (BindSession) has no row yet;
-	// the binding itself is the answer.
+	// the binding itself is the answer (unless its entry went stale).
 	p.mu.Lock()
 	if key, ok := p.sessions[sessionID]; ok {
-		if entry := p.entries[key]; entry != nil && entry.runner != nil {
+		if entry := p.entries[key]; entry != nil && !entry.stale && entry.runner != nil {
 			p.mu.Unlock()
 			return entry.runner, true
 		}
 	}
 	p.mu.Unlock()
-	project, ok, err := p.projects.ProjectForSession(ctx, sessionID)
+	project, ok, err := projects.ProjectForSession(ctx, sessionID)
 	if err != nil || !ok {
 		return base, base != nil
 	}
-	project = p.withSessionType(ctx, sessionID, project)
-	key := poolKey(p.env.deps().AgentName, project)
+	project = p.withSessionType(ctx, sessionID, project, tenantID)
+	key := poolKey(tenantID, project)
 	p.mu.Lock()
 	entry := p.entries[key]
 	p.mu.Unlock()
-	if entry == nil || entry.runner == nil {
+	if entry == nil || entry.runner == nil || entry.stale {
 		return nil, false
 	}
 	return entry.runner, true
@@ -711,10 +757,23 @@ func (p *RunnerPool) RunnerForTurn(ctx context.Context, sessionID string) (*run.
 		return nil, ErrSessionHasNoProject
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || p.projects == nil {
+	if sessionID == "" {
 		return nil, ErrSessionHasNoProject
 	}
-	project, ok, err := p.projects.ProjectForSession(ctx, sessionID)
+	tenantID := p.tenantIDFor(ctx, sessionID)
+	t := p.env.Tenant(tenantID)
+	projects := t.ProjectStore
+	base := t.BaseRunner
+	if base == nil {
+		base = p.env.Runner
+	}
+	if projects == nil {
+		if !p.env.noLaunchProject && base != nil {
+			return base, nil
+		}
+		return nil, ErrSessionHasNoProject
+	}
+	project, ok, err := projects.ProjectForSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -722,7 +781,7 @@ func (p *RunnerPool) RunnerForTurn(ctx context.Context, sessionID string) (*run.
 		if _, statErr := os.Stat(strings.TrimSpace(project.Root)); statErr != nil {
 			return nil, ErrSessionDirectoryMissing{Dir: project.Root}
 		}
-		entry, berr := p.entryForSession(ctx, sessionID, project)
+		entry, berr := p.entryForSession(ctx, sessionID, project, tenantID)
 		if berr != nil {
 			return nil, berr
 		}
@@ -731,28 +790,27 @@ func (p *RunnerPool) RunnerForTurn(ctx context.Context, sessionID string) (*run.
 		}
 		return entry.runner, nil
 	}
-	// No project row: the only project-less conversation that may run is a
-	// primary-agent workshop task.
-	source, serr := p.sessionSource(ctx, sessionID)
+	// No project row: workshop tasks run on their tenant's workshop entry.
+	source, serr := p.sessionSource(ctx, sessionID, tenantID)
 	if serr != nil {
 		return nil, serr
 	}
 	if strings.EqualFold(strings.TrimSpace(source), state.SessionSourceWorkshop) {
-		entry, werr := p.workshopEntry(ctx, sessionID)
+		entry, werr := p.workshopEntry(ctx, sessionID, tenantID)
 		if werr != nil {
 			return nil, werr
 		}
 		return entry.runner, nil
 	}
-	// A conversation with no project row belongs to no project, and R1 gives
-	// it no runner of its own. The exception is a process that IS a project —
-	// the interactive surface, whose launch directory is its project root (R2)
-	// and whose base runner already serves it (nil for a runner-less harness,
-	// where run.Run treats the turn as a no-op, as it always has). The gateway
-	// was started with no project of its own (R4), so a gateway conversation
-	// with no project cannot start.
 	if !p.env.noLaunchProject {
-		return p.env.Runner, nil
+		// Interactive surface project-less conversations run on their own
+		// tenant's base runner (never another tenant's active base runner).
+		return base, nil
+	}
+	// OpenClaw compatibility conversations are born with source "openclaw"
+	// and Cwd = tenant workspace; they run on the tenant's base runner.
+	if strings.EqualFold(strings.TrimSpace(source), "openclaw") && base != nil {
+		return base, nil
 	}
 	return nil, ErrSessionHasNoProject
 }
@@ -770,13 +828,16 @@ var sessionSourceSQL = dbx.SQL{
 // project binding but exposes no single-row source read, and the pool needs this
 // one fact (whether to route a project-less session to the workshop runner), so
 // it is read here under the same agent scope every other pool read uses.
-func (p *RunnerPool) sessionSource(ctx context.Context, sessionID string) (string, error) {
+func (p *RunnerPool) sessionSource(ctx context.Context, sessionID string, tenantIDOpt ...string) (string, error) {
 	if p == nil || p.env == nil || p.env.SQL == nil {
 		return "", nil
 	}
 	agentID := ""
-	if p.projects != nil {
-		agentID = p.projects.AgentID()
+	if len(tenantIDOpt) > 0 {
+		agentID = strings.TrimSpace(tenantIDOpt[0])
+	}
+	if agentID == "" {
+		agentID = p.tenantIDFor(ctx, sessionID)
 	}
 	var source sql.NullString
 	err := p.env.SQL.QueryRowContext(ctx, sessionSourceSQL.For(dbx.DialectOf(p.env.SQL)),
@@ -798,29 +859,37 @@ func (p *RunnerPool) sessionSource(ctx context.Context, sessionID string) (strin
 // project-less workshop conversations. It is built with an empty project
 // context (no project MCP/LSP/skills) rooted at the agent's own skill
 // directory, so the model can read and edit the skills it is working on.
-func (p *RunnerPool) workshopEntry(ctx context.Context, sessionID string) (*poolEntry, error) {
-	key := workshopPoolKey(p.env.deps().AgentName)
+func (p *RunnerPool) workshopEntry(ctx context.Context, sessionID string, tenantID string) (*poolEntry, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		tenantID = p.tenantIDFor(ctx, sessionID)
+	}
+	key := workshopPoolKey(tenantID)
 	p.mu.Lock()
-	if entry, ok := p.entries[key]; ok {
+	if entry, ok := p.entries[key]; ok && entry != nil && !entry.stale {
 		p.sessions[strings.TrimSpace(sessionID)] = key
 		entry.touchLocked()
 		p.mu.Unlock()
 		return entry, nil
 	}
-	agentWorkspace := p.env.deps().WorkspaceRoot
-	if strings.TrimSpace(agentWorkspace) == "" {
-		agentWorkspace = workspaceRootFor(p.env)
-	}
-	if strings.TrimSpace(agentWorkspace) == "" {
-		p.mu.Unlock()
+	p.mu.Unlock()
+	t := p.env.Tenant(tenantID)
+	agentWorkspace := strings.TrimSpace(t.Summary.WorkspaceRoot)
+	if agentWorkspace == "" {
 		return nil, ErrSessionHasNoProject
 	}
 	skillsDir := filepath.Join(agentWorkspace, "skills")
 	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
-		p.mu.Unlock()
 		return nil, fmt.Errorf("runner pool: prepare workshop directory: %w", err)
 	}
-	entry, err := p.buildEntryLocked(ctx, state.Project{Root: skillsDir}, true)
+	p.mu.Lock()
+	if entry, ok := p.entries[key]; ok && entry != nil && !entry.stale {
+		p.sessions[strings.TrimSpace(sessionID)] = key
+		entry.touchLocked()
+		p.mu.Unlock()
+		return entry, nil
+	}
+	entry, err := p.buildEntryLocked(ctx, state.Project{Root: skillsDir}, true, tenantID)
 	if err != nil {
 		p.mu.Unlock()
 		return nil, err
@@ -834,25 +903,31 @@ func (p *RunnerPool) workshopEntry(ctx context.Context, sessionID string) (*pool
 	return entry, nil
 }
 
-func (p *RunnerPool) entryForSession(ctx context.Context, sessionID string, project state.Project) (*poolEntry, error) {
-	project = p.withSessionType(ctx, sessionID, project)
+func (p *RunnerPool) entryForSession(ctx context.Context, sessionID string, project state.Project, tenantID string) (*poolEntry, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		tenantID = p.tenantIDFor(ctx, sessionID)
+	}
+	project = p.withSessionType(ctx, sessionID, project, tenantID)
 	p.mu.Lock()
 	if bound, ok := p.sessions[sessionID]; ok {
-		if entry, ok := p.entries[bound]; ok {
+		if entry, ok := p.entries[bound]; ok && entry != nil && !entry.stale && entry.runner != nil {
 			entry.touchLocked()
 			p.mu.Unlock()
 			return entry, nil
 		}
+		delete(p.sessions, sessionID)
 	}
-	key := poolKey(p.env.deps().AgentName, project)
+	key := poolKey(tenantID, project)
 	entry, ok := p.entries[key]
-	if !ok {
+	if !ok || entry == nil || entry.stale {
 		var err error
-		entry, err = p.buildEntryLocked(ctx, project, false)
+		entry, err = p.buildEntryLocked(ctx, project, false, tenantID)
 		if err != nil {
 			p.mu.Unlock()
 			return nil, err
 		}
+		entry.key = key
 		p.entries[key] = entry
 		p.lru = append(p.lru, entry)
 	}
@@ -903,11 +978,12 @@ func poolKey(agentID string, project state.Project) string {
 // project row. A surface binds the conversation before its first turn, which
 // is what creates the row, so reading a missing row as anything else would run
 // that first turn under a type the conversation never had.
-func (p *RunnerPool) withSessionType(ctx context.Context, sessionID string, project state.Project) state.Project {
-	if p == nil || p.projects == nil || strings.TrimSpace(sessionID) == "" {
+func (p *RunnerPool) withSessionType(ctx context.Context, sessionID string, project state.Project, tenantID string) state.Project {
+	projects := p.projectsFor(tenantID)
+	if p == nil || projects == nil || strings.TrimSpace(sessionID) == "" {
 		return project
 	}
-	t, found, err := p.projects.SessionProjectTypeKnown(ctx, sessionID)
+	t, found, err := projects.SessionProjectTypeKnown(ctx, sessionID)
 	if err != nil || !found {
 		return project
 	}
@@ -1019,27 +1095,21 @@ const runnerPoolCloseDeadline = 20 * time.Second
 // entry is the primary agent's own skill directory: it has no project row, no
 // project MCP/LSP/skills, and its config is derived as trusted (forebrain's own
 // directory), so it shares this branch with the ordinary per-project build.
-func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project, workshop bool) (*poolEntry, error) {
+func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project, workshop bool, tenantID string) (*poolEntry, error) {
 	env := p.env
 	baseDeps := env.Deps
-	if baseDeps.Config() == nil {
+	if baseDeps == nil || baseDeps.Config() == nil {
 		return nil, fmt.Errorf("runner pool: environment has no config")
 	}
-	// launch is the frozen project context this entry's project-gated features
-	// (project MCP/LSP/skills, instructions) read; cfgLaunch is the context its
-	// sandbox and approval policy are derived from. They are the same for an
-	// ordinary project runner. The workshop entry has an empty launch — no
-	// project MCP/LSP/skills load — but a trusted cfgLaunch, because the workshop
-	// directory is forebrain's own and its sessions must be writable.
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		tenantID = env.ActiveTenantID()
+	}
+	t := env.Tenant(tenantID)
 	var launch, cfgLaunch safety.ProjectContext
 	if workshop {
 		cfgLaunch = safety.ProjectContext{TrustLevel: safety.LevelTrusted}
 	} else {
-		// A registered project's boundary is the path the user registered: the
-		// project space, its trust record and its skills all name that exact
-		// root, so the sessions run inside it too. Resolving it as a launch
-		// directory would walk up to an enclosing checkout and run a subdirectory
-		// project under the checkout's skills, MCP servers and trust decision.
 		resolved, err := ProjectLaunchContext(env.Root, project)
 		if err != nil {
 			return nil, fmt.Errorf("runner pool: resolve project %s: %w", project.Root, err)
@@ -1047,48 +1117,44 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 		launch = resolved
 		cfgLaunch = resolved
 	}
-	agentWorkspace := baseDeps.WorkspaceRoot
-	if strings.TrimSpace(agentWorkspace) == "" {
-		agentWorkspace = workspaceRootFor(env)
+	agentWorkspace := strings.TrimSpace(t.Summary.WorkspaceRoot)
+	if agentWorkspace == "" {
+		agentWorkspace = strings.TrimSpace(baseDeps.WorkspaceRoot)
 	}
-	mcpRes := ResolveSessionMCP(env.Root, agentWorkspace, baseDeps.Config().Agents, baseDeps.AgentName, launch)
+	cfg := baseDeps.Config()
+	mcpRes := ResolveSessionMCP(env.Root, agentWorkspace, cfg.Agents, tenantID, launch)
 	frozenProject := project
 	frozenServers := mcpRes.Servers
 	frozenAgentWorkspace := agentWorkspace
 	entry := &poolEntry{
 		project:      frozenProject,
+		agentID:      tenantID,
 		cfgLaunch:    cfgLaunch,
 		instructions: make(map[string]string),
 	}
-	// The language-server view freezes with the entry, like the MCP list:
-	// a manager from the environment's pool, decided once for this project.
-	// The project-bound root is the launch project's root: empty for the
-	// workshop entry, so no project language servers load there.
 	lspOpts := lsp.ManagerOptions{
 		Home:           env.Root,
+		AgentID:        tenantID,
 		AgentWorkspace: agentWorkspace,
 		ProjectRoot:    launch.Project.Root,
 		ProjectKey:     project.ProjectKey,
 		Trusted:        safety.TrustedRoot(launch) != "",
 	}
-	// pkg/lsp may not import the store's package, so the composition root
-	// hands it the switch as an answer. The closure captures the workspace
-	// and key by value: both are frozen for this entry's lifetime.
 	ws, key := agentWorkspace, lspOpts.ProjectKey
 	lspOpts.AutoAllowProject = func() bool {
 		return mcp.ProjectAutoAllowed(ws, key)
 	}
-	lspOpts.ToolRegistered = lsp.ToolEnabled(baseDeps.Config(), lspOpts)
+	lspOpts.ToolRegistered = lsp.ToolEnabled(cfg, lspOpts)
 	if env.LSP != nil {
 		entry.lsp = env.LSP.NewManager(lspOpts)
 	}
 	deps := run.Deps{
 		Home:          baseDeps.Home,
-		WorkspaceRoot: baseDeps.WorkspaceRoot,
+		WorkspaceRoot: agentWorkspace,
 		ProjectKey:    project.ProjectKey,
 		ProjectRoot:   project.Root,
-		AgentName:     baseDeps.AgentName,
-		StateDir:      baseDeps.StateDir,
+		AgentName:     tenantID,
+		StateDir:      "",
 		Actions:       baseDeps.Actions,
 		PageCount:     baseDeps.PageCount,
 		MCPServers:    frozenServers,
@@ -1097,42 +1163,20 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 		MCPDiagnostics: func(frozen []appcfg.MCPServerConfig) mcp.ProjectMCPScopeSummary {
 			return InspectProjectMCP(frozenAgentWorkspace, frozen, launch)
 		},
-		// The re-resolution port: a session that is beginning on this entry
-		// asks for the three scope layers again, with this entry's own launch
-		// context and workspace.
 		MCPResolve: func(agentName, agentWorkspace string, launch safety.ProjectContext) (run.MCPServersResolution, error) {
-			agents := env.deps().Config().Agents
+			agents := env.activeTenantConfig(nil).Agents
 			res := ResolveSessionMCP(env.Root, agentWorkspace, agents, agentName, launch)
 			return run.MCPServersResolution{Servers: res.Servers, Disabled: res.Disabled}, nil
 		},
-		LaunchProject: launch,
-		MemoryStore:   baseDeps.MemoryStore,
-		// Derived from the raw configuration and this entry's own launch
-		// context: a project runner's sandbox and approval policy follow the
-		// project's trust decision, never the base runner's (which follows the
-		// gateway's launch directory and, there, nothing at all).
-		SessionStore: baseDeps.SessionStore,
-		RunRT:        baseDeps.RunRT,
-		// The exit-notification port and the display port are properties of
-		// this process, like the peer directory: a project runner copies them
-		// from the base Deps so a background process it starts wakes its
-		// conversation too (plan 518) and its subagents' peer and exit
-		// deliveries keep their structured fields (plan 519 follow-up).
+		LaunchProject:   launch,
+		MemoryStore:     t.MemoryStore,
+		SessionStore:    t.SessionStore,
+		RunRT:           baseDeps.RunRT,
 		ProcessExitNote: baseDeps.ProcessExitNote,
 		PeerDisplay:     baseDeps.PeerDisplay,
-		// The browser bridge is one port per process, like the peer one: a
-		// conversation served by a project runner drives the same browser
-		// extension the base runner does (plan 547).
-		Browser: baseDeps.Browser,
-		// The frozen lsp-tool decision; the manager itself is attached below
-		// only when one exists, so a nil *lsp.Manager never lands in the
-		// interface fields as a non-nil interface.
-		CodeIntelTool: lspOpts.ToolRegistered,
+		Browser:         baseDeps.Browser,
+		CodeIntelTool:   lspOpts.ToolRegistered,
 	}
-	// Derived from the raw configuration and this entry's own launch
-	// context: a project runner's sandbox and approval policy follow the
-	// project's trust decision, never the base runner's (which follows the
-	// gateway's launch directory and, there, nothing at all).
 	deps.SetConfig(effectiveFor(env.RawConfigValue(), cfgLaunch))
 	if entry.lsp != nil {
 		deps.CodeIntel = entry.lsp
@@ -1141,35 +1185,27 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 	deps.ProjectMemoryOnly = state.NormalizeProjectMemoryScope(project.MemoryScope) == state.ProjectMemoryProjectOnly
 	deps.ProjectType = state.NormalizeProjectType(project.ProjectType)
 	deps.BatchSandbox = project.BatchSandbox
-	// One port per process: a conversation served by a project runner reaches
-	// the same agents the base runner does, because peer messaging is a
-	// property of this process and not of a project.
 	deps.Peers = baseDeps.Peers
 	deps.ProjectInstructionsFor = func(sessionID string) string {
 		return entry.frozenInstructions(sessionID)
 	}
-	// A project runner serves the same surface as the environment's own: its
-	// subagent streams and compaction lifecycles go to the same sink, or a
-	// session bound to a project would never see them.
-	runner := &run.Runner{Deps: &deps, Control: env.Control, Events: env.Runner.Events, SkillCommands: run.SkillCommandHooks{
+	runner := &run.Runner{Deps: &deps, Control: env.Control, Events: env.eventSink(), SkillCommands: run.SkillCommandHooks{
 		Refresh:   turn.RefreshSkills,
 		IsBuiltin: turn.IsBuiltinName,
 	}}
 	publishLSPRecommendations(entry.lsp, runner)
 	if err := runner.Load(); err != nil {
-		entry.lsp.Close()
+		if entry.lsp != nil {
+			entry.lsp.Close()
+		}
 		return nil, fmt.Errorf("runner pool: load project runner: %w", err)
 	}
-	// Attach the process-owned services the base runner is wired with and a
-	// hand-built project runner would otherwise drop: this environment as its
-	// subagent executor and a file-reference resolver. Without them a session
-	// bound to a project cannot start a subagent or resolve file references.
 	env.wireRunner(runner)
 	entry.runner = runner
 	if workshop {
-		entry.key = workshopPoolKey(baseDeps.AgentName)
+		entry.key = workshopPoolKey(tenantID)
 	} else {
-		entry.key = poolKey(baseDeps.AgentName, project)
+		entry.key = poolKey(tenantID, project)
 	}
 	return entry, nil
 }
@@ -1215,8 +1251,10 @@ func (p *RunnerPool) Close() {
 	for _, entry := range p.entries {
 		entries = append(entries, entry)
 	}
+	entries = append(entries, p.stale...)
 	p.entries = make(map[string]*poolEntry)
 	p.sessions = make(map[string]string)
+	p.stale = nil
 	p.lru = nil
 	p.mu.Unlock()
 	closePoolEntries(entries)
@@ -1333,11 +1371,11 @@ func (p *RunnerPool) RunnersForProject(projectID string) []*run.Runner {
 // RunnerForSession resolves without a second lookup, and stamps the session's
 // cwd default with the project root.
 func (p *RunnerPool) BindSession(ctx context.Context, sessionID, projectID string) error {
-	if p == nil || p.projects == nil {
-		return nil
-	}
 	sessionID = strings.TrimSpace(sessionID)
 	projectID = strings.TrimSpace(projectID)
+	if p == nil || p.env == nil || p.env.SQL == nil {
+		return nil
+	}
 	if sessionID == "" {
 		return nil
 	}
@@ -1347,39 +1385,115 @@ func (p *RunnerPool) BindSession(ctx context.Context, sessionID, projectID strin
 		p.mu.Unlock()
 		return nil
 	}
-	project, err := p.projects.Get(ctx, projectID)
+	tenantID := p.tenantIDFor(ctx, sessionID)
+	projects := p.projectsFor(tenantID)
+	if projects == nil {
+		return nil
+	}
+	project, err := projects.Get(ctx, projectID)
 	if err != nil {
 		return err
 	}
 	// Pre-resolve so the binding (and the runner build) happens once, here,
 	// rather than racing two turns of the same new session.
-	_, err = p.entryForSession(ctx, sessionID, project)
+	_, err = p.entryForSession(ctx, sessionID, project, tenantID)
 	return err
 }
 
-// RebindAgent re-points the pool at a different primary agent: every pooled
-// runner belongs to the previous tenant, so they are all torn down.
+// RebindAgent invalidates one tenant's pool generation (plan 649 Step 2.4):
+// other tenants' entries are untouched. Unbound entries are evicted and closed
+// immediately; entries still bound to a session or with a turn in flight are
+// marked stale, detached from resolution tables and NEVER closed underneath a
+// running turn — they are closed once idle by the sweeper (or at pool Close).
+// The pool and its sweeper stay alive.
 func (p *RunnerPool) RebindAgent(agentID string) {
 	if p == nil {
 		return
 	}
-	p.Close()
-	if p.projects != nil && p.env != nil {
-		p.projects = state.NewProjectStore(p.env.SQL, strings.TrimSpace(agentID))
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return
 	}
-	// Close stopped the sweeper with the rest of the teardown; the pool object
-	// goes on serving the new agent's entries, so the sweeper comes back with
-	// it.
-	p.startSweep()
+	p.mu.Lock()
+	var evictedNow []*poolEntry
+	removedKeys := map[string]bool{}
+	removedEntries := map[*poolEntry]bool{}
+	for key, entry := range p.entries {
+		if entry == nil || entry.agentID != agentID {
+			continue
+		}
+		protected := p.entryBoundLocked(key) || (entry.runner != nil && !entry.runner.MCPStartup().IdleFor(0))
+		removedKeys[key] = true
+		removedEntries[entry] = true
+		delete(p.entries, key)
+		if protected {
+			entry.stale = true
+			p.stale = append(p.stale, entry)
+		} else {
+			evictedNow = append(evictedNow, entry)
+		}
+	}
+	if len(removedEntries) > 0 {
+		keptLRU := p.lru[:0]
+		for _, e := range p.lru {
+			if !removedEntries[e] {
+				keptLRU = append(keptLRU, e)
+			}
+		}
+		p.lru = keptLRU
+		for sessionID, bound := range p.sessions {
+			if removedKeys[bound] {
+				delete(p.sessions, sessionID)
+			}
+		}
+	}
+	p.mu.Unlock()
+	// Protected (bound or in-flight) entries in p.stale are NEVER closed here:
+	// their turns keep running on the old runner pointer. The background
+	// sweeper closes them later once their runner is idle past the settle window.
+	closePoolEntries(evictedNow)
+}
+
+// closeIdleRetiredEntries closes stale entries whose runner has finished its
+// work and settled past the quiet window. Never called with p.mu held.
+func (p *RunnerPool) closeIdleRetiredEntries(now time.Time) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	var ready []*poolEntry
+	kept := p.stale[:0]
+	for _, entry := range p.stale {
+		if entry == nil || entry.runner == nil {
+			ready = append(ready, entry)
+			continue
+		}
+		quiet := entry.runner.MCPStartup().IdleFor(runnerPoolForegroundSettle)
+		// Entry's own lastUsed also moves on resolution; do not close one a
+		// turn is touching right now.
+		if quiet && now.Sub(entry.lastUsed) >= 0 {
+			ready = append(ready, entry)
+		} else {
+			kept = append(kept, entry)
+		}
+	}
+	p.stale = kept
+	p.mu.Unlock()
+	closePoolEntries(ready)
 }
 
 // SessionProject returns the project a session is bound to, for surfaces that
 // need the entity (not just the runner) — the web project view, /status.
 func (p *RunnerPool) SessionProject(ctx context.Context, sessionID string) (state.Project, bool) {
-	if p == nil || p.projects == nil {
+	if p == nil || p.env == nil {
 		return state.Project{}, false
 	}
-	project, ok, err := p.projects.ProjectForSession(ctx, strings.TrimSpace(sessionID))
+	tenantID := p.tenantIDFor(ctx, sessionID)
+	projects := p.projectsFor(tenantID)
+	if projects == nil {
+		return state.Project{}, false
+	}
+	project, ok, err := projects.ProjectForSession(ctx, strings.TrimSpace(sessionID))
 	if err != nil {
 		return state.Project{}, false
 	}

@@ -150,7 +150,11 @@ func (o Options) trackRun(runID, sessionID string, cancel context.CancelCauseFun
 	}
 	stop := context.CancelFunc(func() { cancel(context.Canceled) })
 	if o.Control != nil {
-		o.Control.TrackRuntime(runID, sessionID, stop, o.InputRuntime)
+		agentID := ""
+		if o.Runner != nil {
+			agentID = o.Runner.AgentName
+		}
+		o.Control.TrackRuntime(runID, sessionID, stop, o.InputRuntime, agentID)
 	}
 }
 

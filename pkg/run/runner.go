@@ -1223,14 +1223,11 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 		r.tools = tool.NewState(allowedRoots...)
 	}
 	activeWorkspace := r.workspaceRoot()
-	var siblingWorkspaces []string
-	if resolver, resolveErr := appcfg.NewResolver(strings.TrimSpace(r.Home), r.Config()); resolveErr == nil {
-		if paths, pathsErr := resolver.Paths(); pathsErr == nil {
-			if strings.TrimSpace(paths.Active.WorkspaceRoot) == strings.TrimSpace(activeWorkspace) {
-				siblingWorkspaces = paths.SiblingWorkspaces
-			}
-		}
-	}
+	// Sibling boundaries belong to THIS runner's tenant, not to whichever
+	// agent happens to be the process's active preference: with several
+	// primary agents running concurrently, runner B must deny every other
+	// agent's workspace (including A's) even when B is not in primary-agent.json.
+	siblingWorkspaces := r.siblingWorkspaceRoots()
 	r.tools.SetPrimaryWorkspaceBoundary(r.Home, activeWorkspace, siblingWorkspaces)
 	r.tools.SetHistoryDir(filepath.Join(stateDir, "file-history"))
 	r.tools.SetToolResultDir(filepath.Join(stateDir, tool.SpillDir))
@@ -1371,12 +1368,16 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	r.tools.SetPlanProvenanceHook(r.stampPlanProvenanceFile)
 	rt := &tool.AgentToolRuntime{
 		Home: r.Home, WorkspaceRoot: r.workspaceRoot(), ProjectKey: r.ProjectKey, ProjectType: r.ProjectType(), BatchSandbox: r.Deps.BatchSandbox, Cfg: r.Config(), YOLO: safety.RuntimeYOLOEnabled(), Sess: r.SessionStore, Actions: r.Actions, RunRT: r.RunRT,
-		PolicyRunID:                  r.policyRunIDForTool,
-		PermissionSnapshot:           r.PermissionSnapshot,
-		PermissionSnapshotForSession: r.PermissionSnapshotForSession,
-		ApplyPermissionUpdate:        r.ApplyPermissionUpdate,
-		CodeIntel:                    r.CodeIntel,
-		CodeIntelTool:                r.CodeIntelTool,
+		PolicyRunID: r.policyRunIDForTool,
+		PermissionSnapshot: func() safety.Snapshot {
+			return r.withSiblingSandboxDenials(r.PermissionSnapshot())
+		},
+		PermissionSnapshotForSession: func(sessionID string) safety.Snapshot {
+			return r.withSiblingSandboxDenials(r.PermissionSnapshotForSession(sessionID))
+		},
+		ApplyPermissionUpdate: r.ApplyPermissionUpdate,
+		CodeIntel:             r.CodeIntel,
+		CodeIntelTool:         r.CodeIntelTool,
 		// The same-tree guards' port (plan 198). Nil on a platform without
 		// peer coordination, and every guard then stays quiet.
 		Peers: r.Deps.Peers,
@@ -3931,4 +3932,62 @@ func (r *Runner) operatorEnvVars(ctx context.Context) map[string]string {
 // the runner itself uses for its tools and plan-mode wrapper.
 func (r *Runner) StateRoot() string {
 	return r.workspaceRoot()
+}
+
+// siblingWorkspaceRoots lists the workspace roots of every primary agent other
+// than this runner's tenant (also excluding its own workspace root).
+func (r *Runner) siblingWorkspaceRoots() []string {
+	if r == nil {
+		return nil
+	}
+	resolver, err := appcfg.NewResolver(strings.TrimSpace(r.Home), r.Config())
+	if err != nil {
+		return nil
+	}
+	self := strings.TrimSpace(r.AgentName)
+	ownRoot := filepath.Clean(r.workspaceRoot())
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range resolver.All() {
+		ws := strings.TrimSpace(item.WorkspaceRoot)
+		if ws == "" {
+			continue
+		}
+		clean := filepath.Clean(ws)
+		if (self != "" && item.ID == self) || clean == ownRoot || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
+// withSiblingSandboxDenials adds explicit filesystem deny grants for every
+// sibling primary-agent workspace onto a permission snapshot. Shell calls
+// build their per-call sandbox manager from this snapshot (ConvertToRuntimeConfig
+// turns FileSystemAccessDeny into both DenyRead and DenyWrite), and file tools
+// give explicit denies precedence over allow roots, so one mechanism covers
+// both shell and file paths without sharing a mutable sandbox manager.
+func (r *Runner) withSiblingSandboxDenials(snap safety.Snapshot) safety.Snapshot {
+	if r == nil {
+		return snap
+	}
+	siblings := r.siblingWorkspaceRoots()
+	if len(siblings) == 0 {
+		return snap
+	}
+	grants := make([]safety.FileSystemPermissionGrant, 0, len(siblings))
+	for _, dir := range siblings {
+		grants = append(grants, safety.FileSystemPermissionGrant{
+			Entry: safety.FileSystemPermissionEntry{
+				Path:   safety.NewFileSystemPermissionPath(dir),
+				Access: safety.FileSystemAccessDeny,
+			},
+			Scope: safety.GrantScopeSession,
+		})
+	}
+	out := snap
+	out.FileSystemGrants = append(append([]safety.FileSystemPermissionGrant(nil), snap.FileSystemGrants...), grants...)
+	return out
 }

@@ -118,15 +118,24 @@ type Environment struct {
 	// atomic pointer, which must never be copied by value (go vet copylocks);
 	// Open installs it before anything reads it, and a hand-built Environment
 	// installs its own. Subagents get their own Deps with StateDir overridden.
-	Deps          *run.Deps
-	Sandbox       *safety.Manager
-	Runner        *run.Runner
-	Hooks         *hook.AgentPipeline
-	Files         *state.FileStore
-	Channels      *channel.Registry
-	Foreground    *session.Locker
-	Control       *run.Controller
-	sessionSource string
+	Deps       *run.Deps
+	Sandbox    *safety.Manager
+	Runner     *run.Runner
+	Hooks      *hook.AgentPipeline
+	Files      *state.FileStore
+	Channels   *channel.Registry
+	Foreground *session.Locker
+	Control    *run.Controller
+	// tenants caches one immutable store bundle (and its own base runner) per
+	// primary-agent id. env.Deps.SessionStore/MemoryStore are pointer-swapped
+	// to the active tenant's instances on a foreground switch; no store in
+	// this registry is ever rebound in place (plan 649 multi-active).
+	tenantsMu          sync.Mutex
+	tenants            map[string]*tenantSlot
+	activeTenant       atomic.Value // string
+	retiredRunnersMu   sync.Mutex
+	retiredBaseRunners []*run.Runner
+	sessionSource      string
 	// stepCards is the facts-first card renderer the composition edge
 	// injected (OpenOptions.StepCards); read through StepCards. It rides as
 	// an interface value typed in pkg/tool, so no surface gains an import and
@@ -303,8 +312,37 @@ func (env *Environment) Close() {
 	// and the state root they write accounting into is backed by the SQL handle
 	// that is about to close. Leaving it out was how the primary agent's servers
 	// outlived the install that started them.
-	if env.Runner != nil {
-		_ = env.Runner.Close()
+	var bases []*run.Runner
+	seenBase := map[*run.Runner]bool{}
+	addBase := func(r *run.Runner) {
+		if r == nil || seenBase[r] {
+			return
+		}
+		seenBase[r] = true
+		bases = append(bases, r)
+	}
+	addBase(env.Runner)
+	env.tenantsMu.Lock()
+	var slots []*tenantSlot
+	for _, slot := range env.tenants {
+		if slot != nil {
+			slots = append(slots, slot)
+		}
+	}
+	env.tenantsMu.Unlock()
+	for _, slot := range slots {
+		slot.mu.Lock()
+		addBase(slot.baseRunner)
+		slot.mu.Unlock()
+	}
+	env.retiredRunnersMu.Lock()
+	for _, r := range env.retiredBaseRunners {
+		addBase(r)
+	}
+	env.retiredBaseRunners = nil
+	env.retiredRunnersMu.Unlock()
+	for _, r := range bases {
+		_ = r.Close()
 	}
 	env.CloseRunnerPool()
 	// This process's runs are nobody's now: deregistering the lease makes
@@ -714,6 +752,7 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	env.LSP = lsp.NewPool(cfgRoot)
 	lspOpts := lsp.ManagerOptions{
 		Home:           root,
+		AgentID:        activeAgent.ID,
 		AgentWorkspace: activeAgent.WorkspaceRoot,
 		ProjectRoot:    launchProject.Project.Root,
 		Trusted:        safety.TrustedRoot(launchProject) != "",
@@ -795,7 +834,7 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 			d.Enqueue(info)
 		}
 	}
-	runner := &run.Runner{Deps: env.Deps, Control: env.Control, SkillCommands: run.SkillCommandHooks{
+	runner := &run.Runner{Deps: tenantRunnerDeps(env, activeAgent, cfgRoot, sessStore, memStore, env.lspManager, lspOpts.ToolRegistered, launchProject), Control: env.Control, SkillCommands: run.SkillCommandHooks{
 		Refresh:   turn.RefreshSkills,
 		IsBuiltin: turn.IsBuiltinName,
 	}}
@@ -809,6 +848,13 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 		runner.ProjectRoot = launchProject.Project.Root
 		runner.ProjectKey = state.ProjectKeyForRoot(launchProject.Project.Root)
 	}
+	// Keep env.Deps's active-tenant mirror fields in step with what Open sets on
+	// runner (runner now carries its own Deps so later active-store pointer
+	// swaps never reach a runner that is executing a turn).
+	env.Deps.AgentName = runner.AgentName
+	env.Deps.WorkspaceRoot = runner.WorkspaceRoot
+	env.Deps.ProjectRoot = runner.ProjectRoot
+	env.Deps.ProjectKey = runner.ProjectKey
 	// The session is filed under the directory it was launched in, which is the
 	// same identity the read path uses: memory.ProjectKey resolves launchDir and
 	// launchProject.Project.Root to one key, so what a session writes and what
@@ -845,6 +891,7 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	ApplySandboxIsolation(AgentDeps{
 		Home: root, Cfg: cfgRoot, Runner: runner, Sandbox: env.Sandbox,
 	}, activeAgent)
+	env.SetActiveTenantID(activeAgent.ID)
 	svc := skill.NewServiceForWorkspace(root, runner.WorkspaceRoot)
 	svc.ProjectRoot = runner.ProjectRoot
 	svc.OnRefresh = func() error { return turn.RefreshSkills(svc.Home, svc.Workspace(), env.LaunchProject) }

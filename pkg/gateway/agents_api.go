@@ -270,6 +270,7 @@ func (s *Server) agentSwitchDeps() process.AgentDeps {
 		Home:   strings.TrimSpace(s.Home),
 		Cfg:    s.liveCfg(), // liveCfg: runtime snapshot (plan 217) — must not be persistedConfig
 		Runner: s.Runner,
+		Env:    s.Env,
 	}
 	if s.Env != nil {
 		deps.Sandbox = s.Env.Sandbox
@@ -286,7 +287,17 @@ func (s *Server) agentSwitchDeps() process.AgentDeps {
 				pool.RebindAgent(active.ID)
 			}
 		}
-		if s.Projects != nil {
+		// F2: pointer-swap ApplyAgent already moved env.Deps stores to the new
+		// active tenant's immutable instances; rewire fixed Server fields to
+		// them (and to the active tenant's own base runner).
+		if s.Env != nil {
+			s.Sessions = s.Env.Deps.SessionStore
+			s.MemoryStore = s.Env.Deps.MemoryStore
+			s.Projects = s.Env.Tenant(active.ID).ProjectStore
+			if s.Env.Runner != nil {
+				s.Runner = s.Env.Runner
+			}
+		} else {
 			s.Projects = nil // rebuilt lazily for the new tenant
 		}
 	}

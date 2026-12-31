@@ -111,7 +111,15 @@ func (x *runExecutor) Run(ctx context.Context, req turn.TurnRequest, started fun
 	// run is. A surface that opened the session already has it; the first
 	// message of a channel conversation has not. The upsert is also the tenant
 	// check — a session another agent owns is refused before any work.
-	if err := x.env.deps().SessionStore.Ensure(ctx, sid, sid); err != nil {
+	// Resolve the session's owning tenant store so tenant B's turn writes to
+	// tenant B's store even while tenant A is the process's active preference.
+	// A row that does not exist yet is born under the active tenant (or the
+	// caller's pre-created row, as openclaw compat EnsureAt does).
+	tenStore := x.env.sessionStoreFor(ctx, sid)
+	if tenStore == nil {
+		return nil, fmt.Errorf("session store unavailable for tenant session %s", sid)
+	}
+	if err := tenStore.Ensure(ctx, sid, sid); err != nil {
 		return nil, err
 	}
 
@@ -134,7 +142,7 @@ func (x *runExecutor) Run(ctx context.Context, req turn.TurnRequest, started fun
 	// this is what once let one surface write plans to a directory other than
 	// the one the plan-mode reminder names, so this must stay the only way an
 	// agent context is seeded here.
-	agBase := AgentContextForProject(ctx, x.env.stateRoot(), sid, x.env.SessionProjectKey(ctx, sid), x.env.SessionProjectRoot(ctx, sid))
+	agBase := AgentContextForProject(ctx, x.env.stateRootForSession(ctx, sid), sid, x.env.SessionProjectKey(ctx, sid), x.env.SessionProjectRoot(ctx, sid))
 	// The one place a turn's skills become run metadata, whatever surface
 	// submitted it. A turn can name several skills (a leading command plus
 	// mid-sentence references, or several references), so the list wins when
@@ -188,7 +196,11 @@ func (x *runExecutor) Run(ctx context.Context, req turn.TurnRequest, started fun
 	// batch conversation without a task is refused rather than run somewhere
 	// nobody can find its work.
 	if runner.ProjectType() == state.ProjectTypeBatch {
-		exec, task, ok, err := state.NewProjectStore(x.env.SQL, x.env.deps().AgentName).ExecutionForSession(ctx, sid)
+		projects := x.env.Tenant(x.env.tenantIDForSession(ctx, sid)).ProjectStore
+		if projects == nil {
+			return nil, fmt.Errorf("project store unavailable for session %s", sid)
+		}
+		exec, task, ok, err := projects.ExecutionForSession(ctx, sid)
 		if err != nil {
 			return nil, err
 		}
@@ -329,6 +341,17 @@ func (env *Environment) stateRoot() string {
 
 // sessionProject is the one resolution of the project a session belongs to, for
 // both the key plan state lives under and the root its plans/ directory sits in.
+func (env *Environment) stateRootForSession(ctx context.Context, sessionID string) string {
+	if env == nil {
+		return ""
+	}
+	t := env.Tenant(env.tenantIDForSession(ctx, sessionID))
+	if root := strings.TrimSpace(t.Summary.WorkspaceRoot); root != "" {
+		return root
+	}
+	return env.stateRoot()
+}
+
 func (env *Environment) sessionProject(ctx context.Context, sessionID string) (state.Project, bool) {
 	if env == nil || env.SQL == nil {
 		return state.Project{}, false
@@ -337,7 +360,11 @@ func (env *Environment) sessionProject(ctx context.Context, sessionID string) (s
 	if sessionID == "" {
 		return state.Project{}, false
 	}
-	project, ok, err := state.NewProjectStore(env.SQL, env.deps().AgentName).ProjectForSession(ctx, sessionID)
+	projects := env.Tenant(env.tenantIDForSession(ctx, sessionID)).ProjectStore
+	if projects == nil {
+		return state.Project{}, false
+	}
+	project, ok, err := projects.ProjectForSession(ctx, sessionID)
 	if err != nil || !ok {
 		return state.Project{}, false
 	}
@@ -380,16 +407,24 @@ func (env *Environment) SessionProjectRoot(ctx context.Context, sessionID string
 // message, and the next turn rebuilds context from scratch, losing work the
 // user watched happen.
 func (env *Environment) persistPartialTurn(sessionID, runID string, capture *run.PartialSessionCapture) {
-	if env == nil || env.deps().SessionStore == nil || capture == nil {
+	if env == nil || capture == nil {
 		return
 	}
 	pending := capture.Snapshot()
 	if len(pending) == 0 {
 		return
 	}
-	// What the stopped run wrote is the run's. The model is unknown at cancel
-	// time; the store tolerates it.
-	_ = env.deps().SessionStore.AppendMessageSequenceForRun(context.Background(), sessionID, runID, pending, "", "")
+	// Partial rows belong to the session's own tenant, never to whichever
+	// agent is active when a background run stops. Errors are logged with
+	// session and run identity instead of discarded.
+	ss := env.sessionStoreFor(context.Background(), sessionID)
+	if ss == nil {
+		slog.Error("partial transcript store unavailable", "session_id", sessionID, "run_id", runID)
+		return
+	}
+	if err := ss.AppendMessageSequenceForRun(context.Background(), sessionID, runID, pending, "", ""); err != nil {
+		slog.Error("partial transcript append failed", "session_id", sessionID, "run_id", runID, "err", err)
+	}
 }
 
 // Tools is the active primary agent's tool state.

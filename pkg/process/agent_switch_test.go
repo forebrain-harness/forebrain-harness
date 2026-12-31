@@ -1,19 +1,29 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	state "github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
+	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
 // executeStoredConfig reads the configuration a setup or /connect Execute
@@ -455,11 +465,19 @@ func TestSwitchRebindsTenantScopedStores(t *testing.T) {
 		t.Fatalf("switch: %v", err)
 	}
 
-	if got := sessions.AgentID(); got != "review" {
-		t.Errorf("session store bound to %q, want review", got)
+	// Multi-active pointer swap: the runner's pointers now name review's
+	// instances, and the pre-switch instances stay bound to main (immutable).
+	if runner.SessionStore == sessions || runner.SessionStore.AgentID() != "review" {
+		t.Errorf("runner session store = %p (agent %q), want a new review store", runner.SessionStore, runner.SessionStore.AgentID())
 	}
-	if got := mems.AgentID(); got != "review" {
-		t.Errorf("memory store bound to %q, want review", got)
+	if runner.MemoryStore == mems || runner.MemoryStore.AgentID() != "review" {
+		t.Errorf("runner memory store agent = %q, want review instance", runner.MemoryStore.AgentID())
+	}
+	if got := sessions.AgentID(); got != "main" {
+		t.Errorf("old session store was rebound in place to %q, want main", got)
+	}
+	if got := mems.AgentID(); got != "main" {
+		t.Errorf("old memory store was rebound in place to %q, want main", got)
 	}
 }
 
@@ -655,4 +673,543 @@ func TestExecuteRejectsUnknownAgent(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not defined") {
 		t.Fatalf("err = %v, want a not-defined error", err)
 	}
+}
+
+// openMultiTenantEnv opens a real process Environment over a fake OpenAI
+// provider with two primary agents: main and sa-b.
+func openMultiTenantEnv(t *testing.T, handler http.HandlerFunc) *Environment {
+	t.Helper()
+	if handler == nil {
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			writeCannedChat(w, "OK_ANSWER")
+		}
+	}
+	t.Setenv("FOREBRAIN_MULTI_TEST_KEY", "test-key")
+	t.Setenv("FOREBRAIN_YOLO", "0")
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	doc := "features:\n  memories: false\nagents:\n  definitions:\n    main:\n      primary: true\n      default_model: llm-multi\n    sa-b:\n      primary: true\n      default_model: llm-multi\n"
+	if err := os.WriteFile(cfgPath, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seedModelTableForTest(t, Context{Home: home, ConfigPath: cfgPath}, state.LLMModel{
+		ID: "llm-multi", Provider: "openai", Model: "gpt-test",
+		APIKey: "${FOREBRAIN_MULTI_TEST_KEY}", BaseURL: srv.URL + "/v1",
+		APIPath: "/chat/completions", ParamsJSON: `{"stream":false}`,
+	})
+	env, err := Open(context.Background(), OpenOptions{
+		Home: home, ConfigPath: cfgPath, SessionSource: "webchat", NoLaunchProject: true,
+	})
+	if err != nil {
+		t.Fatalf("Open multi-tenant env: %v", err)
+	}
+	resetProcessWideInstalls(t)
+	t.Cleanup(env.Close)
+	return env
+}
+
+func writeCannedChat(w http.ResponseWriter, reply string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id": "chatcmpl-multi", "object": "chat.completion", "created": 1, "model": "gpt-test",
+		"choices": []map[string]any{{
+			"index": 0, "message": map[string]any{"role": "assistant", "content": reply}, "finish_reason": "stop",
+		}},
+		"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+	})
+}
+
+func promptTexts(body []byte) string {
+	var req struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content any    `json:"content"`
+		} `json:"messages"`
+	}
+	_ = json.Unmarshal(body, &req)
+	var parts []string
+	for _, m := range req.Messages {
+		if s, ok := m.Content.(string); ok {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func TestTenantRegistryImmutableStoresAndSessionAgentID(t *testing.T) {
+	env := openMultiTenantEnv(t, nil)
+	ctx := context.Background()
+
+	tA := env.Tenant("main")
+	tB1 := env.Tenant("sa-b")
+	tB2 := env.Tenant("sa-b")
+	if tB1.SessionStore != tB2.SessionStore || tB1.MemoryStore != tB2.MemoryStore || tB1.ProjectStore != tB2.ProjectStore {
+		t.Fatal("Tenant registry returned different store instances for the same tenant")
+	}
+	if tB1.SessionStore.AgentID() != "sa-b" || tB1.MemoryStore.AgentID() != "sa-b" {
+		t.Fatal("sa-b stores not bound to sa-b")
+	}
+	if tA.SessionStore.AgentID() != "main" || tA.MemoryStore.AgentID() != "main" {
+		t.Fatal("main stores not bound to main")
+	}
+	if tA.BaseRunner == nil || tB1.BaseRunner == nil || tA.BaseRunner == tB1.BaseRunner {
+		t.Fatal("each tenant needs its own base runner")
+	}
+
+	if err := tB1.SessionStore.EnsureAt(ctx, "sess-b-row", "b", state.SessionBirth{Source: "openclaw", Cwd: tB1.Summary.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := env.SessionAgentID(ctx, "sess-b-row")
+	if err != nil || owner != "sa-b" {
+		t.Fatalf("Env.SessionAgentID = %q, %v; want sa-b", owner, err)
+	}
+
+	mainSummary := tA.Summary
+	bSummary := tB1.Summary
+	if err := ApplyAgent(AgentDeps{Env: env, Home: env.Root, Cfg: env.deps().Config(), Sandbox: env.Sandbox}, bSummary); err != nil {
+		t.Fatal(err)
+	}
+	if env.ActiveTenantID() != "sa-b" || env.Deps.SessionStore != tB1.SessionStore || env.Deps.MemoryStore != tB1.MemoryStore {
+		t.Fatal("ApplyAgent did not pointer-swap env active stores to sa-b")
+	}
+	if tA.SessionStore.AgentID() != "main" || tB1.SessionStore.AgentID() != "sa-b" {
+		t.Fatal("cached store binding changed across switch")
+	}
+	if err := ApplyAgent(AgentDeps{Env: env, Home: env.Root, Cfg: env.deps().Config(), Sandbox: env.Sandbox}, mainSummary); err != nil {
+		t.Fatal(err)
+	}
+	if env.ActiveTenantID() != "main" || env.Deps.SessionStore != tA.SessionStore {
+		t.Fatal("switch back did not restore main store pointers")
+	}
+	if env.SessionProjectKey(ctx, "sess-b-row") != "" {
+		t.Fatal("unexpected project key on project-less session")
+	}
+	if got := env.stateRootForSession(ctx, "sess-b-row"); got != tB1.Summary.WorkspaceRoot {
+		t.Fatalf("session state root = %q, want tenant sa-b workspace %q", got, tB1.Summary.WorkspaceRoot)
+	}
+	// Production ApplyAgent must contain zero BindPrimaryAgent calls.
+	src, err := os.ReadFile("agent_switch.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), ".BindPrimaryAgent(") {
+		t.Fatal("agent_switch.go still calls BindPrimaryAgent in place")
+	}
+}
+
+func TestMultiActiveConcurrentRunsSurviveOtherTenantSwitchAndConfigChange(t *testing.T) {
+	var aStartedOnce sync.Once
+	aStarted := make(chan struct{})
+	releaseA := make(chan struct{})
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		text := promptTexts(body)
+		if strings.Contains(text, "BLOCK_A") {
+			aStartedOnce.Do(func() { close(aStarted) })
+			select {
+			case <-releaseA:
+			case <-time.After(20 * time.Second):
+			}
+			writeCannedChat(w, "A_FINAL_ANSWER")
+			return
+		}
+		writeCannedChat(w, "B_FINAL_ANSWER")
+	}
+	env := openMultiTenantEnv(t, handler)
+	ctx := context.Background()
+
+	tA := env.Tenant("main")
+	tB := env.Tenant("sa-b")
+	sidA, sidB := "sess-a-live", "sess-b-concurrent"
+	if err := tA.SessionStore.EnsureAt(ctx, sidA, "a", state.SessionBirth{Source: "openclaw", Cwd: tA.Summary.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.SessionStore.EnsureAt(ctx, sidB, "b", state.SessionBirth{Source: "openclaw", Cwd: tB.Summary.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+
+	executor := env.NewRunExecutor("webchat", RunExecutorOptions{})
+	aErrCh := make(chan error, 1)
+	go func() {
+		_, err := executor.Run(context.Background(), turn.TurnRequest{SessionID: sidA, UserText: "BLOCK_A do work"}, nil)
+		aErrCh <- err
+	}()
+	select {
+	case <-aStarted:
+	case <-time.After(20 * time.Second):
+		t.Fatal("tenant A turn never reached fake LLM")
+	}
+
+	rA := env.RunnerForSession(ctx, sidA)
+	if rA == nil {
+		t.Fatal("nil runner for tenant A session")
+	}
+
+	if err := ApplyAgent(AgentDeps{Env: env, Home: env.Root, Cfg: env.deps().Config(), Sandbox: env.Sandbox}, tB.Summary); err != nil {
+		t.Fatal("ApplyAgent(sa-b):", err)
+	}
+	cs, err := env.ConfigStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.UpdateSection(ctx, "agents", func(cur json.RawMessage) (json.RawMessage, error) {
+		var ag appcfg.AgentsSection
+		if err := json.Unmarshal(cur, &ag); err != nil {
+			return nil, err
+		}
+		if ag.Definitions == nil {
+			ag.Definitions = map[string]appcfg.AgentDefinition{}
+		}
+		bDef := ag.Definitions["sa-b"]
+		bDef.Description = "changed while A runs"
+		ag.Definitions["sa-b"] = bDef
+		return json.Marshal(ag)
+	}); err != nil {
+		t.Fatal("UpdateSection agents:", err)
+	}
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatal("SyncConfigFromDB:", err)
+	}
+	env.InvalidateTenantBaseRunner(ctx, "sa-b")
+	if pool := env.RunnerPool(); pool != nil {
+		pool.RebindAgent("sa-b")
+	}
+
+	bRes, bErr := executor.Run(context.Background(), turn.TurnRequest{SessionID: sidB, UserText: "hello B round"}, nil)
+	if bErr != nil || bRes == nil {
+		t.Fatalf("tenant B turn failed while A running: res=%v err=%v", bRes, bErr)
+	}
+	select {
+	case err := <-aErrCh:
+		t.Fatalf("tenant A run ended early after B config switch/turn: err=%v", err)
+	default:
+	}
+
+	if got := env.RunnerForSession(ctx, sidA); got != rA {
+		t.Fatal("tenant A session runner pointer changed during B switch/edit")
+	}
+	if err := rA.Load(); run.IsRunnerClosed(err) {
+		t.Fatalf("tenant A runner was closed by B invalidation: %v", err)
+	}
+
+	close(releaseA)
+	select {
+	case aErr := <-aErrCh:
+		if aErr != nil {
+			t.Fatalf("tenant A turn failed: %v", aErr)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("tenant A turn did not finish after release")
+	}
+
+	rowsA, err := tA.SessionStore.ListRecentMessages(ctx, sidA, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowsB, err := tB.SessionStore.ListRecentMessages(ctx, sidB, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textA := transcriptText(rowsA)
+	textB := transcriptText(rowsB)
+	if !strings.Contains(textA, "A_FINAL_ANSWER") || strings.Contains(textA, "B_FINAL_ANSWER") {
+		t.Fatalf("tenant A transcript crossed tenants: %s", textA)
+	}
+	if !strings.Contains(textB, "B_FINAL_ANSWER") || strings.Contains(textB, "A_FINAL_ANSWER") {
+		t.Fatalf("tenant B transcript crossed tenants: %s", textB)
+	}
+	if tA.MemoryStore.AgentID() != "main" || tB.MemoryStore.AgentID() != "sa-b" {
+		t.Fatal("memory store bindings drifted after concurrent runs")
+	}
+}
+
+func transcriptText(rows []state.Message) string {
+	var b strings.Builder
+	for _, m := range rows {
+		b.WriteString(m.Content)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestScopedRebindOnlyTargetTenantAndNeverClosesBoundEntry(t *testing.T) {
+	env := openMultiTenantEnv(t, nil)
+	ctx := context.Background()
+
+	mkSession := func(agentID, sid, root string) {
+		tenant := env.Tenant(agentID)
+		if err := tenant.SessionStore.EnsureAt(ctx, sid, sid, state.SessionBirth{Cwd: tenant.Summary.WorkspaceRoot}); err != nil {
+			t.Fatal(err)
+		}
+		proj, err := tenant.ProjectStore.Create(ctx, state.CreateProjectInput{Name: "p-" + sid, Root: root, ProjectKey: state.ProjectKeyForRoot(root)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tenant.ProjectStore.BindSession(ctx, sid, proj.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wsA, wsB := t.TempDir(), t.TempDir()
+	mkSession("main", "sess-pa", wsA)
+	mkSession("sa-b", "sess-pb", wsB)
+
+	rA := env.RunnerForSession(ctx, "sess-pa")
+	rB := env.RunnerForSession(ctx, "sess-pb")
+	if rA == nil || rB == nil || rA == rB || rA == env.Runner {
+		t.Fatalf("expected distinct project runners: rA=%p rB=%p", rA, rB)
+	}
+	pool := env.RunnerPool()
+
+	pool.RebindAgent("sa-b")
+	if got := pool.RunnerForSession(ctx, "sess-pa"); got != rA {
+		t.Fatal("RebindAgent(sa-b) replaced tenant main's session runner")
+	}
+	if err := rA.Load(); run.IsRunnerClosed(err) {
+		t.Fatal("RebindAgent(sa-b) closed tenant main's runner")
+	}
+	if err := rB.Load(); run.IsRunnerClosed(err) {
+		t.Fatal("scoped invalidation closed B's still-bound entry runner")
+	}
+	rBNext := pool.RunnerForSession(ctx, "sess-pb")
+	if rBNext == nil || rBNext == rB {
+		t.Fatalf("expected next resolution after stale invalidation to build fresh entry, got %p (old %p)", rBNext, rB)
+	}
+
+	// Unbound entries are evicted and closed immediately.
+	pool.mu.Lock()
+	for k := range pool.sessions {
+		delete(pool.sessions, k)
+	}
+	pool.mu.Unlock()
+	pool.RebindAgent("sa-b")
+	if err := rBNext.Load(); !run.IsRunnerClosed(err) {
+		t.Fatalf("unbound evicted entry should be closed on scoped RebindAgent, err=%v", err)
+	}
+}
+
+func TestExecutorTenantEnsureAndCrossTenantPartialPersist(t *testing.T) {
+	env := openMultiTenantEnv(t, nil)
+	ctx := context.Background()
+
+	tA := env.Tenant("main")
+	tB := env.Tenant("sa-b")
+	sidB := "sess-b-exec-first"
+	if err := tB.SessionStore.EnsureAt(ctx, sidB, sidB, state.SessionBirth{Source: "openclaw", Cwd: tB.Summary.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := env.NewRunExecutor("webchat", RunExecutorOptions{}).Run(ctx, turn.TurnRequest{SessionID: sidB, UserText: "hello from B"}, nil)
+	if err != nil || res == nil {
+		t.Fatalf("executor turn for tenant B failed under active main: %v", err)
+	}
+	rowsB, err := tB.SessionStore.ListRecentMessages(ctx, sidB, 20)
+	if err != nil || !strings.Contains(transcriptText(rowsB), "OK_ANSWER") {
+		t.Fatalf("tenant B store missing answer: %v %v", err, rowsB)
+	}
+	if rowsA, errA := tA.SessionStore.ListRecentMessages(ctx, sidB, 20); errA == nil && len(rowsA) != 0 {
+		t.Fatalf("tenant main store unexpectedly saw B's session rows: %d", len(rowsA))
+	}
+
+	rn, err := env.Deps.RunRT.CreateRun(ctx, sidB, "partial input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cap1 := run.NewPartialSessionCapture()
+	cap1.Set([]llm.Message{{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: llm.ContentTypeText, Text: "PARTIAL_B_CONTENT"}}}})
+	env.persistPartialTurn(sidB, rn.ID, cap1)
+	rowsB2, err := tB.SessionStore.ListRecentMessages(ctx, sidB, 40)
+	if err != nil || !strings.Contains(transcriptText(rowsB2), "PARTIAL_B_CONTENT") {
+		t.Fatalf("partial turn not persisted into tenant B transcript: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+	if err := env.SQL.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cap2 := run.NewPartialSessionCapture()
+	cap2.Set([]llm.Message{{Role: llm.RoleAssistant, Parts: []llm.ContentPart{{Type: llm.ContentTypeText, Text: "PARTIAL_FAIL_ROW"}}}})
+	env.persistPartialTurn(sidB, rn.ID, cap2)
+	logged := logBuf.String()
+	if !strings.Contains(logged, "partial transcript append failed") || !strings.Contains(logged, sidB) || !strings.Contains(logged, rn.ID) {
+		t.Fatalf("partial persist error not logged with session/run: %q", logged)
+	}
+}
+
+func TestOtherTenantAdoptsGlobalMCPChangeOnSessionOpen(t *testing.T) {
+	env := openMultiTenantEnv(t, nil)
+	ctx := context.Background()
+
+	bindProj := func(agentID, sid string) {
+		tenant := env.Tenant(agentID)
+		if err := tenant.SessionStore.EnsureAt(ctx, sid, sid, state.SessionBirth{Cwd: tenant.Summary.WorkspaceRoot}); err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		p, err := tenant.ProjectStore.Create(ctx, state.CreateProjectInput{Name: "mcp-" + sid, Root: root, ProjectKey: state.ProjectKeyForRoot(root)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tenant.ProjectStore.BindSession(ctx, sid, p.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bindProj("main", "sess-mcp-a")
+	bindProj("sa-b", "sess-mcp-b")
+	rA := env.RunnerForSession(ctx, "sess-mcp-a")
+	rB := env.RunnerForSession(ctx, "sess-mcp-b")
+	if rA == nil || rB == nil {
+		t.Fatal("nil project runners")
+	}
+	beforeA := len(rA.MCPServers)
+
+	cs, err := env.ConfigStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.UpdateSection(ctx, "agents", func(cur json.RawMessage) (json.RawMessage, error) {
+		var ag appcfg.AgentsSection
+		if err := json.Unmarshal(cur, &ag); err != nil {
+			return nil, err
+		}
+		ag.Defaults.MCPServers = append(ag.Defaults.MCPServers, appcfg.MCPServerConfig{
+			Name: "global-added-mcp", Transport: "stdio", Command: "/nonexistent/global-added-mcp",
+		})
+		return json.Marshal(ag)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rB.LoadSession(); err != nil {
+		t.Fatal("rB.LoadSession:", err)
+	}
+	foundInB := false
+	for _, srv := range rB.MCPServers {
+		if srv.Name == "global-added-mcp" {
+			foundInB = true
+		}
+	}
+	if !foundInB {
+		t.Fatalf("tenant B session-open did not adopt global MCP edit: %+v", rB.MCPServers)
+	}
+	if len(rA.MCPServers) != beforeA {
+		t.Fatalf("tenant A live runner MCP list moved without session-open: %+v", rA.MCPServers)
+	}
+}
+
+func TestShellAndFileToolsDenySiblingWorkspacesBothWays(t *testing.T) {
+	if !safety.SandboxAvailable() {
+		t.Skip("BLOCKED: OS sandbox unavailable (bubblewrap/seatbelt required for shell confinement probe)")
+	}
+	env := openMultiTenantEnv(t, nil)
+	ctxBg := context.Background()
+
+	tA := env.Tenant("main")
+	tB := env.Tenant("sa-b")
+	if tA.Summary.WorkspaceRoot == tB.Summary.WorkspaceRoot {
+		t.Fatal("primary agents resolved the same workspace root")
+	}
+	for _, sum := range []appcfg.Summary{tA.Summary, tB.Summary} {
+		if err := appcfg.EnsurePrimaryAgentDirs(sum); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secretA := filepath.Join(tA.Summary.WorkspaceRoot, "secret-a.txt")
+	secretB := filepath.Join(tB.Summary.WorkspaceRoot, "secret-b.txt")
+	if err := os.WriteFile(secretA, []byte("ALPHA_TENANT_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretB, []byte("BETA_TENANT_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidA, sidB := "sess-sb-a", "sess-sb-b"
+	if err := tA.SessionStore.EnsureAt(ctxBg, sidA, sidA, state.SessionBirth{Cwd: tA.Summary.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.SessionStore.EnsureAt(ctxBg, sidB, sidB, state.SessionBirth{Cwd: tB.Summary.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range []struct {
+		ss  *state.SessionStore
+		sid string
+	}{{tA.SessionStore, sidA}, {tB.SessionStore, sidB}} {
+		if _, err := pair.ss.SaveSessionPermissionPreset(ctxBg, pair.sid, string(appcfg.ApprovalPresetWorkspaceWrite), state.SessionPresetSourcePicker); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	findTool := func(r *run.Runner, name string) *llm.Tool {
+		for _, tl := range r.LoadedTools() {
+			if tl.Name() == name {
+				return tl
+			}
+		}
+		t.Fatalf("tool %s not found on runner", name)
+		return nil
+	}
+
+	checkDirection := func(label string, r *run.Runner, ownSID, ownWS, peerWS, ownSecretPath, peerSecretPath, peerSecret string) {
+		t.Helper()
+		ctx := tool.WithConversationSessionID(ctxBg, ownSID)
+		shellTl := findTool(r, "shell")
+		readTl := findTool(r, "read_file")
+		writeTl := findTool(r, "write_file")
+
+		marshal := func(m map[string]any) string {
+			b, mErr := json.Marshal(m)
+			if mErr != nil {
+				t.Fatal(mErr)
+			}
+			return string(b)
+		}
+		// Own workspace shell read works (sanity that sandbox did not block everything).
+		ownBody, _ := os.ReadFile(ownSecretPath)
+		ownOut, ownErr := shellTl.Handle(ctx, marshal(map[string]any{"command": "cat " + ownSecretPath}))
+		if ownErr != nil || !strings.Contains(outText(ownOut), string(ownBody)) {
+			t.Fatalf("[%s] shell read own secret failed: out=%v err=%v", label, outText(ownOut), ownErr)
+		}
+
+		// Shell read of peer workspace must not leak peer secret.
+		if out, err := shellTl.Handle(ctx, marshal(map[string]any{"command": "cat " + peerSecretPath})); err == nil && strings.Contains(outText(out), peerSecret) {
+			t.Fatalf("[%s] sandbox leaked peer secret via shell read: %s", label, outText(out))
+		}
+		// Shell write into peer workspace must not create file.
+		peerPwn := filepath.Join(peerWS, "pwn-by-"+label+".txt")
+		_, _ = shellTl.Handle(ctx, marshal(map[string]any{"command": "echo pwned > " + peerPwn}))
+		if _, statErr := os.Stat(peerPwn); statErr == nil {
+			t.Fatalf("[%s] shell wrote into peer workspace: %s", label, peerPwn)
+		}
+
+		// File tools: read_file and write_file into peer workspace denied.
+		if out, err := readTl.Handle(ctx, marshal(map[string]any{"file_path": peerSecretPath})); err == nil && strings.Contains(outText(out), peerSecret) {
+			t.Fatalf("[%s] file read_file leaked peer secret: %s", label, outText(out))
+		}
+		peerFilePwn := filepath.Join(peerWS, "file-pwn.txt")
+		_, _ = writeTl.Handle(ctx, marshal(map[string]any{"file_path": peerFilePwn, "content": "bad"}))
+		if _, statErr := os.Stat(peerFilePwn); statErr == nil {
+			t.Fatalf("[%s] write_file wrote into peer workspace", label)
+		}
+	}
+
+	checkDirection("AtoB", tA.BaseRunner, sidA, tA.Summary.WorkspaceRoot, tB.Summary.WorkspaceRoot, secretA, secretB, "BETA_TENANT_SECRET")
+	checkDirection("BtoA", tB.BaseRunner, sidB, tB.Summary.WorkspaceRoot, tA.Summary.WorkspaceRoot, secretB, secretA, "ALPHA_TENANT_SECRET")
+}
+
+func outText(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
 }

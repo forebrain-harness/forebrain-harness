@@ -1588,7 +1588,7 @@ func (s *Server) startDetachedTurn(t detachedTurn) (string, error) {
 	s.runStartedAt.Store(runID, startedAt)
 	// Tracked like any web run, so the page's stop control and the steer and
 	// queue inputs reach it by its run id.
-	s.runController().Track(runID, sid, func() { cancelCause(context.Canceled) })
+	s.runController().Track(runID, sid, func() { cancelCause(context.Canceled) }, s.sessionTenantAgentID(ctx, sid))
 	var inputRT *run.TurnInputRuntime
 	if q, _, ok := s.runController().Queue(runID); ok {
 		s.watchRunQueue(q, runID, sid)

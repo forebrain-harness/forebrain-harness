@@ -521,15 +521,44 @@ func TestRunnerPoolRebindAgentClearsEntries(t *testing.T) {
 	if err := projects.BindSession(ctx, "sess-rebind", proj.ID); err != nil {
 		t.Fatal(err)
 	}
-	if r := pool.RunnerForSession(ctx, "sess-rebind"); r == env.Runner {
+	rMain := pool.RunnerForSession(ctx, "sess-rebind")
+	if rMain == env.Runner {
 		t.Fatalf("project runner expected")
 	}
+	// Scoped invalidation: RebindAgent("other") only invalidates "other".
 	pool.RebindAgent("other")
 	pool.mu.Lock()
 	live := len(pool.entries)
+	stillThere := false
+	for _, e := range pool.entries {
+		if e != nil && e.agentID == "main" {
+			stillThere = true
+		}
+	}
+	poolsessions := pool.sessions["sess-rebind"] != ""
 	pool.mu.Unlock()
-	if live != 0 {
-		t.Fatalf("rebind must tear down the previous agent's runners, got %d", live)
+	if live != 1 || !stillThere || !poolsessions {
+		t.Fatalf("other tenant rebind touched main entries: live=%d stillThere=%v", live, stillThere)
+	}
+	// Invalidating main's own generation detaches the binding from future
+	// resolution. Because sess-rebind is bound (not in a turn right now it is
+	// still protected by binding), the old runner is marked stale and NOT closed.
+	pool.RebindAgent("main")
+	pool.mu.Lock()
+	oldStillIndexed := false
+	for _, e := range pool.entries {
+		if e != nil && e.agentID == "main" {
+			oldStillIndexed = true
+		}
+	}
+	staleCount := len(pool.stale)
+	staleFlag := len(pool.stale) == 1 && pool.stale[0].stale
+	pool.mu.Unlock()
+	if oldStillIndexed || staleCount != 1 || !staleFlag {
+		t.Fatalf("expected main's bound entry detached as stale (1), got indexed=%v stale=%d flag=%v", oldStillIndexed, staleCount, staleFlag)
+	}
+	if err := rMain.Load(); run.IsRunnerClosed(err) {
+		t.Fatalf("scoped RebindAgent closed a bound/in-flight runner: %v", err)
 	}
 }
 
@@ -672,12 +701,19 @@ func TestPoolSweepStopsWithThePool(t *testing.T) {
 		t.Fatal("NewRunnerPool must start the sweeper")
 	}
 
+	// Scoped RebindAgent no longer tears the pool down: one sweeper keeps
+	// running (never stopped and restarted, never duplicated).
 	pool.RebindAgent("other")
 	pool.sweepMu.Lock()
 	second := pool.sweepStop
 	pool.sweepMu.Unlock()
-	if second == nil {
-		t.Fatal("RebindAgent reuses the pool, so the sweeper must come back with it")
+	if second == nil || second != first {
+		t.Fatal("scoped RebindAgent must keep the pool's single live sweeper")
+	}
+	select {
+	case <-first:
+		t.Fatal("sweeper exited during scoped RebindAgent")
+	default:
 	}
 
 	pool.Close()
@@ -690,12 +726,7 @@ func TestPoolSweepStopsWithThePool(t *testing.T) {
 	select {
 	case <-first:
 	case <-time.After(time.Second):
-		t.Fatal("the first sweeper goroutine did not exit after RebindAgent's teardown")
-	}
-	select {
-	case <-second:
-	case <-time.After(time.Second):
-		t.Fatal("the second sweeper goroutine did not exit after Close")
+		t.Fatal("sweeper did not exit on pool Close")
 	}
 	// Stopping twice must not panic on a double channel close.
 	pool.stopSweep()

@@ -24,6 +24,7 @@ import (
 // frozen for the runner's lifetime.
 type ManagerOptions struct {
 	Home           string // FOREBRAIN_HOME
+	AgentID        string // primary-agent tenant; isolates instances across agents sharing a root
 	AgentWorkspace string // the primary agent's workspace root; state lives in <AgentWorkspace>/state/lsp
 	// Vars is the operator's variables table: the values a server entry's
 	// ${NAME} references resolve from (plan 259, plan 268). The composition
@@ -411,7 +412,7 @@ func (m *Manager) DidWrite(ctx context.Context, agentSessionID string, changes [
 			if !ok {
 				continue
 			}
-			key := instanceKey(srv.ID, srv.Fingerprint, root)
+			key := instanceKey(srv.ID, srv.Fingerprint, root, m.opts.AgentID)
 			g := groups[key]
 			if g == nil {
 				g = &writeGroup{srv: srv, root: root, idx: map[string]int{}}
@@ -1085,7 +1086,7 @@ func (m *Manager) DidRead(ctx context.Context, absPath string, content []byte) {
 	if !ok {
 		return
 	}
-	entry := m.pool.findStarted(primary.ID, primary.Fingerprint, root)
+	entry := m.pool.findStarted(primary.ID, primary.Fingerprint, root, m.opts.AgentID)
 	if entry == nil {
 		return
 	}

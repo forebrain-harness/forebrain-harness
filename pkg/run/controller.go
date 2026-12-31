@@ -120,6 +120,9 @@ type RunState struct {
 	// a reader that held the run's lock while taking the controller's
 	// would be the other half of the deadlock above.
 	SessionID string
+	// AgentID is the primary-agent tenant this run belongs to. Like SessionID
+	// it is written and read under the controller's lock, never under s.mu.
+	AgentID string
 
 	// kind and parentSessionID record what this run is: see RunKind. The
 	// registration that creates the state says what it is, and only a child
@@ -227,13 +230,15 @@ func (c *Controller) Begin(ctx context.Context, runID, sessionID string) (*RunSt
 
 // Track registers an adapter-owned execution for cancellation. It does not
 // acquire a session slot because the adapter already owns that lifecycle.
-func (c *Controller) Track(runID, sessionID string, cancel context.CancelFunc) bool {
-	return c.track(runID, sessionID, cancel, nil, RunKindPrimary, "")
+// Callers that know the owning primary-agent tenant pass its agentID; the
+// variadic tail keeps older surface call sites source-compatible.
+func (c *Controller) Track(runID, sessionID string, cancel context.CancelFunc, agentID ...string) bool {
+	return c.track(runID, sessionID, cancel, nil, RunKindPrimary, "", firstAgentID(agentID))
 }
 
 // TrackRuntime registers an adapter-owned execution and its input runtime.
-func (c *Controller) TrackRuntime(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime) bool {
-	return c.track(runID, sessionID, cancel, rt, RunKindPrimary, "")
+func (c *Controller) TrackRuntime(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime, agentID ...string) bool {
+	return c.track(runID, sessionID, cancel, rt, RunKindPrimary, "", firstAgentID(agentID))
 }
 
 // TrackChild registers a subagent's child run. It is tracked under the worker
@@ -242,12 +247,22 @@ func (c *Controller) TrackRuntime(runID, sessionID string, cancel context.Cancel
 // can name a conversation's children without mistaking them for its own turns.
 // conversationSessionID is a conversation id, never a worker session id: the
 // caller reads it off the dispatching context's conversation session, which
-// stays the conversation across the subagent bridge.
-func (c *Controller) TrackChild(runID, workerSessionID, conversationSessionID string, cancel context.CancelFunc) bool {
-	return c.track(runID, workerSessionID, cancel, nil, RunKindSubagent, conversationSessionID)
+// stays the conversation across the subagent bridge. agentID is the owning
+// primary-agent tenant passed by the dispatcher.
+func (c *Controller) TrackChild(runID, workerSessionID, conversationSessionID string, cancel context.CancelFunc, agentID ...string) bool {
+	return c.track(runID, workerSessionID, cancel, nil, RunKindSubagent, conversationSessionID, firstAgentID(agentID))
 }
 
-func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime, kind RunKind, parentSessionID string) bool {
+func firstAgentID(ids []string) string {
+	for _, id := range ids {
+		if t := strings.TrimSpace(id); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime, kind RunKind, parentSessionID, agentID string) bool {
 	if c == nil || runID == "" || cancel == nil {
 		return false
 	}
@@ -263,6 +278,9 @@ func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, r
 	}
 	if sid != "" {
 		state.SessionID = sid
+	}
+	if agentID != "" {
+		state.AgentID = agentID
 	}
 	trackedSession := state.SessionID
 	c.mu.Unlock()
@@ -485,6 +503,7 @@ func (c *Controller) Active() int {
 type LiveRun struct {
 	RunID     string
 	SessionID string
+	AgentID   string
 	// ParentSessionID is set for a subagent's child run only: the conversation
 	// that dispatched it. It is never a worker session id.
 	ParentSessionID string
@@ -523,6 +542,7 @@ func (c *Controller) LiveRuns() []LiveRun {
 type heldRun struct {
 	runID     string
 	sessionID string
+	agentID   string
 	state     *RunState
 }
 
@@ -534,7 +554,7 @@ func (c *Controller) heldRunsLocked() []heldRun {
 	}
 	held := make([]heldRun, 0, len(c.runs))
 	for id, state := range c.runs {
-		held = append(held, heldRun{runID: id, sessionID: state.SessionID, state: state})
+		held = append(held, heldRun{runID: id, sessionID: state.SessionID, agentID: state.AgentID, state: state})
 	}
 	return held
 }
@@ -553,6 +573,7 @@ func liveRunsOf(held []heldRun) []LiveRun {
 		live = append(live, LiveRun{
 			RunID:           r.runID,
 			SessionID:       r.sessionID,
+			AgentID:         r.agentID,
 			ParentSessionID: r.state.parentSessionID,
 			Phase:           r.state.phase,
 			Kind:            r.state.kind,
@@ -673,6 +694,40 @@ func (c *Controller) Cancel(runID string, cause error) bool {
 		cancel(cause)
 	}
 	return true
+}
+
+// LiveRunsForAgent lists the live runs belonging to one primary-agent tenant,
+// ordered like LiveRuns. Runs tracked without an AgentID are not guessed into
+// a tenant.
+func (c *Controller) LiveRunsForAgent(agentID string) []LiveRun {
+	agentID = strings.TrimSpace(agentID)
+	if c == nil || agentID == "" {
+		return nil
+	}
+	all := c.LiveRuns()
+	out := make([]LiveRun, 0, len(all))
+	for _, r := range all {
+		if r.AgentID == agentID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// CancelForAgent cancels every run of one primary-agent tenant (its primary
+// turns and its child runs alike) and returns how many cancellations landed.
+// Other tenants' runs are untouched.
+func (c *Controller) CancelForAgent(agentID string, cause error) int {
+	if c == nil {
+		return 0
+	}
+	count := 0
+	for _, r := range c.LiveRunsForAgent(agentID) {
+		if c.Cancel(r.RunID, cause) {
+			count++
+		}
+	}
+	return count
 }
 
 // InterruptToSend is Esc's "interrupt and send immediately" for the

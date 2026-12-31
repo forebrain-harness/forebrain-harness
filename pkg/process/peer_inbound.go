@@ -479,7 +479,7 @@ func (in *peerInbox) batchSession(ctx context.Context, sessionID string) bool {
 	if in.svc.env == nil || in.svc.env.SQL == nil {
 		return false
 	}
-	projectType, err := state.NewProjectStore(in.svc.env.SQL, in.svc.env.deps().AgentName).SessionProjectType(ctx, sessionID)
+	projectType, err := state.NewProjectStore(in.svc.env.SQL, in.svc.env.tenantIDForSession(ctx, sessionID)).SessionProjectType(ctx, sessionID)
 	if err != nil {
 		// Unreadable is treated as an ordinary conversation: refusing every
 		// message because a lookup failed would cut a working session off.
@@ -1157,10 +1157,13 @@ func (in *peerInbox) finishedAtMs(ctx context.Context, sessionID string) *int64 
 	in.mu.Unlock()
 	if !known {
 		at = 0
-		if in.svc.env != nil && in.svc.env.deps().SessionStore != nil {
-			if last, err := in.svc.env.deps().SessionStore.LastActiveByIDs(ctx, []string{sessionID}); err == nil {
-				// Session rows carry seconds; the notice carries milliseconds.
-				at = last[sessionID] * 1000
+		if in.svc.env != nil {
+			if ss := in.svc.env.sessionStoreFor(ctx, sessionID); ss != nil {
+				last, err := ss.LastActiveByIDs(ctx, []string{sessionID})
+				if err == nil {
+					// Session rows carry seconds; the notice carries milliseconds.
+					at = last[sessionID] * 1000
+				}
 			}
 		}
 	}

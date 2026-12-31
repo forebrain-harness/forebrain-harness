@@ -44,7 +44,7 @@ func (f Factory) NewIsolatedRunner(label string) *Runner {
 	var subagentExecutor = f.ownerSubagentExecutor()
 	var control = f.ownerControl()
 	codeIntel, codeIntelControl, codeIntelTool := f.ownerCodeIntel()
-	deps := &Deps{Home: f.Home, AgentName: f.AgentName, WorkspaceRoot: f.workspaceRoot(), StateDir: filepath.Join(root, dir), Actions: actions, MCPServers: f.ownerMCPServers(), MCPProject: f.ownerMCPProject(), MemoryStore: f.MemoryStore, SessionStore: sessionStore, RunRT: runRT, ProjectKey: f.projectKey(), ProjectRoot: f.projectRoot(), CodeIntel: codeIntel, CodeIntelControl: codeIntelControl, CodeIntelTool: codeIntelTool, Browser: f.ownerBrowser()}
+	deps := &Deps{Home: f.Home, AgentName: f.AgentName, WorkspaceRoot: f.workspaceRoot(), StateDir: filepath.Join(root, dir), Actions: actions, MCPServers: f.ownerMCPServers(), MCPProject: f.ownerMCPProject(), MemoryStore: f.ownerMemoryStore(), SessionStore: sessionStore, RunRT: runRT, ProjectKey: f.projectKey(), ProjectRoot: f.projectRoot(), CodeIntel: codeIntel, CodeIntelControl: codeIntelControl, CodeIntelTool: codeIntelTool, Browser: f.ownerBrowser()}
 	deps.SetConfig(f.AppCfg)
 	return &Runner{Deps: deps, SubagentExecutor: subagentExecutor, Control: control, FileResolver: f.ownerFileResolver()}
 }
@@ -158,6 +158,13 @@ func (f Factory) ownerActionService() *state.ActionService {
 		return f.Owner.Actions
 	}
 	return nil
+}
+
+func (f Factory) ownerMemoryStore() *memory.Store {
+	if f.Owner != nil && f.Owner.MemoryStore != nil {
+		return f.Owner.MemoryStore
+	}
+	return f.MemoryStore
 }
 
 func (f Factory) ownerSessionStore() *state.SessionStore {

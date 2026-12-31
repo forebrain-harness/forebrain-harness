@@ -41,6 +41,7 @@ type poolInstance struct {
 	keys        []string // every key this instance serves (multi-root aliases)
 	root        string   // the workspace root it was started with
 	serverID    string
+	agentID     string
 	fingerprint string
 	projectRoot string
 	srv         ServerConfig
@@ -91,7 +92,7 @@ type Pool struct {
 	mu          sync.Mutex
 	managers    map[*Manager]struct{}
 	closed      bool
-	instances   map[string]*poolInstance // key: serverID \x00 fingerprint \x00 root (spec §7.5)
+	instances   map[string]*poolInstance // key: serverID \x00 fingerprint \x00 root \x00 agentID
 	diags       *DiagStore
 	janitorStop chan struct{}
 	now         func() time.Time // injectable clock
@@ -121,9 +122,11 @@ func (p *Pool) config() *appcfg.Root {
 }
 
 // instanceKey is the instance identity (spec §7.5): server id, configuration
-// fingerprint and workspace root, NUL-joined (no path can contain one).
-func instanceKey(serverID, fingerprint, root string) string {
-	return serverID + "\x00" + fingerprint + "\x00" + root
+// fingerprint, workspace root and primary-agent tenant id, NUL-joined (no
+// path can contain one). The tenant segment stops two active agents rooted
+// at the same directory from sharing one language server instance.
+func instanceKey(serverID, fingerprint, root, agentID string) string {
+	return serverID + "\x00" + fingerprint + "\x00" + root + "\x00" + strings.TrimSpace(agentID)
 }
 
 // acquire returns the instance for (srv, root), starting one when none runs
@@ -132,7 +135,7 @@ func instanceKey(serverID, fingerprint, root string) string {
 // the max_servers cap applies before a launch. The caller's ctx bounds only
 // the wait — the start itself always runs to completion.
 func (p *Pool) acquire(ctx context.Context, m *Manager, srv ServerConfig, root string) (*poolInstance, error) {
-	key := instanceKey(srv.ID, srv.Fingerprint, root)
+	key := instanceKey(srv.ID, srv.Fingerprint, root, m.opts.AgentID)
 
 	p.mu.Lock()
 	if p.closed {
@@ -171,7 +174,7 @@ func (p *Pool) acquire(ctx context.Context, m *Manager, srv ServerConfig, root s
 	// project in a ready instance that watches workspace folders.
 	var reuse *poolInstance
 	for _, e := range p.instances {
-		if e.serverID != srv.ID || e.fingerprint != srv.Fingerprint || !SamePath(e.projectRoot, m.opts.ProjectRoot) {
+		if e.agentID != strings.TrimSpace(m.opts.AgentID) || e.serverID != srv.ID || e.fingerprint != srv.Fingerprint || !SamePath(e.projectRoot, m.opts.ProjectRoot) {
 			continue
 		}
 		if !started(e) || e.startErr != nil || e.inst == nil {
@@ -247,6 +250,7 @@ func (p *Pool) acquire(ctx context.Context, m *Manager, srv ServerConfig, root s
 		keys:        []string{key},
 		root:        root,
 		serverID:    srv.ID,
+		agentID:     strings.TrimSpace(m.opts.AgentID),
 		fingerprint: srv.Fingerprint,
 		projectRoot: m.opts.ProjectRoot,
 		srv:         srv,
@@ -768,11 +772,11 @@ func (p *Pool) instanceForServer(serverID, path string) *instanceView {
 
 // findStarted looks up a ready instance without starting anything; DidRead
 // pre-opens documents only on instances that already run (spec §7.6).
-func (p *Pool) findStarted(serverID, fingerprint, root string) *poolInstance {
+func (p *Pool) findStarted(serverID, fingerprint, root, agentID string) *poolInstance {
 	if p == nil {
 		return nil
 	}
-	key := instanceKey(serverID, fingerprint, root)
+	key := instanceKey(serverID, fingerprint, root, agentID)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.instances[key]

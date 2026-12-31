@@ -2301,7 +2301,7 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	// cancel or enumeration could never find the conversation that owns it.
 	detach := func() {}
 	if childRunID != "" && own.Control != nil {
-		own.Control.TrackChild(childRunID, workerSessionID, tool.ConversationSessionIDFromContext(baseCtx), cancel)
+		own.Control.TrackChild(childRunID, workerSessionID, tool.ConversationSessionIDFromContext(baseCtx), cancel, own.AgentName)
 		detach = func() { own.Control.Finish(childRunID) }
 	}
 	// From here the child run is registered with the controller, and the

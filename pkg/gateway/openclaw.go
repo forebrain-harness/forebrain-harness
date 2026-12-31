@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -63,4 +64,19 @@ func openclawRateLimitExempt(env *process.Environment, path string) bool {
 		return false
 	}
 	return appcfg.GatewayRateLimitExemptPath(env.Deps.Config().Gateway, path)
+}
+
+// sessionTenantAgentID resolves a session's owning primary agent for
+// controller tracking (falls back to the server's runner tenant when the
+// session row is not readable).
+func (s *Server) sessionTenantAgentID(ctx context.Context, sessionID string) string {
+	if s != nil && s.Env != nil {
+		if aid, err := s.Env.SessionAgentID(ctx, sessionID); err == nil && aid != "" {
+			return aid
+		}
+	}
+	if s != nil && s.Runner != nil {
+		return s.Runner.AgentName
+	}
+	return ""
 }

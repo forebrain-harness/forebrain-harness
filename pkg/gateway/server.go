@@ -2750,7 +2750,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 		currentRunID = runID
 		runCtx, cancelCause := context.WithCancelCause(context.Background())
 		cancelFn := context.CancelFunc(func() { cancelCause(context.Canceled) })
-		s.runController().Track(runID, sid, cancelFn)
+		s.runController().Track(runID, sid, cancelFn, s.sessionTenantAgentID(r.Context(), sid))
 		turnInputRT := (*run.TurnInputRuntime)(nil)
 		if q, _, ok := s.runController().Queue(runID); ok {
 			s.watchRunQueue(q, runID, sid)

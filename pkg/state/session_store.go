@@ -857,6 +857,39 @@ func (s *SessionStore) AgentID() string {
 	return s.agentID
 }
 
+// sessionAgentIDSQL reads a session's owning primary agent without an agent_id
+// filter: the caller uses it to learn which tenant owns the row before it can
+// pick that tenant's store. It deliberately bypasses the ownership gate, so
+// callers must establish authority themselves.
+var sessionAgentIDSQL = dbx.SQL{
+	SQLite:   `SELECT agent_id FROM fb_sessions WHERE id=?`,
+	MySQL:    `SELECT agent_id FROM fb_sessions WHERE id=?`,
+	Postgres: `SELECT agent_id FROM fb_sessions WHERE id=$1`,
+}
+
+// SessionAgentID returns the agent_id fb_sessions holds for sessionID. An
+// empty string with a nil error means no row exists for that id. This read
+// bypasses the store's tenant ownership gate by design; callers must
+// establish why they are resolving another tenant's session.
+func (s *SessionStore) SessionAgentID(ctx context.Context, sessionID string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", nil
+	}
+	var owner string
+	err := s.db.QueryRowContext(ctx, sessionAgentIDSQL.For(dbx.DialectOf(s.db)), sessionID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(owner), nil
+}
+
 func (s *SessionStore) DB() *sql.DB {
 	if s == nil {
 		return nil

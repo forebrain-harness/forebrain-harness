@@ -58,8 +58,11 @@ func TestPrimaryAgentsAPIListsAndSwitches(t *testing.T) {
 	s.handlePrimaryAgentSwitch(rr, req)
 	require.Equal(t, http.StatusOK, rr.Code)
 	require.Contains(t, rr.Body.String(), `"active_id":"review"`)
-	require.Equal(t, "review", runner.AgentName)
-	require.Equal(t, filepath.Join(home, "workspaces", "review"), runner.WorkspaceRoot)
+	// Multi-active ApplyAgent pointer-swaps env.Runner/Server.Runner to the
+	// target tenant's base runner; pre-switch runner instances are not mutated.
+	require.Equal(t, "review", s.Runner.AgentName)
+	require.Equal(t, filepath.Join(home, "workspaces", "review"), s.Runner.WorkspaceRoot)
+	require.Equal(t, "main", runner.AgentName, "old base runner must not be mutated in place")
 
 	rr = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/agents/primary", nil)

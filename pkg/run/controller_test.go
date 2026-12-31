@@ -803,3 +803,31 @@ func TestControllerFinishReleasesASubagentWorkerSession(t *testing.T) {
 		t.Fatal("a conversation's own queue must outlive its turns")
 	}
 }
+
+func TestControllerLiveRunsAndCancelByTenantAgent(t *testing.T) {
+	c := NewController()
+	var aCancelled, bCancelled, childCancelled bool
+	c.Track("r-a", "s-a", func() { aCancelled = true }, "sa-a")
+	c.Track("r-b", "s-b", func() { bCancelled = true }, "sa-b")
+	c.TrackChild("r-child", "worker-1", "s-a", func() { childCancelled = true }, "sa-a")
+	defer c.Finish("r-a")
+	defer c.Finish("r-b")
+	defer c.Finish("r-child")
+
+	aRuns := c.LiveRunsForAgent("sa-a")
+	if len(aRuns) != 2 || aRuns[0].AgentID != "sa-a" || aRuns[1].AgentID != "sa-a" {
+		t.Fatalf("LiveRunsForAgent(sa-a) = %+v", aRuns)
+	}
+	if n := c.CancelForAgent("sa-b", context.Canceled); n != 1 {
+		t.Fatalf("CancelForAgent(sa-b) = %d, want 1", n)
+	}
+	if !bCancelled || aCancelled || childCancelled {
+		t.Fatalf("cancel leaked across tenants: a=%v b=%v child=%v", aCancelled, bCancelled, childCancelled)
+	}
+	if n := c.CancelForAgent("sa-a", context.Canceled); n != 2 {
+		t.Fatalf("CancelForAgent(sa-a) = %d, want 2 (primary + child)", n)
+	}
+	if !aCancelled || !childCancelled {
+		t.Fatalf("own tenant runs were not cancelled: a=%v child=%v", aCancelled, childCancelled)
+	}
+}

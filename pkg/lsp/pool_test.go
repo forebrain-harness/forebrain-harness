@@ -573,3 +573,24 @@ func TestInstanceForServerPrefersOpenDocument(t *testing.T) {
 		t.Fatal("no fallback instance answered")
 	}
 }
+
+func TestInstanceKeyIncludesPrimaryAgentID(t *testing.T) {
+	ka := instanceKey("gopls", "fp", "/same/root", "sa-a")
+	kb := instanceKey("gopls", "fp", "/same/root", "sa-b")
+	ka2 := instanceKey("gopls", "fp", "/same/root", "sa-a")
+	if ka == kb {
+		t.Fatal("two tenants sharing one root produced the same LSP instance key")
+	}
+	if ka != ka2 {
+		t.Fatal("instanceKey not deterministic for same tenant")
+	}
+	p := NewPool(&appcfg.Root{})
+	defer p.Close()
+	mA := p.NewManager(ManagerOptions{AgentID: "sa-a", Home: t.TempDir()})
+	mB := p.NewManager(ManagerOptions{AgentID: "sa-b", Home: t.TempDir()})
+	defer mA.Close()
+	defer mB.Close()
+	if mA.opts.AgentID != "sa-a" || mB.opts.AgentID != "sa-b" {
+		t.Fatalf("manager agent ids = %q, %q", mA.opts.AgentID, mB.opts.AgentID)
+	}
+}

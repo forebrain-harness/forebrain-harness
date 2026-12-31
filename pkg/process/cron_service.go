@@ -185,10 +185,22 @@ func (c *CronService) fireRunState(ctx context.Context, sessionID string) (turn.
 // lastAssistantText reads the answer a run's transcript ends with. A store-less
 // deployment (or a session store that is not wired) simply has none.
 func (c *CronService) lastAssistantText(ctx context.Context, runID string) (string, error) {
-	if c == nil || c.env == nil || c.env.deps().SessionStore == nil {
+	if c == nil || c.env == nil {
 		return "", nil
 	}
-	return c.env.deps().SessionStore.LastAssistantTextForRun(ctx, runID)
+	var ss *state.SessionStore
+	if rt := c.env.deps().RunRT; rt != nil {
+		if rn, err := rt.GetRun(ctx, runID); err == nil && rn != nil {
+			ss = c.env.sessionStoreFor(ctx, rn.SessionID)
+		}
+	}
+	if ss == nil {
+		ss = c.env.deps().SessionStore
+	}
+	if ss == nil {
+		return "", nil
+	}
+	return ss.LastAssistantTextForRun(ctx, runID)
 }
 
 // SettleFire asks the bound scheduler to look at the fire that ran in
