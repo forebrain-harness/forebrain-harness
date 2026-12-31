@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -364,6 +365,11 @@ type memoryRecallReads struct {
 	inflight bool
 	again    bool
 	cancel   context.CancelFunc
+	// dirty says memory evidence arrived (a memory lookup or citation card,
+	// or a parallel batch summary for one) and the next main-agent signal
+	// after the engine's batch transcript flush should read the recall view
+	// once. Only the event loop touches it.
+	dirty bool
 }
 
 // requestMemoryRecallRead asks for the conversation's recall view to be read
@@ -424,6 +430,96 @@ func (s *streamState) abandonMemoryRecallRead() {
 	}
 	s.memoryRecallRead.inflight, s.memoryRecallRead.again, s.memoryRecallRead.cancel = false, false, nil
 	s.memoryRecallRead.seq++
+}
+
+// memoryRecallEvidenceTool reports whether a tool call is one whose evidence
+// the recall view counts (pkg/memory recordOfToolCall for the two lookups; a
+// cited record is merged onto its assistant row by pkg/run mergeCitationToolCalls).
+// memories_list only lists paths, and a generic file read or shell call is not
+// one of these triggers. The names mirror pkg/memory's list — rename both.
+func memoryRecallEvidenceTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "memories_read", "memories_search", memory.MemoryCitationToolName:
+		return true
+	default:
+		return false
+	}
+}
+
+// subagentMemoryEvidenceMsg is the loop's private signal that a subagent's
+// parallel batch of a memory-evidence tool completed. A subagent's parallel
+// batch draws no card in this product; the footer only needs the evidence
+// itself, so this message is consumed on the loop and never reaches the
+// reducer or any surface (plan 651).
+type subagentMemoryEvidenceMsg struct {
+	ToolName string
+}
+
+// refreshMemoryRecallDuringRun refreshes the footer's recall figures while the
+// run is still going, instead of only when RunEndedMsg arrives. It reports
+// whether m was the private signal consumed here (never sent to the reducer).
+//
+// A tool result and the model's next response are ordered by the engine:
+// executeToolCalls returns and its whole batch is appended to the transcript
+// (orchestration_llm.go transcript.flush before the next model call) only
+// after every tool of the batch, and every per-call card — including the
+// parallel batch summary — is emitted before that flush. So a completion card
+// only marks the figures dirty; the read is taken on the first signal that can
+// only come from the model call after the flush: a streamed assistant/reasoning
+// delta, a non-streamed assistant message, or that call's usage.
+//
+// The response that issued the tool calls emits its own usage before the tools
+// run; both paths enqueue on the same FIFO UI dispatcher (chat_session.go
+// enqueueUINotificationScope), so it is handled before the completion card and
+// never clears a dirty it did not see. A subagent's streamed text and usage
+// arrive here stamped with the conversation's session id but with a non-empty
+// AgentID (pkg/run subagent.go EventStreamSink), so only an empty-AgentID
+// signal — the main agent's own — may discharge dirty: a subagent's output
+// cannot prove the main agent's tool batch was flushed. A subagent's memory
+// cards set dirty the same way, and a subagent's parallel memory batch reaches
+// this loop as the private subagentMemoryEvidenceMsg signal chat_turn.go
+// sends instead of drawing a card; the next main-agent output after the
+// subagent's result reads the tree.
+//
+// When a read is already in flight, requestMemoryRecallRead's inflight/again
+// coalescing turns the request into one follow-up read rather than a second
+// concurrent read. Non-memory turns never set dirty, so their loop does no
+// extra store reads.
+func refreshMemoryRecallDuringRun(renderer *Renderer, state *streamState, m any) bool {
+	if renderer == nil || state == nil {
+		return false
+	}
+	reads := &state.memoryRecallRead
+	switch msg := m.(type) {
+	case NewMessageMsg:
+		if msg.Msg.ToolPhase != "" {
+			switch msg.Msg.ToolPhase {
+			case tool.StepKindToolCompleted, tool.StepKindToolParallelCompleted:
+				if memoryRecallEvidenceTool(msg.Msg.ToolName) {
+					reads.dirty = true
+				}
+			}
+			return false
+		}
+		if reads.dirty && strings.TrimSpace(msg.Msg.AgentID) == "" &&
+			(msg.Msg.Kind == MsgKindAssistant || msg.Msg.Kind == MsgKindReasoning) {
+			reads.dirty = false
+			requestMemoryRecallRead(renderer, state)
+		}
+	case TokenUsageDeltaMsg:
+		if reads.dirty && strings.TrimSpace(msg.AgentID) == "" {
+			reads.dirty = false
+			requestMemoryRecallRead(renderer, state)
+		}
+	case subagentMemoryEvidenceMsg:
+		if memoryRecallEvidenceTool(msg.ToolName) {
+			reads.dirty = true
+		}
+		return true
+	case RunEndedMsg:
+		reads.dirty = false
+	}
+	return false
 }
 
 // handleMemoryRecallRead applies one recall read to the loop's state, reporting

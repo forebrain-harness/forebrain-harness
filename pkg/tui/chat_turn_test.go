@@ -798,3 +798,37 @@ func TestAStaleGateCannotResumeATerminalRun(t *testing.T) {
 	_, ok := cs.tuiController().Get(stopped.ID)
 	require.False(t, ok, "the controller must not rebuild an entry for the cancelled run")
 }
+
+// A subagent's parallel memory-evidence batch draws no card in this product:
+// the step hook hands the loop a private signal the recall refresh consumes,
+// while a parallel shell batch and the batch-start phase emit nothing at all.
+func TestSubagentParallelMemoryEvidenceSignalsWithoutCard(t *testing.T) {
+	ctx := context.Background()
+	s, runner, _, runID, restore := newAuditHookEnv(t)
+	defer restore()
+
+	var mu sync.Mutex
+	var got []any
+	s.PrependUINotify(func(msg any) {
+		mu.Lock()
+		got = append(got, msg)
+		mu.Unlock()
+	})
+	hook := runner.Tools().StepHook()
+	require.NotNil(t, hook)
+	s.SetViewingSession("sess-B")
+	subagentCtx := tool.WithHookAgentID(tool.WithRunID(llm.WithAgentSessionID(ctx, "sess-B"), runID), "task-42")
+
+	hook(subagentCtx, tool.StepEvent{Kind: tool.StepKindToolParallelStarted, StepID: "b0", ToolName: "memories_search"})
+	hook(subagentCtx, tool.StepEvent{Kind: tool.StepKindToolParallelCompleted, StepID: "b1", ToolName: "shell",
+		Output: map[string]any{"summary": "Ran 2 shell", "count": 2, "items": []string{"a", "b"}, "failed": 0}})
+	hook(subagentCtx, tool.StepEvent{Kind: tool.StepKindToolParallelCompleted, StepID: "b2", ToolName: "memories_search",
+		Output: map[string]any{"summary": "Searched memories 2×", "count": 2, "items": []string{"a", "b"}, "failed": 0}})
+	waitForQueuedNotifications(t, s)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, got, 1, "only the memory-evidence batch signals the loop; no cards are drawn")
+	sig, ok := got[0].(subagentMemoryEvidenceMsg)
+	require.True(t, ok, "the loop gets the private evidence signal, got %T", got[0])
+	require.Equal(t, "memories_search", sig.ToolName)
+}

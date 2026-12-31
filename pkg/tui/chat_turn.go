@@ -459,6 +459,13 @@ func (s *ChatSession) runAuditStepHook(sessionID string, prev func() tool.StepHo
 			}
 		} else {
 			switch evt.Kind {
+			case tool.StepKindToolParallelStarted, tool.StepKindToolParallelCompleted:
+				// A subagent's parallel batch draws no card in this product; a
+				// memory-evidence batch still reaches the footer's recall count
+				// through a private signal the loop consumes (plan 651).
+				if evt.Kind == tool.StepKindToolParallelCompleted && memoryRecallEvidenceTool(evt.ToolName) {
+					s.notifyUIForSession(sid, subagentMemoryEvidenceMsg{ToolName: evt.ToolName})
+				}
 			case event.RunEventPlanUpdated:
 				// The parent's plan update reaches the conversation through the
 				// main-agent branch above. A child's step is recorded on the child

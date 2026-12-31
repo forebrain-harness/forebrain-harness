@@ -433,6 +433,9 @@ func Run(ctx context.Context, opts Options) error {
 		if handleMemoryRecallRead(renderer, &state, m) {
 			return
 		}
+		if refreshMemoryRecallDuringRun(renderer, &state, m) {
+			return
+		}
 		ev := reducer.Reduce(m)
 		shouldRefreshWorking := false
 		rosterChanged := false

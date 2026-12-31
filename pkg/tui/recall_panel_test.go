@@ -21,6 +21,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/mattn/go-runewidth"
 	"github.com/stretchr/testify/require"
 )
@@ -2120,4 +2121,184 @@ func TestReplayEmptyConversationStillRunsAfterReplay(t *testing.T) {
 	cmds.afterReplay = func() { after++ }
 	cmds.replaySession("s-empty", nil)
 	require.Equal(t, 1, after, "an empty replay still runs the after-replay hook")
+}
+
+func recallToolCompleted(toolName string) NewMessageMsg {
+	return NewMessageMsg{Msg: Message{Kind: MsgKindTool, ToolName: toolName, ToolPhase: tool.StepKindToolCompleted}}
+}
+
+func TestMemoryRecallMidTurnToolCallRefreshesFooterBeforeRunEnd(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	require.NotContains(t, stripANSI(r.composerFooterText(120)), "memories")
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	// A memory lookup completing only marks the figures dirty: the batch
+	// transcript flush comes after every card, so no read is taken here.
+	require.False(t, refreshMemoryRecallDuringRun(r, state, recallToolCompleted("memories_search")))
+	require.True(t, state.memoryRecallRead.dirty)
+	require.Equal(t, 0, state.memoryRecallRead.seq, "the completion card itself reads nothing")
+	require.False(t, state.memoryRecallRead.inflight)
+	require.NotContains(t, stripANSI(r.composerFooterText(120)), "memories")
+
+	// The flush lands and the model's next response starts streaming: still
+	// mid-turn, with no RunEndedMsg, the footer gains the memories entry.
+	require.False(t, refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "checking"}}))
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.False(t, state.memoryRecallRead.dirty)
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall)
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+	repaintPeerPanelScreen(r)
+	require.GreaterOrEqual(t, r.vpMemoriesSpan.row, 0)
+}
+
+func TestMemoryRecallMidTurnParallelBatchSummaryTriggers(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{
+		Kind: MsgKindTool, ToolName: "memories_search", ToolPhase: tool.StepKindToolParallelCompleted,
+	}})
+	require.True(t, state.memoryRecallRead.dirty)
+	require.Equal(t, 0, state.memoryRecallRead.seq)
+	// A reasoning delta from the next main response is a post-flush signal too.
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindReasoning, Content: "thinking"}})
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, 1, session.readCount())
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+}
+
+func TestMemoryRecallMidTurnCitationCardTriggers(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+	refreshMemoryRecallDuringRun(r, state, recallToolCompleted(memory.MemoryCitationToolName))
+	require.True(t, state.memoryRecallRead.dirty)
+	require.Equal(t, 0, state.memoryRecallRead.seq)
+	refreshMemoryRecallDuringRun(r, state, TokenUsageDeltaMsg{InputTokens: 10, OutputTokens: 2})
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall)
+}
+
+func TestMemoryRecallMidTurnSubagentSignalsDoNotClearDirty(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	// A subagent's parallel memory batch arrives as the private evidence
+	// signal: it marks dirty, draws nothing, and is consumed here.
+	require.True(t, refreshMemoryRecallDuringRun(r, state, subagentMemoryEvidenceMsg{ToolName: "memories_search"}))
+	require.True(t, state.memoryRecallRead.dirty)
+	require.Equal(t, 0, state.memoryRecallRead.seq)
+
+	// The subagent's own streamed text and usage (stamped with the
+	// conversation's session id, AgentID set) must not discharge dirty or
+	// start a pre-flush read.
+	require.False(t, refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "sub text", AgentID: "sub-1"}}))
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindReasoning, Content: "sub think", AgentID: "sub-1"}})
+	refreshMemoryRecallDuringRun(r, state, TokenUsageDeltaMsg{AgentID: "sub-1", InputTokens: 100, OutputTokens: 5})
+	require.True(t, state.memoryRecallRead.dirty, "a subagent signal never discharges the main agent's dirty")
+	require.Equal(t, 0, state.memoryRecallRead.seq)
+
+	// The main agent's own next response does discharge it and reads the tree.
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "main answer"}})
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.False(t, state.memoryRecallRead.dirty)
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+}
+
+func TestMemoryRecallMidTurnNonMemorySignalsDoNotRead(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+	for _, m := range []any{
+		recallToolCompleted("shell"),
+		recallToolCompleted("memories_list"),
+		NewMessageMsg{Msg: Message{Kind: MsgKindTool, ToolName: "memories_search", ToolPhase: tool.StepKindToolStarted}},
+		NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "unrelated"}},
+		NewMessageMsg{Msg: Message{Kind: MsgKindUser, Content: "user row"}},
+		TokenUsageDeltaMsg{InputTokens: 10, OutputTokens: 2},
+		SubagentEndedMsg{AgentID: "sub-1"},
+		subagentMemoryEvidenceMsg{ToolName: "shell"},
+	} {
+		refreshMemoryRecallDuringRun(r, state, m)
+	}
+	// seq and inflight change synchronously on the loop before any read goroutine runs.
+	require.Equal(t, 0, state.memoryRecallRead.seq, "no memory evidence arrived, so no read is requested")
+	require.False(t, state.memoryRecallRead.inflight)
+	require.False(t, state.memoryRecallRead.dirty)
+	require.Equal(t, 0, session.readCount())
+}
+
+func TestMemoryRecallMidTurnDirtyCoalescesInFlightAndWaitsForPostFlush(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	session := newRecallReadSession(recallTestFixture())
+	gate1 := make(chan struct{})
+	gate2 := make(chan struct{})
+	session.setGate(gate1)
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	// A read already in flight (from a panel open, a switch, or the last turn end).
+	requestMemoryRecallRead(r, state)
+	recallAwaitStart(t, session)
+	require.Equal(t, 1, state.memoryRecallRead.seq)
+	require.True(t, state.memoryRecallRead.inflight)
+
+	// A memory card marks dirty without starting a read of its own; a user row
+	// neither discharges dirty nor asks for one.
+	refreshMemoryRecallDuringRun(r, state, recallToolCompleted("memories_read"))
+	require.True(t, state.memoryRecallRead.dirty)
+	require.False(t, state.memoryRecallRead.again)
+	require.Equal(t, 1, state.memoryRecallRead.seq)
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindUser, Content: "steer"}})
+	require.True(t, state.memoryRecallRead.dirty)
+	require.False(t, state.memoryRecallRead.again)
+
+	// A post-flush signal while the read is in flight remembers one follow-up
+	// without starting a second goroutine; dirty is discharged by that request.
+	refreshMemoryRecallDuringRun(r, state, TokenUsageDeltaMsg{InputTokens: 100, OutputTokens: 5})
+	require.False(t, state.memoryRecallRead.dirty)
+	require.True(t, state.memoryRecallRead.again)
+	require.Equal(t, 1, state.memoryRecallRead.seq)
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindReasoning, Content: "thinking"}})
+	require.True(t, state.memoryRecallRead.again)
+	require.Equal(t, 1, state.memoryRecallRead.seq)
+
+	// Let the first read finish on its gate: its answer triggers exactly one
+	// follow-up read (now blocked on gate2), with no overlap.
+	session.setGate(gate2)
+	close(gate1)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	recallAwaitStart(t, session)
+	require.False(t, state.memoryRecallRead.again)
+	require.True(t, state.memoryRecallRead.inflight)
+	require.Len(t, session.contexts(), 2)
+	require.Equal(t, 1, session.maxConcurrentReads())
+	close(gate2)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.False(t, state.memoryRecallRead.inflight)
+	require.False(t, state.memoryRecallRead.dirty)
+	require.Equal(t, 2, session.readCount())
+	require.Equal(t, 1, session.maxConcurrentReads())
+}
+
+func TestMemoryRecallMidTurnDirtyClearedOnRunEnd(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+	refreshMemoryRecallDuringRun(r, state, recallToolCompleted("memories_search"))
+	require.True(t, state.memoryRecallRead.dirty)
+	// RunEndedMsg owns its own read in the loop; clearing dirty here means a
+	// later delta requests no extra read.
+	refreshMemoryRecallDuringRun(r, state, RunEndedMsg{})
+	require.False(t, state.memoryRecallRead.dirty)
+	refreshMemoryRecallDuringRun(r, state, NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "after end"}})
+	require.Equal(t, 0, state.memoryRecallRead.seq)
+	require.Equal(t, 0, session.readCount())
 }
