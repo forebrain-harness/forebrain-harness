@@ -15,11 +15,13 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -638,3 +640,30 @@ func collectAgentSingleOrTerminal(t *testing.T, c *websocket.Conn, id string) ma
 }
 
 var boolFalse = false
+
+func TestAgentWSDepsWithTurnStepHookPublishesCanonicalToolEvents(t *testing.T) {
+	s := &Server{}
+	bus := s.RunEvents()
+	got := make(chan event.RunEvent, 4)
+	sub := bus.Subscribe(func(evt event.RunEvent) { got <- evt })
+	sub.Bind("sess-tool-hook")
+	defer sub.Close()
+
+	ctx := s.agentWSDeps().WithTurnStepHook(context.Background(), "run-tool-hook", "sess-tool-hook")
+	hook := tool.StepHookFromContext(ctx, nil)
+	if hook == nil {
+		t.Fatal("WithTurnStepHook did not install a step hook")
+	}
+	hook(tool.WithRunID(ctx, "run-tool-hook"), tool.StepEvent{
+		Kind: event.RunEventToolStarted, StepID: "step-hook-1", ToolName: "write_file",
+		Input: map[string]any{"file_path": "x.md", "content": "hi"},
+	})
+	select {
+	case evt := <-got:
+		require.Equal(t, event.RunEventToolStarted, evt.Type)
+		require.Equal(t, "run-tool-hook", evt.RunID)
+		require.Equal(t, "sess-tool-hook", evt.SessionID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("no canonical tool event published to RunEvents bus")
+	}
+}

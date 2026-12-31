@@ -15,6 +15,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
@@ -147,6 +148,17 @@ func (s *Server) agentWSDeps() agentws.Deps {
 			var streamed bool
 			sink := run.EventStreamSink(context.WithoutCancel(ctx), s.RunEvents(), runID, sessionID, "", &streamed, onFirstToken)
 			return llm.WithStreamSink(ctx, sink)
+		},
+		WithTurnStepHook: func(ctx context.Context, runID, sessionID string) context.Context {
+			return tool.WithStepHook(ctx, func(stepCtx context.Context, evt tool.StepEvent) {
+				rid := tool.RunIDFromContext(stepCtx)
+				if strings.TrimSpace(rid) == "" {
+					rid = runID
+				}
+				if canonical, ok := tool.RunEventFromStep(stepCtx, sessionID, rid, "agentws", evt); ok {
+					_ = s.RunEvents().Publish(stepCtx, canonical)
+				}
+			})
 		},
 		ListModels: func(ctx context.Context) ([]turn.ModelRecord, error) {
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)

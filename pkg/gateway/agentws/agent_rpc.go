@@ -686,6 +686,9 @@ func (h *Handler) runAgentTurn(runCtx context.Context, sessionKey, agentID, runI
 		}
 		agCtx = h.Deps.WithTurnStreamSink(agCtx, runID, sessionKey, onFirst)
 	}
+	if h.Deps.WithTurnStepHook != nil {
+		agCtx = h.Deps.WithTurnStepHook(agCtx, runID, sessionKey)
+	}
 	sink := sinkFunc(func(sctx context.Context, evt event.RunEvent) error {
 		if evt.ID == "" {
 			evt.ID = uuid.NewString()

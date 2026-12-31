@@ -36,6 +36,9 @@ type Deps struct {
 	// (run.EventStreamSink -> gateway run-event bus) so main-turn assistant and
 	// reasoning deltas and first-token notices reach RunEvents subscribers.
 	WithTurnStreamSink func(ctx context.Context, runID, sessionID string, onFirstToken func()) context.Context
+	// WithTurnStepHook installs a tool step hook on the turn context publishing
+	// canonical tool run events to the gateway run-event bus.
+	WithTurnStepHook func(ctx context.Context, runID, sessionID string) context.Context
 	// SettleRun finalizes controller/run-row lifecycle after Submit returns.
 	SettleRun func(ctx context.Context, sessionID, runID string, status state.RunStatus)
 	// PublishRunEvent publishes one canonical run event into the gateway bus.
