@@ -209,6 +209,28 @@ const historyPendingResult = "[No result was recorded for this call]"
 // the copy to the transcript. The environment message is still read for
 // freshness, as it is for any turn.
 func (t transcriptSession) build(ctx context.Context, parts []llm.ContentPart) ([]llm.Message, int, error) {
+	messages, n, err := t.buildMessages(ctx, parts)
+	if err != nil {
+		return nil, 0, err
+	}
+	extra := strings.TrimSpace(ExtraSystemPromptFromContext(ctx))
+	if extra == "" {
+		// Baseline byte-for-byte unchanged when no per-turn instruction was seeded.
+		return messages, n, nil
+	}
+	// Per-request transient system instruction (OpenClaw extraSystemPrompt):
+	// prepended as a system message to THIS request's message slice only.
+	// It is never written to the transcript store, never added to fb_session_prompt_state
+	// (which is first-write-wins), and therefore never enters compacted history.
+	// Each build constructs a fresh slice so retries never append duplicates.
+	msg := llm.Message{Role: llm.RoleSystem, Parts: []llm.ContentPart{llm.Text(extra)}}
+	out := make([]llm.Message, 0, len(messages)+1)
+	out = append(out, msg)
+	out = append(out, messages...)
+	return out, n + 1, nil
+}
+
+func (t transcriptSession) buildMessages(ctx context.Context, parts []llm.ContentPart) ([]llm.Message, int, error) {
 	messages := t.head(ctx)
 	if tool.ToolApprovalResumeFromContext(ctx) != nil {
 		parts = nil
@@ -645,4 +667,26 @@ func replacePlaceholder(parts *[]llm.ContentPart, placeholder string, replacemen
 		}
 	}
 	slog.Debug("rehydrate: placeholder not found for a file reference", "placeholder", placeholder)
+}
+
+type extraSystemPromptContextKey struct{}
+
+// WithExtraSystemPrompt seeds a transient per-request system instruction on
+// ctx (OpenClaw extraSystemPrompt contract: overridden per turn by passing a
+// fresh ctx per request, never persisted into conversation history).
+func WithExtraSystemPrompt(ctx context.Context, prompt string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, extraSystemPromptContextKey{}, strings.TrimSpace(prompt))
+}
+
+// ExtraSystemPromptFromContext reads the transient per-request system
+// instruction seeded by WithExtraSystemPrompt ("" when absent).
+func ExtraSystemPromptFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	s, _ := ctx.Value(extraSystemPromptContextKey{}).(string)
+	return strings.TrimSpace(s)
 }

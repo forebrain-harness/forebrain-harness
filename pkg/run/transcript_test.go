@@ -956,3 +956,61 @@ func TestBuildTranscriptSessionKeepsStoredUserMetaIdentity(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT parts FROM fb_messages WHERE session_id=? AND role='user' ORDER BY id DESC LIMIT 1`, "s-meta").Scan(&partsJSON))
 	require.Equal(t, state.MessageOriginPeerStatus, state.MessageOrigin(partsJSON))
 }
+
+func TestExtraSystemPromptTransientBuildInjection(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "extra-sys.db"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	ss := state.NewSessionStore(db, "main")
+	require.NoError(t, ss.Ensure(ctx, "s-extra", "s-extra"))
+	_, err = ss.Append(ctx, "s-extra", llm.RoleUser, "previous question")
+	require.NoError(t, err)
+
+	ts := transcriptSession{store: ss, systemPrompt: "base system prompt"}
+	parts := []llm.ContentPart{llm.Text("current question")}
+
+	baseMsgs, baseN, err := ts.build(ctx, parts)
+	require.NoError(t, err)
+	noKeyMsgs, noKeyN, err := ts.build(context.Background(), parts)
+	require.NoError(t, err)
+	require.Equal(t, baseMsgs, noKeyMsgs, "no-key build must equal baseline verbatim")
+	require.Equal(t, baseN, noKeyN)
+
+	rowsBefore, err := ss.ListRecentMessages(ctx, "s-extra", 50)
+	require.NoError(t, err)
+
+	ctx1 := WithExtraSystemPrompt(ctx, "ROUND_INSTRUCTION_ONE")
+	m1, n1, err := ts.build(ctx1, parts)
+	require.NoError(t, err)
+	require.NotEmpty(t, m1)
+	require.Equal(t, llm.RoleSystem, m1[0].Role)
+	require.Contains(t, m1[0].TextContent(), "ROUND_INSTRUCTION_ONE")
+	require.Len(t, m1, len(baseMsgs)+1)
+	require.Equal(t, baseN+1, n1)
+
+	// Transcript rows did not change (nothing persisted).
+	rowsAfter, err := ss.ListRecentMessages(ctx, "s-extra", 50)
+	require.NoError(t, err)
+	require.Len(t, rowsAfter, len(rowsBefore))
+
+	// Next request overrides, never accumulates.
+	ctx2 := WithExtraSystemPrompt(ctx, "ROUND_INSTRUCTION_TWO")
+	m2, _, err := ts.build(ctx2, parts)
+	require.NoError(t, err)
+	require.Contains(t, m2[0].TextContent(), "ROUND_INSTRUCTION_TWO")
+	extraCount := 0
+	for _, m := range m2 {
+		if strings.Contains(m.TextContent(), "ROUND_INSTRUCTION_TWO") {
+			extraCount++
+		}
+		require.NotContains(t, m.TextContent(), "ROUND_INSTRUCTION_ONE")
+	}
+	require.Equal(t, 1, extraCount)
+
+	// Rebuild with the same ctx (retry path) produces an identical slice (no duplicate append).
+	m1Again, _, err := ts.build(ctx1, parts)
+	require.NoError(t, err)
+	require.Equal(t, m1, m1Again)
+}
