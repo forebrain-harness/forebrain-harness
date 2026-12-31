@@ -1,0 +1,69 @@
+# Form A: SQLite + RWX NAS home + 1 replica (single_process=true).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../manifests
+patches:
+  - target:
+      kind: Deployment
+      name: forebrain-gateway
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: forebrain-gateway
+        namespace: forebrain
+      spec:
+        replicas: 1
+  - target:
+      kind: Secret
+      name: forebrain-config
+    patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: forebrain-config
+        namespace: forebrain
+      stringData:
+        forebrain.yaml: |
+          gateway:
+            http_addr: "0.0.0.0:6060"
+            auth:
+              token: "${FOREBRAIN_GATEWAY_TOKEN}"
+            agent_ws_enabled: true
+            agent_ws_path: "/agentws/"
+          database:
+            single_process: true
+  - target:
+      kind: Ingress
+      name: forebrain
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: forebrain
+        namespace: forebrain
+        annotations:
+          nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+          nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+          nginx.ingress.kubernetes.io/proxy-body-size: "1024m"
+      spec:
+        ingressClassName: nginx
+        rules:
+          - host: forebrain.example.internal
+            http:
+              paths:
+                - path: /
+                  pathType: Prefix
+                  backend:
+                    service:
+                      name: forebrain
+                      port:
+                        number: 6060
+                - path: /agentws
+                  pathType: Prefix
+                  backend:
+                    service:
+                      name: forebrain
+                      port:
+                        number: 6060

@@ -3,12 +3,16 @@ package state
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -1031,4 +1035,188 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 		t.Fatalf("parse %s: %v", raw, err)
 	}
 	return u
+}
+
+func TestSQLiteDSNAndWALProbeBaselineUnchanged(t *testing.T) {
+	dsn := sqliteDataSourceForStateFile("/tmp/forebrain-plan649-dsn.db")
+	want := "file:///tmp/forebrain-plan649-dsn.db?mode=rwc&_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=1&_txlock=immediate"
+	if dsn != want {
+		t.Fatalf("SQLite DSN changed: got %q want %q", dsn, want)
+	}
+	// Baseline DSN text itself also pins busy timeout and WAL+NORMAL.
+	if stateBusyTimeoutMs != 5000 {
+		t.Fatalf("stateBusyTimeoutMs = %d, want 5000", stateBusyTimeoutMs)
+	}
+	u, err := url.Parse(dsn)
+	if err != nil || u.Query().Get("_journal_mode") != "WAL" || u.Query().Get("_synchronous") != "NORMAL" || u.Query().Get("_txlock") != "immediate" {
+		t.Fatalf("DSN parsed params wrong: %v", err)
+	}
+
+	// Local filesystem probe passes and WAL/-shm functional.
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), "probe.db")
+	db, err := Open(ctx, p, nil)
+	if err != nil {
+		t.Fatalf("Open with WAL probe failed on local FS: %v", err)
+	}
+	defer db.Close()
+	var jm string
+	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&jm); err != nil || strings.ToLower(jm) != "wal" {
+		t.Fatalf("journal_mode = %q err=%v", jm, err)
+	}
+}
+
+func TestValidatePostgresServerVersionNumFixtures(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantErr  bool
+		wantText []string
+	}{
+		{"130000", true, []string{"130000", "14", "140000"}},
+		{"139999", true, []string{"139999", "140000"}},
+		{"120004", true, []string{"12", "14"}},
+		{"140000", false, nil},
+		{"140012", false, nil},
+		{"160005", false, nil},
+		{"", true, []string{"140000"}},
+		{"not-a-number", true, []string{"140000"}},
+	}
+	for _, tc := range cases {
+		err := validatePostgresServerVersionNum(tc.raw)
+		if tc.wantErr && err == nil {
+			t.Fatalf("version %q accepted, want rejection", tc.raw)
+		}
+		if !tc.wantErr && err != nil {
+			t.Fatalf("version %q rejected: %v", tc.raw, err)
+		}
+		for _, sub := range tc.wantText {
+			if err != nil && !strings.Contains(err.Error(), sub) {
+				t.Fatalf("error %q missing %q", err.Error(), sub)
+			}
+		}
+	}
+}
+
+// Stub database/sql driver for finishOpen-level version guard tests (no Docker).
+type guardStubConnector struct {
+	version string
+	stats   *guardStubStats
+}
+
+type guardStubStats struct {
+	mu           sync.Mutex
+	versionQuery int
+	schemaQuery  int
+	otherQueries int
+}
+
+type guardStubDriver struct{}
+
+func (guardStubDriver) Open(string) (driver.Conn, error) { return nil, errors.New("use connector") }
+
+type guardStubConn struct {
+	version string
+	stats   *guardStubStats
+}
+
+func (c *guardStubConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("no prepare") }
+func (c *guardStubConn) Close() error                        { return nil }
+func (c *guardStubConn) Begin() (driver.Tx, error)           { return guardStubTx{}, nil }
+func (c *guardStubConn) Ping(context.Context) error          { return nil }
+
+func (c *guardStubConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.stats.mu.Lock()
+	defer c.stats.mu.Unlock()
+	if strings.Contains(query, "server_version_num") {
+		c.stats.versionQuery++
+		return &guardStubRows{cols: []string{"server_version_num"}, rows: [][]driver.Value{{c.version}}}, nil
+	}
+	c.stats.schemaQuery++
+	// Answer state schema version row for ReadOnly schema check.
+	return &guardStubRows{cols: []string{"version"}, rows: [][]driver.Value{{int64(stateSchemaVersion)}}}, nil
+}
+
+type guardStubTx struct{}
+
+func (guardStubTx) Commit() error   { return nil }
+func (guardStubTx) Rollback() error { return nil }
+
+type guardStubRows struct {
+	cols []string
+	rows [][]driver.Value
+	idx  int
+}
+
+func (r *guardStubRows) Columns() []string { return r.cols }
+func (r *guardStubRows) Close() error      { return nil }
+func (r *guardStubRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.idx])
+	r.idx++
+	return nil
+}
+
+func (c *guardStubConnector) Connect(context.Context) (driver.Conn, error) {
+	return &guardStubConn{version: c.version, stats: c.stats}, nil
+}
+func (c *guardStubConnector) Driver() driver.Driver { return guardStubDriver{} }
+
+func TestFinishOpenPGVersionGuardAndMySQLUntouched(t *testing.T) {
+	ctx := context.Background()
+
+	// PG13 ReadOnly rejected at version guard BEFORE schema version query.
+	st13 := &guardStubStats{}
+	db13 := sql.OpenDB(&guardStubConnector{version: "130014", stats: st13})
+	defer db13.Close()
+	got13, err := finishOpen(ctx, db13, dbx.Postgres, &OpenOptions{ReadOnly: true})
+	if err == nil || got13 != nil {
+		t.Fatalf("PG13 ReadOnly was not rejected: db=%v err=%v", got13 != nil, err)
+	}
+	if !strings.Contains(err.Error(), "130014") || !strings.Contains(err.Error(), "140000") {
+		t.Fatalf("PG13 error missing version/floor: %v", err)
+	}
+	st13.mu.Lock()
+	vq, sq := st13.versionQuery, st13.schemaQuery
+	st13.mu.Unlock()
+	if vq != 1 || sq != 0 {
+		t.Fatalf("PG13 ReadOnly guard position wrong: versionQueries=%d schemaQueries=%d (schema check must not run after refusal)", vq, sq)
+	}
+
+	// PG14 ReadOnly passes guard and reaches ReadOnly schema version check.
+	st14 := &guardStubStats{}
+	db14 := sql.OpenDB(&guardStubConnector{version: "140005", stats: st14})
+	defer db14.Close()
+	got14, err := finishOpen(ctx, db14, dbx.Postgres, &OpenOptions{ReadOnly: true})
+	if err != nil || got14 == nil {
+		t.Fatalf("PG14 ReadOnly rejected: err=%v", err)
+	}
+	_ = got14.Close()
+	st14.mu.Lock()
+	vq14, sq14 := st14.versionQuery, st14.schemaQuery
+	st14.mu.Unlock()
+	if vq14 != 1 || sq14 != 1 {
+		t.Fatalf("PG14 ReadOnly counts wrong: vq=%d sq=%d", vq14, sq14)
+	}
+
+	// Non-Postgres dialect (MySQL) ReadOnly never runs version guard (0 version queries),
+	// and ReadOnly path avoids full MySQL DDL migration in stub.
+	stMy := &guardStubStats{}
+	dbMy := sql.OpenDB(&guardStubConnector{version: "8.0.36", stats: stMy})
+	defer dbMy.Close()
+	gotMy, err := finishOpen(ctx, dbMy, dbx.MySQL, &OpenOptions{ReadOnly: true})
+	if err != nil || gotMy == nil {
+		t.Fatalf("MySQL ReadOnly broken by PG guard: err=%v", err)
+	}
+	_ = gotMy.Close()
+	stMy.mu.Lock()
+	vqMy, sqMy := stMy.versionQuery, stMy.schemaQuery
+	stMy.mu.Unlock()
+	if vqMy != 0 {
+		t.Fatalf("MySQL path issued server_version_num queries: %d (must be 0)", vqMy)
+	}
+	if sqMy != 1 {
+		t.Fatalf("MySQL ReadOnly schema check count = %d, want 1", sqMy)
+	}
 }

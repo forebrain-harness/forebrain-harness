@@ -21,6 +21,12 @@ forebrain 网关（含 Web 界面）支持三种部署方式，按场景选择�
   模型表里，改配置也只在那里改。
 - **数据库**：单实例默认 SQLite（就在 home 里）；**多副本必须 MySQL 或
   PostgreSQL**（建库即可，建表自动）。
+- **两种存储/副本形态指引**：形态 A（SQLite + NAS + 单副本）用 `single_process: true` 与
+  单副本 overlay，受单进程守卫与启动探针约束；形态 B（外部 **PostgreSQL 14+** + NAS + 多副本多活）
+  用 `single_process` 默认 `false` 加多副本 overlay / compose 覆盖。外部 Agent WS 端点开关为
+  `gateway.agent_ws_enabled` / `agent_ws_path`，完整说明见
+  [Kubernetes 部署·两种存储形态](kubernetes.md#外部-agent-ws-端点与两种存储形态形态-a--形态-b) 与
+  [Docker 部署](docker.md#外部-agent-ws-端点与-docker-多副本形态-bpostgresql-14)（MySQL 部署本期 defer）。
 - **沙箱（可选，推荐）**：Linux 容器/主机上由 bubblewrap 提供，需要最小放行
   seccomp（`deploy/seccomp/forebrain-bubblewrap.json`）或内核允许非特权用户
   命名空间。不满足时网关照常运行，但所有命令完全访问（等同 YOLO）、界面不出现

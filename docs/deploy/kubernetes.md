@@ -169,3 +169,111 @@ spec:
 | 副本互相注册不上 / 转发失败 | `FOREBRAIN_INTERNAL_ADDR` 必须是 Pod IP（清单已用 downward API）；别改成 Service 名。源 IP 鉴权不读 X-Forwarded-For。 |
 | 文件写入报错 / rename 失败 | NFS 服务端或挂载选项破坏原子 rename（配置与状态文件整写后改名）：修 NFS（`nfsvers=4`、不锁死写入语义）。 |
 | Ingress 上一小时后断线 | `proxy-read-timeout` 注解被移除；必须保持 3600。 |
+
+## 外部 Agent WS 端点与两种存储形态（形态 A / 形态 B）
+
+外部 Agent WS 端点供外部业务服务以「每登录用户一个专属主代理」接入（`agentId` ↔ forebrain
+主代理 id；`sessionKey` ↔ forebrain session id）。它默认关闭，在 `gateway` 段开启：
+
+```yaml
+gateway:
+  http_addr: "0.0.0.0:6060"
+  auth:
+    token: "${FOREBRAIN_GATEWAY_TOKEN}"
+  agent_ws_enabled: true
+  agent_ws_path: "/agentws/"     # 默认 /ws/agent；保留配置的末尾斜杠
+```
+
+### 协议与边界速查
+
+- **挂载与前缀推导**：WS 升级在 `agent_ws_path` **精确匹配**（含尾斜杠形态，如 `/agentws/`）。
+  HTTP 文件端点为 `POST|GET` `{前缀}/api/workspace/fs/upload|download`，其中**前缀 = 整个
+  `agent_ws_path` 去掉末尾一个斜杠**（`strings.TrimSuffix(agent_ws_path, "/")`），不是去掉最后一段。
+  配 `/agentws/` 时前缀为 `/agentws`；配默认 `/ws/agent` 时前缀为 `/ws/agent`。
+  Ingress 前缀路由（`pathType: Prefix`）配 `/agentws` 即可同时覆盖 WS 升级路径与 HTTP 文件端点；
+  `agent_ws_path` 若换成 `/agentws`（无尾斜杠），其本身也是 `/agentws` 前缀下的路径，二者仍兼容。
+  客户端 URL 带挂载前缀（如 `ws://host/chatibsharness2/`）时把 `agent_ws_path` 配成 `/chatibsharness2/`
+  并让 Ingress 前缀与该前缀一致即可，无需改客户端代码。
+- **鉴权与信任边界**：复用 `gateway.auth.token`。WS 的 token 只认 `connect` 帧 `params.auth.token`
+  （常量时间比较，不读 header/query；错 token 回 `NOT_PAIRED`），HTTP 文件端点认 `Authorization: Bearer`
+  常量时间比较；开关关闭时路径返回 404 不升级。token 持有者即全量 operator——租户归属门（已存在
+  会话/run 的 `agent_id` 必须等于 `sessionKey` 的 agent 段）是**路由隔离**，不是对抗恶意持 token 者的安全边界。
+- **限流豁免取舍**：`agent_ws_path` 的 WS 升级路径豁免陌生 IP 速率限制（40 r/s 桶）。因为客户端
+  每次 run 建一条不带 header 凭据的短连接、token 在 connect 帧里，且上万用户从同一后端出口 IP
+  升级，豁免可避免升级风暴被 429；**鉴权本身仍在 connect 帧强制**。HTTP 文件请求带 Bearer
+  本就已豁免陌生限流。若未来要防未认证连接洪水，应另加「未认证连接预算」（如每 IP 未认证并发上限），
+  不要恢复对这条路径的 IP 速率限制。
+- **会话与执行语义**：`runId = idempotencyKey` 落 `fb_runs.id`，去重/replay（`finished_at_ms` 后 5 分钟窗口）
+  与排队判活全部以共享 DB 真相为准；同会话串行用 DB live-run + owner 租约判活与每会话共享 DB poller
+  （250ms 起、上限 2s 退避），跨副本 `chat.abort` 与按会话 `sessions.compact` 经副本间内部 op 转发。
+  断连不取消在途 run；会话审批预设为 `full_access`（不 park 审批），`extraSystemPrompt` 每轮覆盖、
+  经 ctx 注入请求不写入会话历史。每租户不可变 stores 与按租户池代际失效让 A 租户在途 run 不受 B 租户
+  切换/配置变更影响。
+- **多活跃下仍保留单前台绑定的部分（本期取舍）**：频道（`channel.Registry.BindProjects`）与
+  cron/心跳调度（`Cron.Bind`）本期仍是**单前台绑定**：Web 界面切换主代理前台会把频道入站和定时任务
+  切到新主代理（旧主代理的频道入站/cron 暂停）；Java WS 通道与多活跃会话路径不消费这两块，它们的
+  per-tenant 绑定改造另立计划。Web 多租户视图、VS Code 多租户 surface 同样不在本期范围。
+- **沙箱前提**：跨主代理的**文件工具**隔离由每 runner 的 `SetPrimaryWorkspaceBoundary` 与 deny 快照
+  强制；**shell 命令的 OS 沙箱隔离**依赖部署侧沙箱可用（Linux 为 bubblewrap，配合
+  `deploy/seccomp/forebrain-bubblewrap.json` seccomp 与 AppArmor `Unconfined`，同上文「沙箱」节）。
+  主机/容器无可用 OS 沙箱时 shell 走 full-access 无 OS 级跨目录隔离——形态 A/B 要求跨租户 shell
+  隔离时必须保证 bubblewrap 可用。另注意 `full_access` 预设本身意味着会话命令不在沙箱内受限，
+  依赖的是路径边界与归属隔离而非 bubblewrap 沙箱拦截。
+- **容量口径**：多副本（形态 B）**不提升单库写吞吐**（`dbx` 全局写锁与每 turn 多写事务仍在），只提升
+  连接与并发运行容量。文件上传/落盘全部走同目录临时文件后同目录原子 rename（1 GiB 上限），不依赖
+  进程内锁做跨副本互斥。
+
+### 形态 A：SQLite + NAS + 单副本（`single_process: true`）
+
+SQLite WAL 要求同一时刻同一主机同一个进程写库（SQLite 官方 `wal.html`：所有进程必须在同一台主机，
+WAL 不经网络文件系统跨主机工作；`howtocorrupt.html`/`whentouse.html` 对 NFS 锁不可靠有专门警告）。
+形态 A 的硬约束是 **SQLite + NAS + 单进程**，三层保证：
+
+1. **部署纪律 `replicas: 1`**：使用 kustomize overlay
+   `deploy/k8s/overlays/agentws-form-a-sqlite`（`replicas: 1`、NAS RWX `home` PVC、
+   `database.single_process: true`、**不设** `database.url`、带 `agent_ws_enabled`/`agent_ws_path`
+   与 Ingress `/agentws` 前缀路由）。部署前可用 `kubectl kustomize deploy/k8s/overlays/agentws-form-a-sqlite`
+   检查渲染结果。overlay 目录放在 `deploy/k8s/overlays/`（base 的兄弟目录）是 kustomize 标准布局，
+   避免 overlay 嵌套在 base 目录内造成 kustomize 根目录循环检测。
+2. **WAL/shm/文件锁启动探针**：SQLite 可写打开在迁移后检查 `PRAGMA journal_mode` 必须为 `wal`，在
+   钉住的连接上获取写锁验证 VFS 文件锁能力，并确认 `-shm` 共享内存文件已建立；任一失败即拒绝启动，
+   报错明确指出「当前文件系统/VFS 无法建立 WAL 共享内存或文件锁」并指向形态 B。**DSN 一字不改**
+   （WAL + `synchronous=NORMAL` + `_busy_timeout=5000`），**不使用 `locking_mode=EXCLUSIVE`**（实测
+   与 database/sql 多连接池不兼容，同进程第二连接即 `database is locked`）。
+3. **同主机活 owner 拒绝守卫**：`database.single_process: true` 时 gateway 启动在原有跨主机守卫
+   （`CheckSQLiteSingleHost`）基础上扩展为**拒绝任何其它存活 owner**（含同主机其它网关进程、含
+   `kind` 为终端的租约行），说明单进程形态前提；`single_process: false`（默认）时行为与基线逐字一致。
+   该守卫**只在 gateway 启动时执行**（终端和其它 CLI 工具不调它），也不做后台周期复查（避免 NAS
+   心跳抖动误伤在途长任务）——因此**形态 A 下任何终端或运维工具都不得打开同一个 NAS 上的 SQLite 库**，
+   这是运维纪律，必须向现场人员明确传达。启动日志会明写这条纪律。
+
+- **NAS 真机验收为必跑项**：并发读写混合负载与 turn 中途 `kill -9` 后的重开恢复（transcript/事件完整、
+  `integrity_check` 无 `database disk image is malformed`）、同主机第二个 gateway 被守卫拒绝、探针
+  确认 `-shm` 与锁能力。本机无 NFS mount 时这些项列 **BLOCKED 待客户 NAS 环境**，绝不用本地盘结果冒充。
+- **形态 A 升形态 B 时**：先把 `database.single_process` 关回 `false`（或直接删掉该项）并配置外部
+  `database.url`（PostgreSQL 14+），否则第二个副本会被单进程守卫拒绝。
+
+### 形态 B：外部 PostgreSQL 14+ + NAS + 多副本多活
+
+- **硬前提**：外部 **PostgreSQL 14 或更高**（`postgres://`/`postgresql://`，`database.url`），`PG < 14`
+  启动直接 fail-fast 拒绝（包括只读打开）。NAS 只承载共享 home（工作区、技能目录、日志、上传暂存），
+  状态库在 PG。`single_process` 保持默认 `false`。使用 kustomize overlay
+  `deploy/k8s/overlays/agentws-form-b-pg`（`replicas: 2`（≥2 可调更大）、`single_process: false`、
+  `database.url` Secret 占位、POD_IP 注入 `FOREBRAIN_INTERNAL_ADDR` 沿用 base、带 `agent_ws_enabled`/
+  `agent_ws_path` 与 Ingress `/agentws` 前缀路由；base `ingress.yaml` 已带 WS 长连接
+  `proxy-read-timeout`/`proxy-send-timeout: "3600"` 注解，overlay 另把 `proxy-body-size` 调到 `1024m`
+  以容纳 1 GiB 文件上传，现场如需收紧上限自行调整）。
+- **部署前检查**：把 `secret.yaml`/overlay 里的占位口令与 `gateway-token` 换成现场真实值后再
+  `kubectl apply -k deploy/k8s/overlays/agentws-form-b-pg`（种子 init 容器只在 NAS 上还没有
+  `forebrain.yaml` 时写入一次；改 Secret 后不会覆盖已有文件，换配置需清理 NAS 上的旧种子文件或按上文
+  升级流程处理）。
+- **SQLite 跨主机多写者拒绝**：原有跨主机 SQLite 守卫（`ErrSQLiteMultiHost` / `CheckSQLiteSingleHost`，
+  见 `pkg/state/runrt.go` 注释「SQLite on shared storage is not safe for two writers」）保持不变；
+  多副本跨主机请直接用形态 B 外部 PG，不要在 NFS 上跨主机共享 SQLite。
+- **Docker 本机/内网验收形态 B**：复用 `deploy/compose/multi-replica.yaml` +
+  `deploy/compose/multi-replica-agentws.yaml`（PG 14 两副本，宿主 6061/6062），具体命令、`--wait`
+  健康检查、PG 版本与重跑 `down -v` 卫生见 [docker.md 外部 Agent WS 端点与 Docker 多副本形态 B](docker.md#外部-agent-ws-端点与-docker-多副本形态-bpostgresql-14)。
+- **MySQL defer**：MySQL 部署 override、版本守卫（`VERSION()` 主版本 ≥8 且拒 MariaDB）与 MySQL 验收臂
+  本期均不做（owner 2026-12-31「优先做 PG，MySQL 先不做」）；MySQL 条目回收时另立计划。**不 defer** 的是
+  仓库三方言 SQL 契约：本期新增 SQL 仍写 SQLite/MySQL/PostgreSQL 三臂（`dbx.SQL` 守卫强制）；方言单测仍只跑 SQLite。
+

@@ -1367,3 +1367,85 @@ func TestRecoveryScanRunsOnEveryDialect(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckSQLiteSingleHostSingleProcessSemantics(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenStateForTest(ctx, filepath.Join(t.TempDir(), "sp-guard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	selfHost := "host-local"
+	// Self process store (holds its own lease row).
+	self := &RunStore{DB: db, Owner: "self-owner"}
+	stopSelf, err := self.HoldOwnerLease(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopSelf()
+
+	// 1. single_process=true with ONLY self live row -> passes (no false positive on self).
+	if err := (&RunStore{DB: db, Owner: "self-owner", SingleProcess: true}).CheckSQLiteSingleHost(ctx, selfHost); err != nil {
+		t.Fatalf("self row triggered single_process guard: %v", err)
+	}
+
+	// Add another live gateway owner on the SAME host.
+	peer := &RunStore{DB: db, Owner: "peer-gw"}
+	stopPeer, err := peer.HoldOwnerLease(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopPeer()
+	if err := peer.RegisterReplica(ctx, RunOwnerKindGateway, "http://127.0.0.1:16061", selfHost); err != nil {
+		t.Fatal(err)
+	}
+
+	// single_process=false baseline: same-host second gateway is ALLOWED (nil error).
+	if err := (&RunStore{DB: db, Owner: "self-owner", SingleProcess: false}).CheckSQLiteSingleHost(ctx, selfHost); err != nil {
+		t.Fatalf("single_process=false baseline changed (rejected same-host owner): %v", err)
+	}
+
+	// single_process=true: same-host other live gateway owner REJECTED.
+	errSP := (&RunStore{DB: db, Owner: "self-owner", SingleProcess: true}).CheckSQLiteSingleHost(ctx, selfHost)
+	if errSP == nil || !errors.Is(errSP, ErrSQLiteMultiHost) || !strings.Contains(errSP.Error(), "single_process") {
+		t.Fatalf("same-host other owner not refused under single_process: %v", errSP)
+	}
+
+	// Stop peer gateway so only a TERMINAL-kind other owner remains.
+	stopPeer()
+
+	term := &RunStore{DB: db, Owner: "term-owner"}
+	stopTerm, err := term.HoldOwnerLease(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopTerm()
+	if err := term.RegisterReplica(ctx, RunOwnerKindTerminal, "", selfHost); err != nil {
+		t.Fatal(err)
+	}
+	// single_process=false ignores terminal rows on same host (baseline).
+	if err := (&RunStore{DB: db, Owner: "self-owner", SingleProcess: false}).CheckSQLiteSingleHost(ctx, selfHost); err != nil {
+		t.Fatalf("single_process=false rejected terminal on same host: %v", err)
+	}
+	// single_process=true refuses terminal kind too ("含同主机、含终端 kind").
+	errTerm := (&RunStore{DB: db, Owner: "self-owner", SingleProcess: true}).CheckSQLiteSingleHost(ctx, selfHost)
+	if errTerm == nil || !errors.Is(errTerm, ErrSQLiteMultiHost) {
+		t.Fatalf("single_process=true did not refuse terminal owner: %v", errTerm)
+	}
+
+	// Baseline false still refuses DIFFERENT host gateway (unchanged baseline behavior).
+	otherHost := &RunStore{DB: db, Owner: "other-host-gw"}
+	stopOther, err := otherHost.HoldOwnerLease(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopOther()
+	// Update other-host row heartbeat fresh (already fresh from HoldOwnerLease).
+	if err := otherHost.RegisterReplica(ctx, RunOwnerKindGateway, "http://10.0.0.9:6060", "other-host"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&RunStore{DB: db, Owner: "self-owner", SingleProcess: false}).CheckSQLiteSingleHost(ctx, selfHost); err == nil || !errors.Is(err, ErrSQLiteMultiHost) {
+		t.Fatalf("baseline other-host guard broken: %v", err)
+	}
+}

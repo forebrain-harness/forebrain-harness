@@ -154,7 +154,7 @@ func storedRootSectionPresent(sections map[string]json.RawMessage) bool {
 }
 
 // importLegacyYAMLSections stores the file's non-zero runtime sections and
-// rewrites the file down to gateway + credentials. It reports nil when there
+// rewrites the file down to gateway + credentials + database. It reports nil when there
 // was nothing to import (no runtime section carried a value), in which case
 // the file is left untouched.
 func importLegacyYAMLSections(ctx context.Context, store *state.ConfigStore, home, cfgPath string, persisted appcfg.Root) (*legacyImportResult, error) {
@@ -186,9 +186,14 @@ func importLegacyYAMLSections(ctx context.Context, store *state.ConfigStore, hom
 	if err := store.ReplaceAll(ctx, sections); err != nil {
 		return nil, fmt.Errorf("store runtime sections: %w", err)
 	}
+	// The file must keep ALL supported startup keys (gateway, credentials and
+	// database — database.url and database.single_process): rewriting without
+	// database wiped database.url/single_process on disk after first import.
+	dbSection, _ := appcfg.FileDatabaseSection(cfgPath)
 	backup, err := rewriteMinimalConfigFile(cfgPath, appcfg.FileRoot{
 		Gateway:     persisted.Gateway,
 		Credentials: persisted.Credentials,
+		Database:    dbSection,
 	})
 	if err != nil {
 		return nil, err

@@ -1,0 +1,63 @@
+# Small override on top of deploy/compose/multi-replica.yaml (plan 649, form B):
+# reuses the base project name (forebrain-multi-replica), postgres:14 service,
+# named volumes and service names — no parallel compose stack.
+#
+# Usage:
+#   docker build -t forebrain:649 .
+#   export FOREBRAIN_GATEWAY_TOKEN=<shared-secret>
+#   FOREBRAIN_IMAGE=forebrain:649 docker compose \
+#     -f deploy/compose/multi-replica.yaml \
+#     -f deploy/compose/multi-replica-agentws.yaml up -d --wait
+#
+# Re-run hygiene: seed is first-write-wins and named volumes persist, so before
+# re-running or switching PG version (14 <-> 16) always run `down -v` first.
+# Only this override writes seed's `command` (compose command replaces rather
+# than merges); a future MySQL override must parameterize seed via env instead.
+
+services:
+  seed:
+    command:
+      - |
+        set -e
+        home=/home/forebrain
+        mkdir -p "$$home/workspace"
+        test -f "$$home/forebrain.yaml" && exit 0
+        cat > "$$home/forebrain.yaml.tmp" <<'YAML'
+        gateway:
+          http_addr: "0.0.0.0:6060"
+          auth:
+            token: $${FOREBRAIN_GATEWAY_TOKEN}
+          agent_ws_enabled: true
+          agent_ws_path: "/ws/agent"
+        database:
+          url: "postgres://postgres:fb@db:5432/forebrain?sslmode=disable"
+        approval_policy: "on-request"
+        approvals_reviewer: "user"
+        agents:
+          definitions:
+            main:
+              primary: true
+              llm_providers:
+                - provider: deepseek
+                  model: deepseek-v4-flash
+                  api_key: ${FAKE_LLM_KEY:-sk-local-fake}
+                  base_url: http://llm:8741
+        YAML
+        mv "$$home/forebrain.yaml.tmp" "$$home/forebrain.yaml"
+        chmod 600 "$$home/forebrain.yaml"
+
+  gateway-a:
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:6060/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  gateway-b:
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:6060/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s

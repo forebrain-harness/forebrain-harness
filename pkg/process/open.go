@@ -546,6 +546,10 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read database.url from %s: %w", cfgPath, err)
 	}
+	singleProcess, spErr := appcfg.FileDatabaseSingleProcess(cfgPath)
+	if spErr != nil {
+		return nil, fmt.Errorf("read database.single_process from %s: %w", cfgPath, spErr)
+	}
 	sqlDB, err := state.OpenStateFromHomeWithOptions(ctx, root, databaseURL, &state.OpenOptions{
 		OnSchemaMigration: opts.OnSchemaMigration,
 	})
@@ -737,7 +741,13 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	// The owner names this process to the shared database: the runs it creates
 	// and resumes are stamped with it, and the lease it holds below is what
 	// tells every other process on this machine that those runs are alive.
-	runSvc := &state.RunStore{DB: sqlDB, Owner: source + "-" + uuid.NewString()}
+	runSvc := &state.RunStore{DB: sqlDB, Owner: source + "-" + uuid.NewString(), SingleProcess: singleProcess}
+	if singleProcess {
+		// Startup guard runs in registerReplica below via CheckSQLiteSingleHost.
+		// Trade-off (N7): startup-time check + documentation discipline only; no
+		// periodic recheck loop (terminals do not call this guard by design).
+		slog.Info("single_process=true（形态 A 单进程纪律）：本机只允许一个进程打开此库，任何终端/运维工具不得打开同一 NAS 库", "kind", "database_guard")
+	}
 	env.Leases = &Leases{DB: sqlDB, Holder: runSvc.Owner}
 	fileSvc := &state.FileStore{DB: sqlDB, Home: root, Cfg: state.LoadConfigFromEnv()}
 	if v := strings.TrimSpace(os.Getenv("FOREBRAIN_WORK_ITEM_LEASE_SEC")); v != "" {

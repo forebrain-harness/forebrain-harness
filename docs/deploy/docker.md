@@ -142,6 +142,60 @@ curl -fsS http://127.0.0.1:6060/healthz
 不读 X-Forwarded-For）。经过完整测试的两副本编排是
 `deploy/compose/multi-replica.yaml`；跨主机多副本见 [Kubernetes 部署](kubernetes.md)。
 
+## 外部 Agent WS 端点与 Docker 多副本形态 B（PostgreSQL 14+）
+
+外部 Agent WS 端点默认关闭。开启后在 `gateway` 段配置 `agent_ws_enabled: true` 与
+`agent_ws_path`（默认 `/ws/agent`），客户端使用 `gateway.auth.token`：WS 在
+`connect` 帧 `params.auth.token` 携带 token，HTTP 文件上传/下载在 `Authorization: Bearer`
+携带同一 token。`agent_ws_path` 的末尾斜杠保留：例如配成 `/agentws/` 时，WS 升级精确匹配
+`/agentws/`，而 HTTP 文件端点前缀是整个 WS 路径去掉末尾一个 `/`（`strings.TrimSuffix`）即
+`/agentws`，完整地址为 `/agentws/api/workspace/fs/upload|download`（默认 `/ws/agent` 对应
+`/ws/agent/api/workspace/fs/upload|download`）。
+
+形态 B（外部 **PostgreSQL 14+** + 共享 home 多副本多活）直接复用已有多副本编排
+`deploy/compose/multi-replica.yaml` 加唯一小覆盖文件
+`deploy/compose/multi-replica-agentws.yaml`（它只补 `agent_ws_enabled`/`agent_ws_path` 种子与
+两副本 `/healthz` healthcheck；沿用同一 project `forebrain-multi-replica`、同一 `db`/`seed`/
+`gateway-a`/`gateway-b` 服务名和 `forebrain-home`/`forebrain-db` 命名卷，不新建平行 compose，
+也不占用 `scripts/test-db.sh` 测试矩阵专用容器 `fb-mysql`/`fb-pg` 与端口 13306/15432）。
+本节复用的是上文「可选 PostgreSQL profile」（`deploy/docker/compose.yaml` 的 `--profile pg`
+单实例 postgres:14）与上一节「多副本」的两条既有路径，不形成第三条平行路径；**MySQL 部署覆盖
+与验收本期 defer**（owner 2026-12-31 裁决「优先做 PG，MySQL 先不做」）。
+
+```bash
+# 1. 构建含本改动的镜像并打 tag（compose base 默认 forebrain:213 不含本改动）：
+docker build -t forebrain:649 .
+# 或 make docker（产 forebrain:$(VERSION)=0.1.1）后：
+# docker tag forebrain:0.1.1 forebrain:649
+
+# 2. 必须导出共享 token（base 里 ${FOREBRAIN_GATEWAY_TOKEN:?...} 强制）：
+export FOREBRAIN_GATEWAY_TOKEN='<强随机共享令牌>'
+export FOREBRAIN_IMAGE=forebrain:649
+export FAKE_LLM_KEY='sk-local-fake'   # base 假模型服务测试用；接真实模型可忽略其回复
+
+# 3. 启动并等待健康检查（db pg_isready + 两副本 /healthz）：
+docker compose -f deploy/compose/multi-replica.yaml   -f deploy/compose/multi-replica-agentws.yaml up -d --wait
+curl -fsS http://127.0.0.1:6061/healthz
+curl -fsS http://127.0.0.1:6062/healthz
+```
+
+- **重跑 / 换 PG 版本卫生（必须 `down -v`）**：种子脚本是 first-write-wins（已有
+  `forebrain.yaml` 就退出），且命名卷复用。重跑验收、清空种子配置或把 PG 14 换成 PG 16
+  （`postgres:14` ↔ `postgres:16`，后者可在 base 后临时再叠 `-p postgres:16` 版本覆盖做可选加跑）
+  之前，先执行 `docker compose -f deploy/compose/multi-replica.yaml -f deploy/compose/multi-replica-agentws.yaml down -v`。
+  验收卷是可弃的；生产/要保留数据的卷不要随手 `down -v`。全部验收结束后默认执行不带 `-v`
+  的 `docker compose … down` 保留卷（卷名默认 `forebrain-multi-replica_forebrain-db` 与
+  `forebrain-multi-replica_forebrain-home`），是否删卷由运维决定。
+- **PG 硬下限 14**：`postgres`/`postgresql` 打开路径在 Ping 之后、只读检查之前检查
+  `server_version_num >= 140000`，PG13 或更低直接拒绝启动（只读打开同样拒绝）。MySQL 版本守卫
+  分支本期 defer，MySQL 路径行为与基线一致。方言单测仍只跑 SQLite；Docker PG 只用于部署与
+  多副本语义验收。
+- 多副本经 Service/端口轮询把相邻两轮分到不同副本；互斥真相在共享 DB（`fb_runs` 原子插入与
+  owner 租约）。**多副本不提升写吞吐**（单库全局写锁仍在），只提升连接/运行容量。
+- 共享 home 若是本地 Docker 卷而非 NFS NAS，验收结果只证明容器卷语义；NFS 共享 home 真机验收
+  仍需在真实 NFS 挂载上进行。形态 A（SQLite 单进程）单容器部署也应把 `single_process: true`
+  写进 `forebrain.yaml` 的 `database` 段，并遵守 [Kubernetes 文档形态 A 节](kubernetes.md#外部-agent-ws-端点与两种存储形态形态-a--形态-b)的单进程纪律。
+
 ## 离线内网要点
 
 - 运行时不需要公网；模型 `base_url` 指内网端点。

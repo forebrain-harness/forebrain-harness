@@ -37,6 +37,16 @@ type FileRoot struct {
 // 8.0 or later, postgres:// or postgresql:// for PostgreSQL 14 or later.
 type DatabaseSection struct {
 	URL string `yaml:"url,omitempty" json:"url,omitempty"`
+	// SingleProcess opts into the single-process SQLite shape (plan 649 form A):
+	// gateway startup refuses to open the database while any other live owner
+	// (same host included, terminals included) holds a lease row. Default false
+	// keeps baseline multi-process/single-host behavior byte-for-byte.
+	SingleProcess *bool `yaml:"single_process,omitempty" json:"single_process,omitempty"`
+}
+
+// EffectiveSingleProcess resolves database.single_process (default false).
+func (d DatabaseSection) EffectiveSingleProcess() bool {
+	return boolValue(d.SingleProcess, false)
 }
 
 // FileSupportedKeys names every key forebrain.yaml may carry, as the dotted
@@ -54,6 +64,7 @@ func FileSupportedKeys() []string {
 		"gateway.agent_ws_path",
 		"credentials.chatgpt",
 		"database.url",
+		"database.single_process",
 	}
 }
 
@@ -68,31 +79,51 @@ func FileSupportedKeys() []string {
 // for a file that says "postgres://…" but has a typo would open the wrong
 // database and look like data loss.
 func FileDatabaseURL(path string) (string, error) {
+	db, err := FileDatabaseSection(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(db.URL), nil
+}
+
+// FileDatabaseSingleProcess reads database.single_process from forebrain.yaml
+// before the database is opened (same startup-only file concern as database.url).
+func FileDatabaseSingleProcess(path string) (bool, error) {
+	db, err := FileDatabaseSection(path)
+	if err != nil {
+		return false, err
+	}
+	return db.EffectiveSingleProcess(), nil
+}
+
+// FileDatabaseSection reads the whole supported database section from
+// forebrain.yaml without depending on Root or the composed configuration.
+func FileDatabaseSection(path string) (DatabaseSection, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", nil
+			return DatabaseSection{}, nil
 		}
-		return "", err
+		return DatabaseSection{}, err
 	}
 	var file FileRoot
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".yaml", ".yml":
 		if err := yaml.Unmarshal(b, &file); err != nil {
-			return "", err
+			return DatabaseSection{}, err
 		}
 	case ".json":
 		if err := json.Unmarshal(b, &file); err != nil {
-			return "", err
+			return DatabaseSection{}, err
 		}
 	default:
 		if err := json.Unmarshal(b, &file); err != nil {
 			if yamlErr := yaml.Unmarshal(b, &file); yamlErr != nil {
-				return "", err
+				return DatabaseSection{}, err
 			}
 		}
 	}
-	return strings.TrimSpace(file.Database.URL), nil
+	return file.Database, nil
 }
 
 // LoadLegacyFileSections reads the runtime sections a file-era forebrain.yaml

@@ -203,6 +203,9 @@ func ParseWaitSessionSnapshot(raw string) []llm.Message {
 
 type RunStore struct {
 	DB *sql.DB
+	// SingleProcess opts into single_process=true startup refusal when ANY
+	// other live owner (including same-host and terminal kind) is registered.
+	SingleProcess bool
 	// Owner is the process this store writes runs for. Every run it creates,
 	// and every run it moves back to running, is stamped with it; a store
 	// without one creates runs no live process vouches for.
@@ -2039,6 +2042,14 @@ func (s *RunStore) HoldOwnerLease(ctx context.Context) (stop func(), err error) 
 // the message names the configuration that fixes it.
 var ErrSQLiteMultiHost = errors.New("多副本部署需要 MySQL 或 PostgreSQL（forebrain.yaml 的 database.url）")
 
+// liveOtherOwnerAnyKindSQL finds any other live owner row (any kind, any host)
+// with a fresh heartbeat that is not this process's own lease row.
+var liveOtherOwnerAnyKindSQL = dbx.SQL{
+	SQLite:   `SELECT owner, kind FROM fb_run_owners WHERE heartbeat_at_ms >= ? AND owner <> ? LIMIT 1`,
+	MySQL:    `SELECT owner, kind FROM fb_run_owners WHERE heartbeat_at_ms >= ? AND owner <> ? LIMIT 1`,
+	Postgres: `SELECT owner, kind FROM fb_run_owners WHERE heartbeat_at_ms >= $1 AND owner <> $2 LIMIT 1`,
+}
+
 // liveGatewayOwnerHostSQL finds a live gateway replica registered on a host
 // other than selfHost. A row that names no host is not evidence of another
 // machine — only a replica that could resolve its own hostname writes one — so
@@ -2072,6 +2083,18 @@ func (s *RunStore) CheckSQLiteSingleHost(ctx context.Context, selfHost string) e
 	}
 	if dbx.DialectOf(s.DB) != dbx.SQLite {
 		return nil
+	}
+	if s.SingleProcess {
+		var owner, kind string
+		err := s.DB.QueryRowContext(ctx, liveOtherOwnerAnyKindSQL.For(dbx.DialectOf(s.DB)),
+			time.Now().UnixMilli()-RunOwnerLease.Milliseconds(), strings.TrimSpace(s.Owner)).Scan(&owner, &kind)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		return fmt.Errorf("%w: single_process=true（形态 A 单进程前提）拒绝启动：本库已有其它存活 owner %s（kind=%s，含同主机/终端进程）在使用；任何终端或运维工具均不得打开同一 NAS 库", ErrSQLiteMultiHost, owner, kind)
 	}
 	var host string
 	err := s.DB.QueryRowContext(ctx, liveGatewayOwnerHostSQL.For(dbx.SQLite),

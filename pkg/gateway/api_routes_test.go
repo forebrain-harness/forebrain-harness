@@ -558,7 +558,7 @@ func TestConfigFileSchemaNamesTheSupportedKeys(t *testing.T) {
 		Keys []string `json:"keys"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	require.Equal(t, []string{"gateway.http_addr", "gateway.auth.token", "gateway.trusted_proxies", "gateway.agent_ws_enabled", "gateway.agent_ws_path", "credentials.chatgpt", "database.url"}, got.Keys)
+	require.Equal(t, []string{"gateway.http_addr", "gateway.auth.token", "gateway.trusted_proxies", "gateway.agent_ws_enabled", "gateway.agent_ws_path", "credentials.chatgpt", "database.url", "database.single_process"}, got.Keys)
 }
 
 // The configuration editor edits forebrain.yaml as a file (plan 191 §3.2):

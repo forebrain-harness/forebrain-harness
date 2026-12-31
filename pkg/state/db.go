@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -92,7 +93,76 @@ func Open(ctx context.Context, absSQLitePath string, opts *OpenOptions) (*sql.DB
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate state schema: %w", err)
 	}
+	// Startup capability probe (plan 649 Step 9.2, SQLite writable open only):
+	// journal_mode must be wal, -shm shared memory must exist while a pooled
+	// connection is pinned, and SQLite VFS file lock acquisition must succeed.
+	// Fail fast rather than silently running on an unsafe NAS VFS. DSN unchanged.
+	if err := probeSQLiteWALCapability(ctx, db, abs); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
+}
+
+const (
+	sqlitePragmaJournalModeSQL   = "PRAGMA journal_mode"
+	sqliteProbeBeginImmediateSQL = "BEGIN IMMEDIATE"
+	sqliteProbeRollbackSQL       = "ROLLBACK"
+)
+
+func probeSQLiteWALCapability(ctx context.Context, db *sql.DB, abs string) error {
+	failErr := func(detail string, cause error) error {
+		base := "当前文件系统/VFS 无法建立 WAL 共享内存或文件锁（形态 A SQLite 单进程 NAS 前提不满足）"
+		if detail != "" {
+			base += ": " + detail
+		}
+		if cause != nil {
+			return fmt.Errorf("%s: %w；请更换支持 POSIX 锁与共享内存的 NAS，或改用形态 B（PostgreSQL 外部库）", base, cause)
+		}
+		return fmt.Errorf("%s；请更换支持 POSIX 锁与共享内存的 NAS，或改用形态 B（PostgreSQL 外部库）", base)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return failErr("pin connection", err)
+	}
+	defer conn.Close()
+
+	var mode string
+	if err := conn.QueryRowContext(ctx, sqlitePragmaJournalModeSQL).Scan(&mode); err != nil {
+		return failErr("read journal_mode", err)
+	}
+	if strings.ToLower(strings.TrimSpace(mode)) != "wal" {
+		return failErr("journal_mode="+strings.TrimSpace(mode)+"（要求 wal）", nil)
+	}
+	if _, err := conn.ExecContext(ctx, sqliteProbeBeginImmediateSQL); err != nil {
+		return failErr("POSIX 文件锁获取失败", err)
+	}
+	_, shmErr := os.Stat(abs + "-shm")
+	_, rbErr := conn.ExecContext(ctx, sqliteProbeRollbackSQL)
+	if shmErr != nil {
+		return failErr("-shm 共享内存文件未建立", shmErr)
+	}
+	if rbErr != nil {
+		return failErr("释放探针写锁失败", rbErr)
+	}
+	return nil
+}
+
+const minPostgresServerVersionNum = 140000
+const pgServerVersionNumQuery = "SHOW server_version_num"
+
+// validatePostgresServerVersionNum is the pure version-floor check split out
+// for string-fixture unit tests. PostgreSQL >=14 is the contractual floor.
+func validatePostgresServerVersionNum(raw string) error {
+	v := strings.TrimSpace(raw)
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return fmt.Errorf("读取 PostgreSQL 版本号 server_version_num=%q 无法解析（要求 >= %d / PostgreSQL 14）", raw, minPostgresServerVersionNum)
+	}
+	if n < minPostgresServerVersionNum {
+		return fmt.Errorf("PostgreSQL 版本过低：当前服务器 server_version_num=%s 低于硬下限 PostgreSQL 14（%d）；PG<14 拒绝启动，请升级数据库", v, minPostgresServerVersionNum)
+	}
+	return nil
 }
 
 // OpenFromConfig opens the state database the configuration names (plan 209,
@@ -166,6 +236,21 @@ func finishOpen(ctx context.Context, db *sql.DB, dialect dbx.Dialect, opts *Open
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("connect to %s: %w", dialect, err)
+	}
+	// PostgreSQL >=14 server version floor: after PingContext and before the
+	// ReadOnly early return (read-only opens must not downgrade-run either), and
+	// ONLY for dbx.Postgres. dbx.MySQL's finishOpen path issues zero version
+	// queries and stays byte-for-byte baseline (MySQL guard deferred).
+	if dialect == dbx.Postgres {
+		var rawVer string
+		if err := db.QueryRowContext(ctx, pgServerVersionNumQuery).Scan(&rawVer); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("read postgres server_version_num: %w", err)
+		}
+		if err := validatePostgresServerVersionNum(rawVer); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	if opts != nil && opts.ReadOnly {
 		if err := requireCurrentSchemaVersion(ctx, db); err != nil {

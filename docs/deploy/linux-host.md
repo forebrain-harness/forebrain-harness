@@ -57,6 +57,10 @@ sudo mkdir -p /var/lib/forebrain && sudo chown forebrain:forebrain /var/lib/fore
 
 默认 SQLite：状态库文件在 `$FOREBRAIN_HOME/state/` 下，单实例直接可用，什么都不用配。
 
+若把 home 放在 NAS 上按形态 A 单进程运行，可在 `forebrain.yaml` 的 `database` 段加
+`single_process: true`（只允许一个进程持有本库；终端/运维工具不得同开 NAS 库，守卫只在网关启动时查）。
+形态 B 与外部 Agent WS 端点说明见 [Kubernetes 部署·两种存储形态](kubernetes.md#外部-agent-ws-端点与两种存储形态形态-a--形态-b)。
+
 多实例共享同一个状态库时**必须**用 MySQL 或 PostgreSQL（SQLite 无法多写）。两者
 建表都由网关在首次启动和升级时自动完成，只需要建库建账号：
 

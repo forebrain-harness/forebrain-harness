@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 )
@@ -80,4 +81,61 @@ func TestOpenRefusesASharedSQLiteDatabaseFromAnotherHost(t *testing.T) {
 	}
 	resetProcessWideInstalls(t)
 	defer terminal.Close()
+}
+
+func TestOpenSingleProcessGuardOnSameHome(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	if err := os.WriteFile(cfgPath, []byte("database:\n  single_process: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env1, err := Open(ctx, OpenOptions{Home: home, ConfigPath: cfgPath, NoLaunchProject: true, SessionSource: "webchat"})
+	if err != nil {
+		t.Fatalf("first Open failed: %v", err)
+	}
+	resetProcessWideInstalls(t)
+	// After first Open's legacy import rewrite, database.single_process must still be on disk.
+	if sp, spErr := appcfg.FileDatabaseSingleProcess(cfgPath); spErr != nil || !sp {
+		t.Fatalf("forebrain.yaml lost database.single_process after Open: sp=%v err=%v", sp, spErr)
+	}
+
+	// Second Open on same home must be refused while first holds lease.
+	env2, err2 := Open(ctx, OpenOptions{Home: home, ConfigPath: cfgPath, NoLaunchProject: true, SessionSource: "webchat"})
+	if err2 == nil {
+		if env2 != nil {
+			env2.Close()
+		}
+		env1.Close()
+		t.Fatal("second Open succeeded under single_process=true")
+	}
+	if !errors.Is(err2, state.ErrSQLiteMultiHost) {
+		env1.Close()
+		t.Fatalf("second Open error = %v, want ErrSQLiteMultiHost wrapped", err2)
+	}
+	_ = env2
+
+	// After first closes, a fresh process starts cleanly.
+	env1.Close()
+	env3, err3 := Open(ctx, OpenOptions{Home: home, ConfigPath: cfgPath, NoLaunchProject: true, SessionSource: "webchat"})
+	if err3 != nil {
+		t.Fatalf("Open after first closed failed: %v", err3)
+	}
+	env3.Close()
+
+	// With single_process=false baseline same-host two Opens are allowed.
+	if err := os.WriteFile(cfgPath, []byte("database:\n  single_process: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envA, errA := Open(ctx, OpenOptions{Home: home, ConfigPath: cfgPath, NoLaunchProject: true, SessionSource: "webchat"})
+	if errA != nil {
+		t.Fatalf("Open A (false) failed: %v", errA)
+	}
+	defer envA.Close()
+	envB, errB := Open(ctx, OpenOptions{Home: home, ConfigPath: cfgPath, NoLaunchProject: true, SessionSource: "webchat"})
+	if errB != nil {
+		t.Fatalf("baseline single_process=false refused second Open on same host: %v", errB)
+	}
+	envB.Close()
 }
