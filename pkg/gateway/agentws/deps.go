@@ -32,6 +32,10 @@ type Deps struct {
 	TenantRunner func(ctx context.Context, sessionID string) *run.Runner
 	// CoreForTenant returns a turn.Service bound to this tenant's store.
 	CoreForTenant func(agentID string) *turn.Service
+	// WithTurnStreamSink installs a foreground stream sink on the turn context
+	// (run.EventStreamSink -> gateway run-event bus) so main-turn assistant and
+	// reasoning deltas and first-token notices reach RunEvents subscribers.
+	WithTurnStreamSink func(ctx context.Context, runID, sessionID string, onFirstToken func()) context.Context
 	// SettleRun finalizes controller/run-row lifecycle after Submit returns.
 	SettleRun func(ctx context.Context, sessionID, runID string, status state.RunStatus)
 	// PublishRunEvent publishes one canonical run event into the gateway bus.

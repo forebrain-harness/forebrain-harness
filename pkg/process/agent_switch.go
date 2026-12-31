@@ -362,6 +362,13 @@ func (env *Environment) tenantRuntime(agentID string, cfgOverride *appcfg.Root, 
 				oldRunner = slot.baseRunner
 				slot.baseRunner = rb
 				slot.cfgStamp = stamp
+				// If env.Runner pointed at the base runner we just replaced
+				// (the active tenant's), move the pointer to the new base
+				// runner before the old one is retired so later LoadConfig /
+				// SyncConfigFromDB never touch a retired instance.
+				if env.Runner == oldRunner || (agentID == env.ActiveTenantID() && oldRunner == nil) {
+					env.Runner = rb
+				}
 			}
 			if buildErr != nil && mgr != nil {
 				mgr.Close()
@@ -444,8 +451,11 @@ func tenantRunnerDeps(env *Environment, sum appcfg.Summary, cfg *appcfg.Root, ss
 		Peers:           base.Peers,
 		CodeIntelTool:   lspTool,
 	}
+	// Tenant definitions (including DB-only agents created via RPC) live in the
+	// composed config `cfg`; the raw file/rawConfig snapshot may predate a DB
+	// agents write and would fail loadLocked with `agent not found in yaml`.
 	raw := env.RawConfigValue()
-	if raw.Agents.Definitions == nil && cfg != nil {
+	if cfg != nil {
 		raw = *cfg
 	}
 	deps.SetConfig(effectiveFor(raw, launch))
@@ -463,6 +473,10 @@ func (env *Environment) eventSink() event.Sink {
 	return nil
 }
 
+// retireTenantBaseRunner queues a superseded base runner for close on process
+// Exit (Environment.Close already drains retiredBaseRunners). It never closes a
+// runner in the background: an in-flight turn or surface holding the old pointer
+// keeps running to completion, matching the scoped multi-active contract.
 func (env *Environment) retireTenantBaseRunner(r *run.Runner) {
 	if env == nil || r == nil {
 		return
@@ -470,20 +484,46 @@ func (env *Environment) retireTenantBaseRunner(r *run.Runner) {
 	env.retiredRunnersMu.Lock()
 	env.retiredBaseRunners = append(env.retiredBaseRunners, r)
 	env.retiredRunnersMu.Unlock()
-	// A base runner that is already idle has no in-flight turn and no MCP load:
-	// close it now so its MCP children do not linger. Busy ones close on Exit.
-	if r.MCPStartup().IdleFor(0) {
-		go func() {
-			_ = r.Close()
-			env.retiredRunnersMu.Lock()
-			for i, cand := range env.retiredBaseRunners {
-				if cand == r {
-					env.retiredBaseRunners = append(env.retiredBaseRunners[:i], env.retiredBaseRunners[i+1:]...)
-					break
-				}
-			}
-			env.retiredRunnersMu.Unlock()
-		}()
+}
+
+// RefreshTenantsForAgentsChange refreshes cached tenant runtimes after an
+// agents-section write without tearing down other tenants' base runners:
+// the changed agent gets a fresh base runner (old one retired to Exit), while
+// other cached tenants get their config pointer and sibling workspace boundary
+// updated in place (O(1), no MCP/session reload). Callers run SyncConfigFromDB first.
+func (env *Environment) RefreshTenantsForAgentsChange(agentID string) {
+	if env == nil {
+		return
+	}
+	agentID = strings.TrimSpace(agentID)
+	cfg := env.activeTenantConfig(nil)
+	if cfg == nil {
+		return
+	}
+	if agentID != "" {
+		_, _ = env.tenantRuntime(agentID, cfg, true)
+	}
+	env.tenantsMu.Lock()
+	slots := make(map[string]*tenantSlot, len(env.tenants))
+	for id, slot := range env.tenants {
+		slots[id] = slot
+	}
+	env.tenantsMu.Unlock()
+	for id, slot := range slots {
+		if id == agentID || slot == nil {
+			continue
+		}
+		slot.mu.Lock()
+		rb := slot.baseRunner
+		sum := slot.summary
+		slot.mu.Unlock()
+		if rb == nil || rb.Deps == nil {
+			continue
+		}
+		rb.Deps.SetConfig(effectiveFor(*cfg, rb.LaunchProject))
+		if tools := rb.Tools(); tools != nil {
+			tools.SetPrimaryWorkspaceBoundary(rb.Home, sum.WorkspaceRoot, siblingWorkspaces(env.Root, cfg, sum))
+		}
 	}
 }
 

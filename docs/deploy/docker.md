@@ -179,6 +179,10 @@ curl -fsS http://127.0.0.1:6061/healthz
 curl -fsS http://127.0.0.1:6062/healthz
 ```
 
+- **模型登记**：override 种子只写连接/开关/主代理定义，不预写模型行；模型统一存共享库
+  `fb_llm_models` 表，首启后在「设置 › 模型」页添加，或对任一副本调用 `POST /api/llm-models`
+  （Bearer 同 token）创建（其他副本下一轮 `SyncConfigFromDB` 自动可见）。种子不再写已废弃的
+  `llm_providers` 明文凭据块，避免明文 secret 校验拒绝启动。
 - **重跑 / 换 PG 版本卫生（必须 `down -v`）**：种子脚本是 first-write-wins（已有
   `forebrain.yaml` 就退出），且命名卷复用。重跑验收、清空种子配置或把 PG 14 换成 PG 16
   （`postgres:14` ↔ `postgres:16`，后者可在 base 后临时再叠 `-p postgres:16` 版本覆盖做可选加跑）

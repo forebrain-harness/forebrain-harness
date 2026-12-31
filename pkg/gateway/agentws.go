@@ -11,6 +11,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/gateway/agentws"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -138,10 +139,14 @@ func (s *Server) agentWSDeps() agentws.Deps {
 		AgentsChanged: func(ctx context.Context, agentID string) {
 			if s.Env != nil {
 				if err := s.Env.SyncConfigFromDB(ctx); err == nil {
-					s.Env.InvalidateTenantBaseRunner(ctx, agentID)
-					s.Env.InvalidateAllTenantBaseRunners(ctx)
+					s.Env.RefreshTenantsForAgentsChange(agentID)
 				}
 			}
+		},
+		WithTurnStreamSink: func(ctx context.Context, runID, sessionID string, onFirstToken func()) context.Context {
+			var streamed bool
+			sink := run.EventStreamSink(context.WithoutCancel(ctx), s.RunEvents(), runID, sessionID, "", &streamed, onFirstToken)
+			return llm.WithStreamSink(ctx, sink)
 		},
 		ListModels: func(ctx context.Context) ([]turn.ModelRecord, error) {
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)

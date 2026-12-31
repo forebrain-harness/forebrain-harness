@@ -206,6 +206,9 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 	// compare-and-swap, so whichever process gets there first settles the run,
 	// and its ending is reported exactly once, through the session's own event
 	// funnel — the same way every other ending is.
+	// Lifecycle loops are stopped only by CoreServer.stop (stopOnce) on Close:
+	// deferring their stops here in BuildCoreServer would run them immediately
+	// on the successful return below and kill every replica's reaper/peers/expiry.
 	stopReaper := turn.AbandonedRunReaper{
 		Runs:    runSvc,
 		Publish: gw.publishGatewayRunEvent,
@@ -216,19 +219,16 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 			}
 		},
 	}.Start(ctx)
-	defer stopReaper()
 	// The gateway keeps the in-process half of the peer service (plan 195,
 	// narrowed by 46022f7c): a conversation's own agents deliver to each other
 	// through it, but the gateway registers no peer record, so no other
 	// process can address it. Stopped with the reaper, before the environment
 	// goes away.
 	stopPeers := h.StartPeers(ctx, gw.PeerSurface(opts.PeerKind, opts.RunSurface))
-	defer stopPeers()
 	// The browser bridge (plan 547): this process's socket and record, which
 	// the native-messaging host Chrome starts dials. Stopped with the peer
 	// registration, before the environment goes away.
 	stopBrowser := h.StartBrowser(ctx, "gateway")
-	defer stopBrowser()
 	stopApprovalExpiry := state.StartExpireSweeper(ctx, actionSvc, state.ExpireSweeperConfig{
 		TTL:    process.ApprovalTTLFromEnv(),
 		Reason: "approval_ttl_expired",
@@ -236,7 +236,6 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 			gw.expireGatewayApproval(expireCtx, actionID)
 		},
 	})
-	defer stopApprovalExpiry()
 	// P8-3/P5-12: both the channel inbound turn and the websocket turn submit
 	// through Core.Submit, so the executor is wired here. The label is only the
 	// fallback surface — a channel turn carries its own channel id on the
@@ -257,7 +256,6 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 	// the allowance returns; the engine keeps the wait, and every page watching
 	// the session shows it and can cancel it.
 	core.SetAutoContinue(gw.autoContinueConfig())
-	defer core.StopAutoContinue()
 	// The web composer's next-step ghost uses the same engine state machine as
 	// the terminal's; the offer and its backoff notice reach every page through
 	// the run-event bus (push-only, never replayed).

@@ -1213,3 +1213,66 @@ func outText(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+// TestTenantBaseRunnerDBOnlyAgentAndInvalidationKeepsRunnerLive pins two bugs
+// found by form-B multi-replica acceptance: a DB-only agent added via agents RPC
+// (never written to forebrain.yaml) must build its own base runner from the
+// composed config, and rebuilding cached base runners must neither close old
+// runners early nor leave env.Runner pointing at a closed instance.
+func TestTenantBaseRunnerDBOnlyAgentAndInvalidationKeepsRunnerLive(t *testing.T) {
+	env := openMultiTenantEnv(t, nil)
+	ctx := context.Background()
+	cs := &state.ConfigStore{DB: env.SQL}
+	err := cs.UpdateSection(ctx, "agents", func(raw json.RawMessage) (json.RawMessage, error) {
+		var ag appcfg.AgentsSection
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &ag)
+		}
+		if ag.Definitions == nil {
+			ag.Definitions = map[string]appcfg.AgentDefinition{}
+		}
+		ag.Definitions["sa-user-dyn"] = appcfg.AgentDefinition{Primary: true, DisplayName: "Dyn"}
+		return json.Marshal(ag)
+	})
+	if err != nil {
+		t.Fatalf("UpdateSection agents: %v", err)
+	}
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatalf("SyncConfigFromDB: %v", err)
+	}
+	oldMain := env.Runner
+	env.InvalidateTenantBaseRunner(ctx, "sa-user-dyn")
+	env.InvalidateAllTenantBaseRunners(ctx)
+
+	tb := env.Tenant("sa-user-dyn")
+	if tb.BaseRunner == nil || tb.BaseRunner.AgentName != "sa-user-dyn" {
+		t.Fatalf("DB-only tenant base runner missing or wrong AgentName: %+v", tb.BaseRunner)
+	}
+	if env.Runner == nil || env.Runner == oldMain {
+		t.Fatal("active base runner rebuild did not move env.Runner to the new instance")
+	}
+	// Retired base runner must NOT be closed while the process still runs (an
+	// in-flight turn may still hold it); and env.Runner must stay loadable.
+	if err := oldMain.Load(); run.IsRunnerClosed(err) {
+		t.Fatalf("retired base runner was closed before process exit: %v", err)
+	}
+	if err := env.Runner.Load(); err != nil {
+		t.Fatalf("current env.Runner not loadable after base rebuild: %v", err)
+	}
+	// A further config change must sync cleanly (no 'runner is closed').
+	if err := cs.UpdateSection(ctx, "agents", func(raw json.RawMessage) (json.RawMessage, error) {
+		var ag appcfg.AgentsSection
+		_ = json.Unmarshal(raw, &ag)
+		ag.Definitions["sa-user-dyn2"] = appcfg.AgentDefinition{Primary: true, DisplayName: "Dyn2"}
+		return json.Marshal(ag)
+	}); err != nil {
+		t.Fatalf("second UpdateSection: %v", err)
+	}
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatalf("SyncConfigFromDB after base rebuild failed: %v", err)
+	}
+	env.RefreshTenantsForAgentsChange("sa-user-dyn2")
+	if tb2 := env.Tenant("sa-user-dyn2"); tb2.BaseRunner == nil || tb2.BaseRunner.AgentName != "sa-user-dyn2" {
+		t.Fatal("second DB-only tenant base runner not built")
+	}
+}

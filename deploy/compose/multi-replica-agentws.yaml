@@ -37,11 +37,6 @@ services:
           definitions:
             main:
               primary: true
-              llm_providers:
-                - provider: deepseek
-                  model: deepseek-v4-flash
-                  api_key: ${FAKE_LLM_KEY:-sk-local-fake}
-                  base_url: http://llm:8741
         YAML
         mv "$$home/forebrain.yaml.tmp" "$$home/forebrain.yaml"
         chmod 600 "$$home/forebrain.yaml"

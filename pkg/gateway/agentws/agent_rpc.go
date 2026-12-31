@@ -192,6 +192,12 @@ func (h *Handler) activePollerCount() int64 {
 	return h.agentState().activePollers.Load()
 }
 
+// ActivePollerCount exports the live shared DB-poller count for load benchmarks
+// and operational observation (N5 resource bound).
+func (h *Handler) ActivePollerCount() int64 {
+	return h.activePollerCount()
+}
+
 func (s *handlerAgentState) bufCap() int {
 	if s.eventBufCap > 0 {
 		return s.eventBufCap
@@ -671,6 +677,15 @@ func (h *Handler) runAgentTurn(runCtx context.Context, sessionKey, agentID, runI
 		return turnRunResult{status: state.RunStatusFailed, errText: "turn core unavailable for tenant"}
 	}
 	agCtx := run.WithExtraSystemPrompt(ctx, extraPrompt)
+	if h.Deps.WithTurnStreamSink != nil {
+		var once sync.Once
+		onFirst := func() {
+			once.Do(func() {
+				_ = h.publishRunEvent(context.WithoutCancel(ctx), event.NewRunEvent("", runID, sessionKey, event.RunEventFirstToken, event.FirstTokenPayload{}, time.Now()))
+			})
+		}
+		agCtx = h.Deps.WithTurnStreamSink(agCtx, runID, sessionKey, onFirst)
+	}
 	sink := sinkFunc(func(sctx context.Context, evt event.RunEvent) error {
 		if evt.ID == "" {
 			evt.ID = uuid.NewString()
