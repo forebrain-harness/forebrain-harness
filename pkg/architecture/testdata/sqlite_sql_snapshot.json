@@ -151,6 +151,7 @@
   "SELECT CASE WHEN EXISTS(\n\t\t\tSELECT 1 FROM fb_sessions WHERE id=? AND agent_id=?\n\t\t) THEN 1 ELSE 0 END",
   "SELECT COALESCE(MAX(id),0) FROM fb_messages WHERE session_id=? AND visibility='visible'",
   "SELECT COALESCE(MAX(seq), 0) + 1 FROM fb_task_executions WHERE task_id=?",
+  "SELECT COALESCE(finished_at_ms, updated_at * 1000) FROM fb_runs WHERE id=?",
   "SELECT COALESCE(parts, '') FROM fb_messages WHERE id=? AND session_id=? AND role='user'",
   "SELECT COALESCE(source, '') FROM fb_sessions WHERE id = ? AND agent_id = ?",
   "SELECT COALESCE(text,''), COALESCE(time_created,0) FROM input_history ORDER BY time_created, id",

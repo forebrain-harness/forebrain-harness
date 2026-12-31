@@ -893,6 +893,54 @@ func (s *RunStore) CreateRun(ctx context.Context, sessionID, inputText string) (
 	if r.SessionID == "" {
 		return nil, fmt.Errorf("a run belongs to a session; create the session first")
 	}
+	if err := s.insertNewPrimaryRun(ctx, r, now); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// CreateRunWithID inserts a run row with a caller-supplied id using the exact
+// same atomic INSERT...WHERE NOT EXISTS statement as CreateRun, so the
+// session's single-live-primary-run rule still holds across processes and
+// replicas. created reports whether THIS call inserted the row: false with
+// nil error means a primary-key collision (concurrent loser on the same id)
+// re-read the winning row with GetRun and returned it unchanged.
+func (s *RunStore) CreateRunWithID(ctx context.Context, id, sessionID, inputText string) (r *Run, created bool, err error) {
+	if s == nil || s.DB == nil {
+		return nil, false, fmt.Errorf("nil db")
+	}
+	id = strings.TrimSpace(id)
+	now := time.Now()
+	r = &Run{
+		ID:        id,
+		SessionID: strings.TrimSpace(sessionID),
+		InputText: inputText,
+		Status:    RunStatusRunning,
+		CreatedAt: now.Unix(),
+		UpdatedAt: now.Unix(),
+	}
+	if id == "" {
+		return nil, false, fmt.Errorf("a run id is required")
+	}
+	if r.SessionID == "" {
+		return nil, false, fmt.Errorf("a run belongs to a session; create the session first")
+	}
+	if err := s.insertNewPrimaryRun(ctx, r, now); err != nil {
+		if dbx.IsUniqueViolation(err) {
+			existing, getErr := s.GetRun(ctx, id)
+			if getErr != nil {
+				return nil, false, getErr
+			}
+			if existing != nil {
+				return existing, false, nil
+			}
+		}
+		return nil, false, err
+	}
+	return r, true, nil
+}
+
+func (s *RunStore) insertNewPrimaryRun(ctx context.Context, r *Run, now time.Time) error {
 	// One statement decides and inserts: a session may hold at most one live
 	// primary run — one parked on an approval, or one whose owner still
 	// renews its lease. SQLite allows a single writer at a time, so the check
@@ -912,23 +960,19 @@ WHERE NOT EXISTS (
     AND ` + livePrimaryRunConditionFor(d, "r", 9) + `)`
 	res, err := dbx.Exec(ctx, s.DB, query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		// Nothing was inserted: name the blocker for the person who asked.
-		// No live row left at all means the blocker ended between the two
-		// statements: say the plain sentence and let the asker resend rather
-		// than blame a surface that is no longer there.
 		refusal, err := s.liveRunRefusal(ctx, r.SessionID, now)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if refusal != nil {
-			return nil, refusal
+			return refusal
 		}
-		return nil, ErrSessionRunning
+		return ErrSessionRunning
 	}
-	return r, nil
+	return nil
 }
 
 // liveRunRefusal names the live primary run blocking a new turn of the
@@ -1073,6 +1117,33 @@ FROM fb_runs WHERE id=`+dbx.Placeholder(dbx.DialectOf(s.DB), 1), id))
 		return nil, err
 	}
 	return &r, nil
+}
+
+var runFinishedAtMillisSQL = dbx.SQL{
+	SQLite:   `SELECT COALESCE(finished_at_ms, updated_at * 1000) FROM fb_runs WHERE id=?`,
+	MySQL:    `SELECT COALESCE(finished_at_ms, updated_at * 1000) FROM fb_runs WHERE id=?`,
+	Postgres: `SELECT COALESCE(finished_at_ms, updated_at * 1000) FROM fb_runs WHERE id=$1`,
+}
+
+// RunFinishedAtMillis returns the run's finished_at_ms (falling back to
+// updated_at*1000 for rows that predate or skipped the stamp), or 0 when the
+// row does not exist. Used by DB-truth dedup replay windows.
+func (s *RunStore) RunFinishedAtMillis(ctx context.Context, id string) (int64, error) {
+	if s == nil || s.DB == nil {
+		return 0, fmt.Errorf("nil db")
+	}
+	var ms sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, runFinishedAtMillisSQL.For(dbx.DialectOf(s.DB)), strings.TrimSpace(id)).Scan(&ms)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if ms.Valid {
+		return ms.Int64, nil
+	}
+	return 0, nil
 }
 
 // SessionUsage totals one session's conversation consumption over its run
