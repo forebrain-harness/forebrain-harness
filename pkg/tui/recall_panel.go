@@ -485,12 +485,29 @@ type subagentMemoryEvidenceMsg struct {
 // coalescing turns the request into one follow-up read rather than a second
 // concurrent read. Non-memory turns never set dirty, so their loop does no
 // extra store reads.
+//
+// The run's first main-agent token is the one other moment a run reads
+// without memory evidence. A new conversation's memory is brought in
+// automatically: pkg/run freezes the session's memory instruction, and the
+// manifest the collector reads, before the model call that token came out
+// of (memory_llm.go instructionForSession, inside Execute ahead of the inner
+// LLM). So the moment the footer still shows no entry, that token is the
+// earliest the engine's own injection is on disk, and the entry must show
+// from there — the person can open what was brought in while the turn is
+// still running, not from its end. A subagent's first token (AgentID set)
+// says nothing about the conversation's freeze, and once the entry shows the
+// injected set is frozen for the session, so no later run reads here again;
+// what the model looks up goes through dirty.
 func refreshMemoryRecallDuringRun(renderer *Renderer, state *streamState, m any) bool {
 	if renderer == nil || state == nil {
 		return false
 	}
 	reads := &state.memoryRecallRead
 	switch msg := m.(type) {
+	case FirstTokenMsg:
+		if strings.TrimSpace(msg.AgentID) == "" && renderer.memoryRecallRecalled() < 1 {
+			requestMemoryRecallRead(renderer, state)
+		}
 	case NewMessageMsg:
 		if msg.Msg.ToolPhase != "" {
 			switch msg.Msg.ToolPhase {

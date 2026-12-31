@@ -43,7 +43,8 @@
  * /api/chat/sessions/{id}/memories, computed by the one collector (plan 584) —
  * so the chip, the meter and the rows can never disagree with the terminal.
  *
- * It reads: when the conversation opens, when a run finishes, and whenever the
+ * It reads: when the conversation opens, when the run's first output lands
+ * while the chip has nothing to show, when a run finishes, and whenever the
  * popover is opened. A read that fails leaves the chip undrawn rather than
  * putting an error on a surface that only ever shows — the entry has nothing
  * to offer a conversation whose recall could not be read.
@@ -60,6 +61,14 @@ const props = withDefaults(defineProps<{
   sessionId: string | null
   /** A run in flight: its finish is the next moment the recall can change. */
   running?: boolean
+  /**
+   * The run in flight has produced its first model output. The engine freezes
+   * a conversation's memory instruction — and the manifest the collector reads
+   * — inside that model call, before its first output, so this is the earliest
+   * the memory it brought in automatically can be on disk: a new conversation's
+   * chip reads here and shows from its first turn, not from the turn's end.
+   */
+  outputStarted?: boolean
   /** Which surface's management links the popover's footer carries. */
   surface?: 'web' | 'vscode'
   /** Web only: the conversation's project, whose memory page the footer links
@@ -67,6 +76,7 @@ const props = withDefaults(defineProps<{
   projectId?: string
 }>(), {
   running: false,
+  outputStarted: false,
   surface: 'web',
   projectId: '',
 })
@@ -145,6 +155,17 @@ watch(() => props.sessionId, (sid, oldSid) => {
 
 watch(() => props.running, (running, wasRunning) => {
   if (wasRunning && !running) void load()
+})
+
+// The run's first output, while the chip has nothing to show — nothing was
+// read, or nothing was recalled yet: the engine froze this conversation's
+// memory instruction before that model call, so what it brought in
+// automatically is on disk now, and a new conversation shows its chip from its
+// first turn. Once the chip shows, the injected set is frozen for the
+// conversation and the run's finish reads what the model looked up; a failed
+// read leaves nothing shown, so the next first output asks again.
+watch(() => props.outputStarted, (started) => {
+  if (started && (recall.value?.counts.recalled ?? 0) === 0) void load()
 })
 
 // The chip and the popover are one reading: when nothing is recalled, both go.

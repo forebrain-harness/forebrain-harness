@@ -121,11 +121,13 @@
                 @select="(next: string) => emit('select-effort', next)"
               />
               <!-- The conversation's memory recall, read-only: drawn only when
-                   memory was recalled, its footer leaves for the settings
-                   tab's Memories page (plan 588). -->
+                   memory was recalled — from the first turn's first output,
+                   where the engine's own injection is on disk — its footer
+                   leaves for the settings tab's Memories page (plan 588). -->
               <MemoryRecallChip
                 :session-id="sessionId"
                 :running="isStreaming"
+                :output-started="runtimeStatus.firstTokenMs != null"
                 surface="vscode"
                 @manage-memory="emit('manage-memory')"
               />

@@ -430,11 +430,14 @@
                       @select="selectEffort"
                     />
                     <!-- The conversation's memory recall, read-only: the chip
-                         draws only when memory was actually recalled, and its
-                         footer leaves for the pages that manage memory. -->
+                         draws only when memory was actually recalled — from the
+                         first turn's first output, where the engine's own
+                         injection is on disk — and its footer leaves for the
+                         pages that manage memory. -->
                     <MemoryRecallChip
                       :session-id="sessionId"
                       :running="isStreaming"
+                      :output-started="runtimeStatus.firstTokenMs != null"
                       surface="web"
                       :project-id="projectServersScopeId"
                       @project-memory="openProjectMemory"

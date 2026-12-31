@@ -155,6 +155,51 @@ describe('MemoryRecallChip', () => {
     expect(read).toHaveBeenCalledTimes(3)
   })
 
+  it('reads when the run’s first output lands, so memory the engine injected shows from the first turn', async () => {
+    const read = vi.spyOn(forebrainApi, 'chatSessionMemories')
+      .mockResolvedValueOnce(recall({ recalled: 0, cited: 0, citedPercent: 0 }))
+      .mockResolvedValue(recall())
+    // A new conversation, its first turn already going: the opening read found
+    // nothing, because the engine freezes the memory instruction inside the
+    // model call that is still waiting for its first output.
+    const wrapper = chip({ running: true, outputStarted: false })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(false)
+
+    // The first output is the first moment what was brought in automatically
+    // is on disk: the chip reads and shows it while the run is still going.
+    await wrapper.setProps({ outputStarted: true })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('3/6')
+
+    // Once the chip shows, a later run's first output asks for nothing more —
+    // the injected set is frozen for the conversation — and the run's finish
+    // still reads.
+    await wrapper.setProps({ outputStarted: false, running: false })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(3)
+    await wrapper.setProps({ running: true, outputStarted: true })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks again at the run’s first output when the opening read failed', async () => {
+    const read = vi.spyOn(forebrainApi, 'chatSessionMemories')
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockResolvedValue(recall())
+    const wrapper = chip({ running: true })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(false)
+
+    await wrapper.setProps({ outputStarted: true })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('3/6')
+  })
+
   it('takes the chip and the popover away when the recall empties', async () => {
     vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue(recall())
     const wrapper = chip()

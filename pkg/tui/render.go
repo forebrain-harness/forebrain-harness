@@ -4682,6 +4682,19 @@ func (r *Renderer) SetMemoryRecallCounts(cited, recalled int) {
 	r.memoryRecall = memoryRecallCounts{Cited: cited, Recalled: recalled}
 }
 
+// memoryRecallRecalled is how many memories the footer's entry says entered
+// this conversation's context — zero while the entry is not on screen. It is
+// the loop's own question ("is there an entry yet?"), answered under the lock
+// the setter takes.
+func (r *Renderer) memoryRecallRecalled() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memoryRecall.Recalled
+}
+
 // batchReadOnlyFooterLabel is the footer's segment in a batch project: nothing
 // typed here runs, so the footer names what the terminal is instead of what
 // the next turn will be.

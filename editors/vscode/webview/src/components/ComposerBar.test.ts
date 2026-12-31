@@ -414,6 +414,27 @@ describe('the webview composer memory recall chip (plan 586)', () => {
     quiet.unmount()
   })
 
+  it('shows the chip from the run’s first output, where the engine’s own injection is on disk', async () => {
+    const read = vi.spyOn(forebrainApi, 'chatSessionMemories')
+      .mockResolvedValueOnce({ ...recall(), counts: { recalled: 0, cited: 0, citedPercent: 0 } })
+      .mockResolvedValue(recall())
+    // A new conversation's first turn, waiting for the model: nothing on disk yet.
+    const wrapper = bar({
+      sessionId: 's-1', isStreaming: true,
+      runtimeStatus: { kind: 'working', elapsedMs: 300 } as RuntimeStatus,
+    })
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(false)
+
+    // The first token lands mid-run: the status line's own wait is the signal,
+    // and the chip reads again and shows what was brought in automatically.
+    await wrapper.setProps({ runtimeStatus: { kind: 'working', elapsedMs: 900, firstTokenMs: 700 } as RuntimeStatus })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="memory-recall-chip"]').exists()).toBe(true))
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="memory-recall-count"]').text()).toBe('0/1')
+    wrapper.unmount()
+  })
+
   it('opens the recall view in place and hands Manage memory to the panel', async () => {
     setLocale('en')
     vi.spyOn(forebrainApi, 'chatSessionMemories').mockResolvedValue(recall())

@@ -2302,3 +2302,66 @@ func TestMemoryRecallMidTurnDirtyClearedOnRunEnd(t *testing.T) {
 	require.Equal(t, 0, state.memoryRecallRead.seq)
 	require.Equal(t, 0, session.readCount())
 }
+
+// A new conversation's memory is brought in automatically by the engine: the
+// session's memory instruction — and the manifest the collector reads — is
+// frozen before the first model call, so the run's first main-agent token is
+// the first moment that memory is on disk. The footer's entry must show from
+// then, while the turn is still running, not from the turn's end.
+func TestMemoryRecallFirstTokenReadsTheInjectedMemoryMidTurn(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	require.NotContains(t, stripANSI(r.composerFooterText(120)), "memories")
+	session := newRecallReadSession(recallTestFixture())
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	// A subagent's first token proves nothing about the conversation's own
+	// freeze, so it reads nothing.
+	refreshMemoryRecallDuringRun(r, state, FirstTokenMsg{RunID: "run-1", AgentID: "sub-1", Wait: time.Second})
+	require.Equal(t, 0, state.memoryRecallRead.seq)
+	require.Equal(t, 0, session.readCount())
+	require.NotContains(t, stripANSI(r.composerFooterText(120)), "memories")
+
+	// The conversation's own first token: one read, requested mid-turn, and
+	// the footer gains the entry while the run is still going.
+	require.False(t, refreshMemoryRecallDuringRun(r, state, FirstTokenMsg{RunID: "run-1", Wait: 900 * time.Millisecond}))
+	require.Equal(t, 1, state.memoryRecallRead.seq)
+	recallAwaitStart(t, session)
+	require.NotContains(t, stripANSI(r.composerFooterText(120)), "memories", "the figures wait for the answer")
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, memoryRecallCounts{Cited: 2, Recalled: 4}, r.memoryRecall)
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+	repaintPeerPanelScreen(r)
+	require.GreaterOrEqual(t, r.vpMemoriesSpan.row, 0)
+
+	// Once the entry shows, a later run's first token asks for nothing more:
+	// the injected set is frozen for the session, and what the model looks up
+	// goes through dirty.
+	refreshMemoryRecallDuringRun(r, state, FirstTokenMsg{RunID: "run-2", Wait: time.Second})
+	require.Equal(t, 1, state.memoryRecallRead.seq)
+	require.Equal(t, 1, session.readCount())
+}
+
+// A conversation whose first turn brought nothing in keeps asking at each
+// run's first token — once per run, not per signal — so a read that failed,
+// or a session whose memory arrived late, is not stuck with no entry.
+func TestMemoryRecallFirstTokenRereadsWhileNothingRecalled(t *testing.T) {
+	r := memoryRecallFooterScreen(t, 120, 40)
+	r.SetMemoryRecallCounts(0, 0)
+	session := newRecallReadSession(&memory.MemoryRecall{})
+	state := &streamState{session: session, sessionID: "s-main"}
+
+	refreshMemoryRecallDuringRun(r, state, FirstTokenMsg{RunID: "run-1", Wait: time.Second})
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, memoryRecallCounts{}, r.memoryRecall)
+	require.NotContains(t, stripANSI(r.composerFooterText(120)), "memories")
+
+	// The next run's first token reads again, now that memory exists.
+	session.setRecall(recallTestFixture())
+	refreshMemoryRecallDuringRun(r, state, FirstTokenMsg{RunID: "run-2", Wait: time.Second})
+	recallAwaitStart(t, session)
+	require.True(t, handleMemoryRecallRead(r, state, recallAwaitAnswer(t, session)))
+	require.Equal(t, 2, session.readCount())
+	require.Contains(t, stripANSI(r.composerFooterText(120)), "memories 2/4")
+}
