@@ -9229,3 +9229,115 @@ func TestReduceToolMessageCarriesFactsIntoItsFrame(t *testing.T) {
 	frame = frames[len(frames)-1]
 	require.Nil(t, frame.Facts, "an unknown facts version parses as no facts")
 }
+
+// The ⚙ segment is the count alone, and nothing at zero (plan 654).
+func TestProcessesFooterSegment(t *testing.T) {
+	if got := processesFooterSegment(0); got != "" {
+		t.Fatalf("processesFooterSegment(0) = %q, want empty", got)
+	}
+	if got := processesFooterSegment(-1); got != "" {
+		t.Fatalf("processesFooterSegment(-1) = %q, want empty", got)
+	}
+	if got := processesFooterSegment(3); got != "⚙ 3" {
+		t.Fatalf("processesFooterSegment(3) = %q, want ⚙ 3", got)
+	}
+}
+
+// The ⚙ token's hit zone is the whole token on the final line: a token the
+// width cut, a glyph without a count, and a line without the glyph are not
+// entries (plan 654, mirroring footerPeerToken).
+func TestFooterProcessesToken(t *testing.T) {
+	cases := []struct {
+		text       string
+		start, end int
+		ok         bool
+	}{
+		{"m ⚙ 12", 2, 6, true},
+		{"model ⚙ 2  75%/1M", 6, 9, true},
+		{"… ⚙ 1…", 0, 0, false},
+		{"m ⇄ 3", 0, 0, false},
+		{"⚙", 0, 0, false},
+		{"⚙ x", 0, 0, false},
+	}
+	for _, tc := range cases {
+		start, end, ok := footerProcessesToken(tc.text)
+		if ok != tc.ok || (ok && (start != tc.start || end != tc.end)) {
+			t.Fatalf("footerProcessesToken(%q) = (%d,%d,%v), want (%d,%d,%v)", tc.text, start, end, ok, tc.start, tc.end, tc.ok)
+		}
+	}
+}
+
+// The painted ⚙ N is an entry: the hit zone covers the glyph, the space and
+// the count, and nothing on either side (plan 654).
+func TestFooterProcessesIsAnEntry(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetComposerTokenStats("", ComposerTokenStats{Active: true, PercentLeft: 75, ContextWindow: 1_000_000})
+	r.SetProcessCount(3)
+	repaintPeerPanelScreen(r)
+
+	span := r.vpProcessesSpan
+	if span.row < r.vpBodyHeight {
+		t.Fatalf("the ⚙ entry is on row %d, inside the %d-row transcript", span.row, r.vpBodyHeight)
+	}
+	if got := drawnCellAt(r.vpPainted[span.row], span.startCol); got != "⚙" {
+		t.Fatalf("the entry starts on %q, not the ⚙ of the drawn token: %q", got, r.vpPainted[span.row])
+	}
+	if got, want := peerCountSpanCells(r.vpPainted[span.row], span), "⚙ 3"; got != want {
+		t.Fatalf("the entry covers %q, want %q: %q", got, want, r.vpPainted[span.row])
+	}
+	if got := drawnCellAt(r.vpPainted[span.row], span.endCol); got != " " {
+		t.Fatalf("the entry runs into %q past the token: %q", got, r.vpPainted[span.row])
+	}
+
+	// Zero removes the entry entirely.
+	r.SetProcessCount(0)
+	repaintPeerPanelScreen(r)
+	if r.vpProcessesSpan.row >= 0 {
+		t.Fatalf("a zero count registered an entry at %+v", r.vpProcessesSpan)
+	}
+}
+
+// A press on the ⚙ entry arms the entry rather than a selection; only a
+// release where the press landed reports the click, and a single-event click
+// reaches it too (plan 654, mirroring the ⇄ entry's gesture).
+func TestFooterProcessesPressArmsAndReleaseReports(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetProcessCount(1)
+	repaintPeerPanelScreen(r)
+	span := r.vpProcessesSpan
+	if span.row < 0 {
+		t.Fatal("the fixture painted no ⚙ entry")
+	}
+	col, row := span.startCol+1, span.row
+
+	r.ViewportSelectStart(col, row)
+	if r.selectStartRow >= 0 {
+		t.Fatalf("pressing the ⚙ entry started a text selection at row %d", r.selectStartRow)
+	}
+	if !r.vpPress.onProcesses {
+		t.Fatal("pressing the ⚙ entry did not arm the entry")
+	}
+	click := r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: col, mouseRow: row})
+	if !click.processes {
+		t.Fatalf("releasing on the entry reported %+v, want the entry's click", click)
+	}
+
+	// A release past the token is not the entry's click.
+	r.ViewportSelectStart(col, row)
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: span.endCol, mouseRow: row})
+	if click.processes {
+		t.Fatalf("a release past the token reported %+v, want no entry click", click)
+	}
+
+	// A click reported as one event reaches the entry too.
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseClick, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if !click.processes {
+		t.Fatalf("a single-event click on the entry reported %+v, want the entry's click", click)
+	}
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseClick, mouseCol: 2, mouseRow: span.row})
+	if click.processes {
+		t.Fatalf("a single-event click beside the entry reported %+v, want no entry click", click)
+	}
+}

@@ -167,8 +167,14 @@ type Environment struct {
 	// that waited for the registration's lock would hold up a mode switch.
 	peerTreeMu        sync.Mutex
 	peerTreeListeners []*peerTreeListener
-	poolOnce          sync.Once
-	pool              *RunnerPool
+	// processChangeMu guards the listeners told when a background process
+	// starts or exits (plan 654). Same discipline as peerTreeMu: listeners
+	// are copied under this lock and called outside it, because a listener
+	// may take a process snapshot, which locks the tool registry.
+	processChangeMu        sync.Mutex
+	processChangeListeners []*processChangeListener
+	poolOnce               sync.Once
+	pool                   *RunnerPool
 	// LSP is the process-wide language-server pool; lspManager is the
 	// primary runner's view of it. Project runners get their own managers
 	// from the same pool (see RunnerPool).
@@ -844,6 +850,9 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 			d.Enqueue(info)
 		}
 	}
+	// The UI change port (plan 654): every start and observed exit tells the
+	// surfaces watching this environment's processes.
+	env.deps().ProcessChangeHook = env.notifyProcessChanged
 	runner := &run.Runner{Deps: tenantRunnerDeps(env, activeAgent, cfgRoot, sessStore, memStore, env.lspManager, lspOpts.ToolRegistered, launchProject), Control: env.Control, SkillCommands: run.SkillCommandHooks{
 		Refresh:   turn.RefreshSkills,
 		IsBuiltin: turn.IsBuiltinName,

@@ -9878,6 +9878,8 @@ type fakeProcessPanelSession struct {
 	logErr      error
 	logCalls    []processLogCall
 	reads       int
+	// changes is the process-change signal a watcher test drives.
+	changes chan struct{}
 }
 
 func newFakeProcessPanelSession() *fakeProcessPanelSession {
@@ -17141,4 +17143,150 @@ func (s *labelRecordingSelector) SelectRich(_ string, items []SelectItem, _ int)
 		}
 	}
 	return -1, false, nil
+}
+
+// SubscribeProcessChanges lets a watcher test drive the change signal the
+// environment's registry hook would send (plan 654).
+func (f *fakeProcessPanelSession) SubscribeProcessChanges(_ context.Context) (<-chan struct{}, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.changes == nil {
+		f.changes = make(chan struct{}, 1)
+	}
+	return f.changes, func() {}
+}
+
+func (f *fakeProcessPanelSession) signalProcessChange() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.changes == nil {
+		f.changes = make(chan struct{}, 1)
+	}
+	select {
+	case f.changes <- struct{}{}:
+	default:
+	}
+}
+
+// The watcher reads the engine snapshot once, then on every change, and the
+// footer counts only the conversation's share of it — another session's
+// processes and exited ones never count (plan 654).
+func TestWatchProcessCountUpdatesFooter(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	queue := event.New[any]()
+	ch := queue.Start(ctx)
+	go watchProcessCount(ctx, session, queue)
+
+	r := newPlanDrawerScreen(t, 120, 40)
+	state := &streamState{sessionID: "sess-a", session: session}
+	nextMsg := func() any {
+		t.Helper()
+		select {
+		case m := <-ch:
+			return m
+		case <-time.After(3 * time.Second):
+			t.Fatal("no ProcessCountMsg arrived")
+			return nil
+		}
+	}
+
+	// The first read carries the whole environment; the footer counts sess-a.
+	if !handleProcessCountNotification(r, state, nextMsg()) {
+		t.Fatal("the notification handler refused a ProcessCountMsg")
+	}
+	if got := r.processCount; got != 1 {
+		t.Fatalf("footer count = %d, want sess-a's one running process", got)
+	}
+	if len(state.processInfos) != 2 {
+		t.Fatalf("state snapshot = %+v, want the engine's full list", state.processInfos)
+	}
+
+	// A change re-reads: another sess-a process raises the count.
+	session.mu.Lock()
+	session.processes = append(session.processes, tool.ProcessInfo{ID: 3, PID: 4244, Command: "sleep 30", SessionID: "sess-a", Running: true})
+	session.mu.Unlock()
+	session.signalProcessChange()
+	if !handleProcessCountNotification(r, state, nextMsg()) {
+		t.Fatal("the notification handler refused the change's ProcessCountMsg")
+	}
+	if got := r.processCount; got != 2 {
+		t.Fatalf("footer count after the change = %d, want 2", got)
+	}
+
+	// An open /processes panel refreshes in place and never closes: it lists
+	// the whole environment, not the footer's session-scoped count.
+	state.panel = newProcessesPanelForTest(session)
+	session.signalProcessChange()
+	if !handleProcessCountNotification(r, state, nextMsg()) {
+		t.Fatal("the notification handler refused the panel's ProcessCountMsg")
+	}
+	if state.panel == nil || state.panel.kind != "processes" {
+		t.Fatalf("the change closed the panel: %+v", state.panel)
+	}
+	if len(state.panel.processes) != 3 {
+		t.Fatalf("panel rows = %+v, want the refreshed full list", state.panel.processes)
+	}
+}
+
+// The turn-ended notice says how many of the conversation's processes are
+// still running; zero says nothing (plan 654).
+func TestRunEndedProcessesNotice(t *testing.T) {
+	var out bytes.Buffer
+	r := NewRenderer(&out, &out)
+	state := &streamState{sessionID: "sess-a", processInfos: []tool.ProcessInfo{
+		{ID: 1, SessionID: "sess-a", Running: true},
+		{ID: 2, SessionID: "sess-b", Running: true},
+		{ID: 3, SessionID: "sess-a", Running: false},
+	}}
+	renderTurnEndedProcessesNotice(r, state)
+	if len(r.vm.blocks) == 0 {
+		t.Fatal("the notice rendered no frame")
+	}
+	last := r.vm.blocks[len(r.vm.blocks)-1].frame
+	if last.Kind != FrameStatus || !strings.Contains(last.Title, "Turn ended — 1 background processes still running") {
+		t.Fatalf("notice frame = %+v, want the one-process status line", last)
+	}
+
+	// Nothing of this conversation's running: no line at all.
+	r2 := NewRenderer(&out, &out)
+	before := len(r2.vm.blocks)
+	renderTurnEndedProcessesNotice(r2, &streamState{sessionID: "sess-a", processInfos: []tool.ProcessInfo{
+		{ID: 2, SessionID: "sess-b", Running: true},
+	}})
+	if len(r2.vm.blocks) != before {
+		t.Fatalf("a zero count rendered a frame: %+v", r2.vm.blocks[before:])
+	}
+}
+
+// A click on the footer's ⚙ N opens the /processes panel the way the slash
+// command does — built, then drawn — and a click beside it opens nothing
+// (plan 654).
+func TestProcessesFooterClickOpensPanel(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	r := newPlanDrawerScreen(t, 120, 40)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetProcessCount(1)
+	repaintPeerPanelScreen(r)
+	span := r.vpProcessesSpan
+	if span.row < 0 {
+		t.Fatalf("the fixture painted no ⚙ entry; rows: %#v", r.vpPainted)
+	}
+
+	// Beside the token: no panel.
+	state := &streamState{sessionID: "sess-a", session: session}
+	state.handleMouse(r, inputEvent{kind: inputEventMouseClick, mouseCol: 2, mouseRow: span.row})
+	if state.panel != nil {
+		t.Fatalf("a click beside the entry opened %+v", state.panel)
+	}
+
+	// On the token: the panel opens with the engine's full list, drawn.
+	state.handleMouse(r, inputEvent{kind: inputEventMouseClick, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if state.panel == nil || state.panel.kind != "processes" {
+		t.Fatalf("a click on the entry opened %+v, want the processes panel", state.panel)
+	}
+	if len(state.panel.processes) != 2 {
+		t.Fatalf("panel rows = %+v, want the engine's full list", state.panel.processes)
+	}
 }

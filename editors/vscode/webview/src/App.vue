@@ -96,6 +96,9 @@
           @click="processesOpen = true"
         >
           <SquareTerminal class="size-3.5" aria-hidden="true" />
+          <!-- The running count beside the icon (plan 654): the header says
+               work is still going even when the chat page is not on screen. -->
+          <span v-if="backgroundProcesses.length > 0" data-testid="header-processes-count">{{ backgroundProcesses.length }}</span>
         </button>
       </template>
     </header>
@@ -206,6 +209,7 @@
       :pill-invalid="pillInvalid"
       :runtime-status="runtimeStatus"
       :auto-continue="autoContinueForView('')"
+      :background-processes="backgroundProcesses"
       :held-peer="heldPeer"
       :todo-count-text="todoCountText"
       :todo-total="todoTotal"
@@ -234,6 +238,7 @@
       @peer-release="releaseHeldPeer"
       @peer-deny="denyHeldPeer"
       @peer-settled="settleHeldPeer"
+      @view-processes="processesOpen = true"
     />
     <!-- The subagents this conversation dispatched, beside the thread: one
          tab each, its own composer, its own queue. -->
@@ -497,6 +502,7 @@ const {
   subagents, subagentCallTasks, subagentNow, subagentPendingInput,
   sendToSubagent, recallSubagentInput, pauseSubagent, interruptSubagentToSend,
   loadSubagentBudget, heldPeers, answerPeerHeld, peerDirectory,
+  backgroundProcesses,
   sessionArtifacts, sessionOutputRate,
 } = stream
 

@@ -105,6 +105,19 @@ func (s *State) BackgroundProcesses() []ProcessInfo {
 	return out
 }
 
+// SetProcessChangeHook installs fn to run after a process starts or exits
+// (plan 654). fn runs outside the registry mutex and must not block or take
+// it; a nil fn removes the hook.
+func (s *State) SetProcessChangeHook(fn func()) {
+	if s == nil {
+		return
+	}
+	r := s.processRegistryFor()
+	r.mu.Lock()
+	r.onChange = fn
+	r.mu.Unlock()
+}
+
 // KillBackgroundProcess stops one process this State started on behalf of the
 // processes panel. It runs the one stop helper every stop entry point shares
 // (killProcessRecord): the exit wake is suppressed, the reason lands under the

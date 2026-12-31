@@ -1445,6 +1445,18 @@ func peerTreeFingerprint(peers []tool.WorkTreePeer) string {
 	return b.String()
 }
 
+// processesFingerprint is what a page would draw from the session's running
+// background processes: the rows marshalled in their stable start-time order.
+// Two reads that agree here are not news. An empty list marshals to a non-empty
+// fingerprint — the banner hiding is a change the page must hear (plan 654).
+func processesFingerprint(infos []tool.ProcessInfo) string {
+	data, err := json.Marshal(infos)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
 // ServeStdioChatSocket serves one chat socket carried on an app-server's stdio
 // channel. The parent/child pipe is local trust: no control-plane origin check,
 // no replica confinement, and no relay (a window's process registers as a
@@ -1596,6 +1608,26 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 	var peerTreeSid atomic.Value
 	peerTreeSid.Store("")
 	peerTreeLast := ""
+	// The chat page's background-process banner follows the same shape as the
+	// roster writer (plan 654): the registry's change hook only signals, and
+	// this socket's writer reads the session-scoped snapshot and writes the op
+	// when what the page would draw changed. Unlike the roster op it carries
+	// the rows, so the page applies them directly; the processes panel keeps
+	// its own REST read of the full environment list.
+	processesQ := event.New[struct{}]()
+	processesCh := processesQ.Start(notifCtx)
+	var unsubProcesses func()
+	if s.Env != nil {
+		unsubProcesses = s.Env.SubscribeProcessChanges(func() { processesQ.Push(struct{}{}) })
+	}
+	defer func() {
+		if unsubProcesses != nil {
+			unsubProcesses()
+		}
+	}()
+	var processesSid atomic.Value
+	processesSid.Store("")
+	processesLast := ""
 	var currentRunID string
 	var currentTraceID atomic.Value
 	currentTraceID.Store("")
@@ -1640,6 +1672,8 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 		// else it has been told (plan 466).
 		s.requestPeerRefresh()
 		peerTreeSid.Store(sid)
+		processesSid.Store(sid)
+		processesQ.Push(struct{}{})
 	}
 	doneCh := make(chan struct{})
 	defer close(doneCh)
@@ -1722,6 +1756,8 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 		boundRunEventSession = sid
 		runEventBinding.Add(1)
 		peerTreeSid.Store(sid)
+		processesSid.Store(sid)
+		processesQ.Push(struct{}{})
 		if s.RunRT == nil {
 			runEvtSub.Bind(sid)
 			s.requestPeerRefresh()
@@ -1886,6 +1922,29 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 			}
 			peerTreeLast = fingerprint
 			writeMsg(wsServerMsg{Op: "peer_tree_event", SessionID: sid})
+		}
+	}()
+
+	// The background-process writer (plan 654): a start or exit is read for
+	// the session this socket shows, and the page is told only when the rows
+	// changed. An empty list is news too — it is what hides the banner after
+	// the last process exits — so only a failed fingerprint is skipped.
+	go func() {
+		for range processesCh {
+			sid, _ := processesSid.Load().(string)
+			if sid == "" || s.Env == nil {
+				continue
+			}
+			infos := s.Env.SessionBackgroundProcesses(sid)
+			if infos == nil {
+				infos = []tool.ProcessInfo{}
+			}
+			fp := processesFingerprint(infos)
+			if fp == "" || fp == processesLast {
+				continue
+			}
+			processesLast = fp
+			writeMsg(wsServerMsg{Op: "processes_event", SessionID: sid, Data: map[string]any{"processes": infos}})
 		}
 	}()
 

@@ -436,3 +436,28 @@ func TestProcessesAPIStopReadsOneJSONDocumentWithinItsBudget(t *testing.T) {
 	require.Equal(t, "body_too_large", answer["error"])
 	require.Equal(t, "request body too large", answer["message"])
 }
+
+// F3 regression (plan 654): the bind snapshot carries the session's running
+// processes even with zero pending auto-continue plans — the processes field
+// is read before sessionBoundData's no-plans early return.
+func TestSessionBoundDataCarriesProcesses(t *testing.T) {
+	f := newProcessAPIFixture(t)
+	s := &Server{Env: f.env}
+	id := f.startProcess(f.env.Runner.Tools(), "sess-bound-proc", "sleep 30")
+	defer func() {
+		_, _ = f.env.KillBackgroundProcess(id, "test cleanup")
+	}()
+
+	data := s.sessionBoundData("sess-bound-proc", 0, 0, nil)
+	rows, ok := data["processes"].([]tool.ProcessInfo)
+	require.True(t, ok, "bind snapshot with no plans carries no processes: %#v", data)
+	require.Len(t, rows, 1)
+	require.Equal(t, id, rows[0].ID)
+	require.Equal(t, "sess-bound-proc", rows[0].SessionID)
+	require.True(t, rows[0].Running)
+
+	// Another conversation's bind never carries this session's processes.
+	other := s.sessionBoundData("sess-bound-other", 0, 0, nil)
+	_, has := other["processes"]
+	require.False(t, has, "another session's bind leaked processes: %#v", other)
+}

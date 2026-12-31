@@ -2135,3 +2135,43 @@ func TestProcessStartWithWaitReportingExitNeverWakes(t *testing.T) {
 		}
 	}
 }
+
+// The UI change hook (plan 654) fires once per start and once per observed
+// exit — including a suppressed exit (kill/teardown), which still flips
+// Running. It runs outside the registry mutex: the hook here takes the
+// running-only snapshot, which locks the registry again, so a hook invoked
+// under the lock would deadlock this test.
+func TestProcessChangeHookFiresOnStartAndExit(t *testing.T) {
+	st := NewState(t.TempDir())
+	calls := 0
+	st.SetProcessChangeHook(func() {
+		calls++
+		_ = st.BackgroundProcesses()
+	})
+	reg := st.processRegistryFor()
+	res := safety.CommandResult{ExitCode: 0}
+
+	rec := &processRecord{id: 1, handle: &safety.ProcessHandle{}, startedAt: time.Now(), settled: make(chan struct{})}
+	reg.addStarted(rec, false)
+	if calls != 1 {
+		t.Fatalf("hook calls after start = %d, want 1", calls)
+	}
+	if _, ok := reg.observeExit(rec, res, time.Now()); !ok {
+		t.Fatal("a plain start's exit was not queued")
+	}
+	if calls != 2 {
+		t.Fatalf("hook calls after exit = %d, want 2", calls)
+	}
+
+	// The kill path: suppress the wake first, then the watcher observes the
+	// exit. No note is handed over, but the UI still hears about it.
+	killed := &processRecord{id: 2, handle: &safety.ProcessHandle{}, startedAt: time.Now(), settled: make(chan struct{})}
+	reg.add(killed)
+	reg.suppressExit(killed)
+	if _, ok := reg.observeExit(killed, res, time.Now()); ok {
+		t.Fatal("a suppressed exit produced a wake note")
+	}
+	if calls != 3 {
+		t.Fatalf("hook calls after suppressed exit = %d, want 3", calls)
+	}
+}

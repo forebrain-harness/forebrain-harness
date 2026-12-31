@@ -172,7 +172,14 @@ type Deps struct {
 	// through the owner's Deps, and the runner pool copies it into every
 	// project runner.
 	ProcessExitNote func(tool.ProcessExitInfo)
-	MemoryStore     *memory.Store
+	// ProcessChangeHook is the UI change-notification port (plan 654): the
+	// composition root installs it and loadLocked wires it onto the tool
+	// state at creation, so every successful Load — including the recovery
+	// Load after a first run with no model — carries it. Nil when this
+	// runtime has no surface watching processes. The runner pool and tenant
+	// deps copy it like ProcessExitNote.
+	ProcessChangeHook func()
+	MemoryStore       *memory.Store
 	// appCfg holds the live configuration root. It is published by config
 	// applications (Runner.LoadConfig under mu.load, Environment.AdoptConfig
 	// under the environment's reloadMu) while surfaces on other goroutines
@@ -1221,6 +1228,13 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	allowedRoots := tool.DefaultAllowedRootsForWorkspace(r.ProjectRoot, r.workspaceRoot())
 	if r.tools == nil {
 		r.tools = tool.NewState(allowedRoots...)
+	}
+	// The UI change hook is (re)installed on every successful Load, not just
+	// the one that creates the state: a first Load with no model configured
+	// returns before this point, and the recovery Load that follows must wire
+	// the port onto the state it creates then (plan 654).
+	if r.Deps != nil && r.Deps.ProcessChangeHook != nil {
+		r.tools.SetProcessChangeHook(r.Deps.ProcessChangeHook)
 	}
 	activeWorkspace := r.workspaceRoot()
 	// Sibling boundaries belong to THIS runner's tenant, not to whichever

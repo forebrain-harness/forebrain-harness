@@ -4374,6 +4374,25 @@ func (s *ChatSession) PanelProcesses() ([]tool.ProcessInfo, error) {
 	return s.Env.ListBackgroundProcesses(), nil
 }
 
+// SubscribeProcessChanges adapts the environment's process-change subscription
+// to the watcher's channel shape (plan 654, mirroring SubscribePeerTree): a
+// cap-1 channel coalesces a burst of starts/exits into one re-read. A session
+// with no environment answers a channel that never fires.
+func (s *ChatSession) SubscribeProcessChanges(_ context.Context) (<-chan struct{}, func()) {
+	silent := make(chan struct{})
+	if s == nil || s.Env == nil {
+		return silent, func() {}
+	}
+	notify := make(chan struct{}, 1)
+	cancel := s.Env.SubscribeProcessChanges(func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	})
+	return notify, cancel
+}
+
 // PanelStopProcess stops one background process by id through the engine's one
 // stop helper: the exit wake is suppressed, the process group killed, and the
 // wait bounded. The answer is the engine's snapshot — running:false is the only

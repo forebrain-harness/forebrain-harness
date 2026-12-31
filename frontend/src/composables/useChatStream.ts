@@ -2481,7 +2481,7 @@ export function emptyContextRuntimeSignals(): ContextRuntimeSignals {
   return { compactVersion: 0, budgetVersion: 0, activeRunId: undefined }
 }
 
-import { getErrorMessage, forebrainApi, GatewayHttpError, openForebrainChatSocket, type ChatAttachmentRecord, type ChatMessageRecord, type ModelCatalogListing, type RunInputResponse, type SessionContextDebug, type PeerAgentRow, type PeerFileRow, type PeerHeldRow } from '@/lib/api'
+import { getErrorMessage, forebrainApi, GatewayHttpError, openForebrainChatSocket, type ChatAttachmentRecord, type ChatMessageRecord, type ModelCatalogListing, type RunInputResponse, type SessionContextDebug, type PeerAgentRow, type PeerFileRow, type PeerHeldRow, type ProcessRecord } from '@/lib/api'
 
 /**
  * The drawer's own view of the machine (plan 200 §3): the files being edited
@@ -2511,6 +2511,7 @@ import {
   parseForebrainGatewayServerHello,
   parseForebrainMcpStatusMessage,
   parseForebrainPeerTreeMessage,
+  parseForebrainProcessesMessage,
   parseForebrainRunEventMessage,
   parseForebrainSessionBoundMessage,
   compactionFromHistoryRow,
@@ -3391,6 +3392,10 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
   // not history, so a page that binds after they changed is told them the same
   // way it is told a pending continuation.
   const heldPeers = ref<PeerHeldRow[]>([])
+  // The conversation's running background processes (plan 654): live state
+  // the bind snapshot restores and every processes_event updates, so the chat
+  // page keeps saying work is still running after the turn itself ended.
+  const backgroundProcesses = ref<ProcessRecord[]>([])
   const peerDirectory = ref<PeerDirectoryView>({ files: [], sameTree: [], other: [], otherTotal: 0 })
   const peerDirectoryPage = ref(1)
   const peerDirectoryLoading = ref(false)
@@ -4277,6 +4282,16 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
   }
 
   /**
+   * applyBoundProcesses restores the chat page's background-process banner on
+   * a fresh bind (plan 654): the snapshot is the only place a reload learns
+   * processes that started before it bound. No processes in the snapshot means
+   * none running — the banner hides.
+   */
+  function applyBoundProcesses(bound: { processes?: ProcessRecord[] }) {
+    backgroundProcesses.value = Array.isArray(bound.processes) ? bound.processes : []
+  }
+
+  /**
    * applyPeerHeldEvent tracks one held message's life: the engine announces it
    * when it is held and tells every page when the person's answer — or an
    * expiry — settled it. A held message is live state, so the same high-water
@@ -4615,6 +4630,9 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
             // The held peer messages are live state too, and a page that binds
             // after one arrived has no other way to learn it (plan 200 §3).
             applyBoundPeerHeld(bound)
+            // The running background processes are live state of the same kind:
+            // a page that binds while they run is told them here (plan 654).
+            applyBoundProcesses(bound)
             // One bind of this conversation's observation socket: the first
             // attach, or a reconnect. A page driving itself from the frames
             // this socket carries counts them to tell the two apart — the
@@ -4639,6 +4657,15 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
             // that shows them reads again (plan 466).
             if (peerTreeLive && peerTreeMsg.sessionId === String(sessionId.value ?? '').trim()) {
               void refreshPeerDirectory()
+            }
+            return
+          }
+          const processesMsg = parseForebrainProcessesMessage(raw)
+          if (processesMsg) {
+            // The rows are this conversation's running processes; a socket that
+            // has since moved on does not apply them (plan 654).
+            if (processesMsg.sessionId === String(sessionId.value ?? '').trim()) {
+              backgroundProcesses.value = processesMsg.processes
             }
             return
           }
@@ -4731,6 +4758,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
 	  paidTierOffer.value = null
 	  subagentAutoContinue.value = {}
 	  heldPeers.value = []
+	  backgroundProcesses.value = []
 	  peerDirectory.value = { files: [], sameTree: [], other: [], otherTotal: 0 }
 	  peerDirectoryPage.value = 1
 	  lspRecommendation.value = null
@@ -7268,6 +7296,15 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
               }
               return
             }
+            const processesMsg = parseForebrainProcessesMessage(rawMsg)
+            if (processesMsg) {
+              // A start or exit while this socket's turn runs: the banner
+              // follows the rows for the conversation it shows (plan 654).
+              if (processesMsg.sessionId === String(sessionId.value ?? '').trim()) {
+                backgroundProcesses.value = processesMsg.processes
+              }
+              return
+            }
             const runEvent = parseForebrainRunEventMessage(rawMsg)
             if (runEvent) {
 			  if (!isSupportedForebrainRunEventSchema(runEvent.schemaVersion)) {
@@ -7879,6 +7916,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
     acceptSuggestion,
     dismissSuggestion,
     heldPeers,
+    backgroundProcesses,
     peerDirectory,
     peerDirectoryPage,
     peerDirectoryLoading,

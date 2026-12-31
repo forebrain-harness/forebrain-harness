@@ -68,6 +68,11 @@ var wsOutboundOps = map[string]struct{}{
 	// is measured once per run and stored on fb_runs; the socket op only shows
 	// it while the run is going, so it must never enter the session log.
 	"first_token": {},
+	// processes_event is the chat page's live view of the conversation's
+	// running background processes (plan 654): a start or exit changes what
+	// the banner draws right now, and a resumed session reads the bind
+	// snapshot instead of replaying stale counts.
+	"processes_event": {},
 }
 
 var wsOpsRequireRequestID = map[string]struct{}{

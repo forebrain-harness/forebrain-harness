@@ -4,6 +4,7 @@ import { effectScope, nextTick } from 'vue'
 import { setLocale, t } from '@/locales'
 import { headerLine } from '@/locales/toolHeader'
 import { toCamelCase } from '@/lib/case'
+import { parseForebrainSessionBoundMessage } from '@/lib/forebrainGatewayRuntime'
 import { formatToolDurationMs } from '@/lib/duration'
 import { artifactsOfPresentFiles, planArtifactOf } from '@/lib/artifacts'
 import { forebrainApi, GatewayHttpError } from '@/lib/api'
@@ -9265,6 +9266,102 @@ describe('session output rate (session_rate_updated)', () => {
     } finally {
       stream.dispose()
       restore()
+    }
+  })
+})
+
+/**
+ * The conversation's running background processes are live state of the same
+ * kind as a held peer message (plan 654): the binding's snapshot restores them
+ * through the real parser — snake_case rows included — every processes_event
+ * for this session updates them, and an empty list hides the banner.
+ */
+describe('background processes banner state', () => {
+  beforeAll(() => setLocale('en'))
+  afterAll(() => setLocale('en'))
+
+  function processRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 7,
+      pid: 4242,
+      command: 'npm run dev',
+      work_dir: '/work/app',
+      session: 's1',
+      log: '/state/process/7.log',
+      running: true,
+      started_ms: 1_700_000_000_000,
+      exit_code: 0,
+      exit_signal: 0,
+      log_bytes: 2048,
+      ...overrides,
+    }
+  }
+
+  it('restores the bind snapshot, follows live events for this session only, and hides on empty', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([]),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+        sessionId: 's1', nextCursor: 0, highWater: 0, hasMore: false, schemaVersion: 1, events: [],
+      } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+      vi.spyOn(forebrainApi, 'peersDirectory').mockResolvedValue({
+        held: [], files: [], sameTree: [], other: [], otherTotal: 0,
+      }),
+    ]
+    try {
+      const stream = useChatStream()
+      stream.switchToSession('s1')
+      await vi.waitFor(() => expect(stream.historyLoading.value).toBe(false))
+      const observer = FakeChatWebSocket.instances[0]!
+      observer.open()
+
+      // F2: the bind frame carries snake_case rows with no auto-continues at
+      // all, and the real parser must project them — a parser that only reads
+      // its named fields would drop them and the banner would vanish on every
+      // reload.
+      const boundFrame = {
+        op: 'session_bound',
+        session_id: 's1',
+        data: { cursor: 0, high_water: 5, processes: [processRow()] },
+      }
+      const parsed = parseForebrainSessionBoundMessage(boundFrame)
+      expect(parsed?.processes).toHaveLength(1)
+      expect(parsed?.processes?.[0]).toMatchObject({ id: 7, workDir: '/work/app', startedMs: 1_700_000_000_000, session: 's1' })
+      observer.message(boundFrame)
+      expect(stream.backgroundProcesses.value).toHaveLength(1)
+      expect(stream.backgroundProcesses.value[0]).toMatchObject({ id: 7, command: 'npm run dev', running: true, logBytes: 2048 })
+
+      // A live event for this session replaces the rows.
+      observer.message({
+        op: 'processes_event',
+        session_id: 's1',
+        data: { processes: [processRow(), processRow({ id: 8, pid: 4243, command: 'sleep 30' })] },
+      })
+      expect(stream.backgroundProcesses.value.map((row) => row.id)).toEqual([7, 8])
+
+      // Another conversation's event never touches this page's banner.
+      observer.message({ op: 'processes_event', session_id: 'other-session', data: { processes: [] } })
+      expect(stream.backgroundProcesses.value).toHaveLength(2)
+
+      // The empty list is what hides the banner after the last exit.
+      observer.message({ op: 'processes_event', session_id: 's1', data: { processes: [] } })
+      expect(stream.backgroundProcesses.value).toHaveLength(0)
+
+      // A reconnect's bind restores the snapshot again (the reload path).
+      observer.message(boundFrame)
+      expect(stream.backgroundProcesses.value).toHaveLength(1)
+
+      // Entering another conversation clears the banner before its own bind.
+      stream.switchToSession('s2')
+      expect(stream.backgroundProcesses.value).toHaveLength(0)
+      stream.dispose()
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
     }
   })
 })

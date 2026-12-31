@@ -1978,6 +1978,16 @@ func (s *Server) sessionBoundData(sessionID string, cursor, highWater int64, pla
 	if held := s.peerHeldRows(sessionID); len(held) > 0 {
 		data["peer_held"] = held
 	}
+	// The conversation's running background processes are live state of the
+	// same kind (plan 654): a page that binds while they run must be told, or
+	// the banner only appears on the next start/exit. Read before the
+	// no-continuations early return below, so a bind with no pending plans
+	// still carries them.
+	if s.Env != nil {
+		if p := s.Env.SessionBackgroundProcesses(sessionID); len(p) > 0 {
+			data["processes"] = p
+		}
+	}
 	if len(plans) == 0 {
 		return data
 	}

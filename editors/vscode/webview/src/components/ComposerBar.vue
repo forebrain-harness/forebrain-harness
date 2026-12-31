@@ -22,6 +22,9 @@
     <!-- A spent usage limit the runtime will clear on its own: the wait is
          said, and typing in the composer cancels it. -->
     <AutoContinueBanner :state="autoContinue" @cancel="emit('escape')" />
+    <!-- The conversation's background processes still running (plan 654):
+         the same notice the web chat draws, opening the processes page. -->
+    <BackgroundProcessesBanner :processes="backgroundProcesses" @view="emit('view-processes')" />
     <div class="wv-composer-relative">
       <PendingInputQueuePopover
         :preview="pendingInputPreview"
@@ -172,10 +175,11 @@ import {
   type RuntimeStatus,
 } from '@/composables/useChatStream'
 import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
+import BackgroundProcessesBanner from '@/components/chat/BackgroundProcessesBanner.vue'
 import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
 import PeerHeldBanner from '@/components/chat/PeerHeldBanner.vue'
 import PeerTreeChip from '@/components/chat/PeerTreeChip.vue'
-import type { PeerHeldRow } from '@/lib/api'
+import type { PeerHeldRow, ProcessRecord } from '@/lib/api'
 import type { AutoContinueState } from '@/lib/autoContinue'
 import ContextRing from '@/components/chat/ContextRing.vue'
 import SessionRateReadout from '@/components/chat/SessionRateReadout.vue'
@@ -224,6 +228,8 @@ const props = withDefaults(defineProps<{
   runtimeStatus: RuntimeStatus
   /** The usage-limit continuation the composer's typing cancels. */
   autoContinue?: AutoContinueState | null
+  /** The conversation's running background processes (plan 654). */
+  backgroundProcesses?: ProcessRecord[]
   /** The oldest peer letter waiting to be released, if one is. */
   heldPeer?: PeerHeldRow | null
   /** The session's todo chip: the counts and the unacknowledged updates. */
@@ -237,6 +243,7 @@ const props = withDefaults(defineProps<{
   sideQuestions?: boolean
 }>(), {
   autoContinue: null,
+  backgroundProcesses: () => [],
   heldPeer: null,
   todoCountText: '0/0',
   todoTotal: 0,
@@ -270,6 +277,8 @@ const emit = defineEmits<{
   (e: 'peer-release', held: PeerHeldRow): void
   (e: 'peer-deny', held: PeerHeldRow): void
   (e: 'peer-settled', held: PeerHeldRow): void
+  /** The background-process banner's View button: the processes page. */
+  (e: 'view-processes'): void
 }>()
 
 const promptRef = ref<InstanceType<typeof ForebrainPromptTextarea> | null>(null)

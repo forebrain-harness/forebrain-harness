@@ -2511,6 +2511,14 @@ type PeerTreeCountMsg struct {
 	Peers []tool.WorkTreePeer
 }
 
+// ProcessCountMsg tells the event loop which background processes this harness
+// process has running — the footer's ⚙ count is this conversation's share of
+// them, and the /processes panel keeps the whole list (plan 654). It arrives
+// once at start and again whenever a process starts or exits.
+type ProcessCountMsg struct {
+	Infos []tool.ProcessInfo
+}
+
 // wakeForPeer is the engine's port into this surface for a peer message that
 // needs a turn of its own. The turn is not run here: it is handed to the event
 // loop, exactly as a continuation after a usage limit is. A terminal with no
@@ -3293,6 +3301,97 @@ func watchPeerTreeCount(ctx context.Context, session Session, queue *event.Queue
 	var cancel func()
 	if live {
 		notify, cancel = changes.SubscribePeerTree(ctx)
+		defer cancel()
+	}
+	push()
+	if !live {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-notify:
+			push()
+		}
+	}
+}
+
+// sessionRunningProcessCount is the footer's ⚙ figure: the running processes
+// that belong to this conversation. A subagent's processes carry the parent
+// conversation's session id, so they count here too; another conversation's
+// processes never do.
+func sessionRunningProcessCount(infos []tool.ProcessInfo, sessionID string) int {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return 0
+	}
+	n := 0
+	for _, info := range infos {
+		if info.Running && info.SessionID == sid {
+			n++
+		}
+	}
+	return n
+}
+
+// handleProcessCountNotification applies the engine's process snapshot to the
+// footer's session-scoped count, reporting false for any other message. The
+// /processes panel lists the whole environment, not this conversation's share:
+// a change re-reads its rows in place and never closes it (plan 654).
+func handleProcessCountNotification(renderer *Renderer, state *streamState, m any) bool {
+	msg, ok := m.(ProcessCountMsg)
+	if !ok {
+		return false
+	}
+	if renderer == nil {
+		return true
+	}
+	if state != nil {
+		state.processInfos = msg.Infos
+		renderer.SetProcessCount(sessionRunningProcessCount(msg.Infos, state.sessionID))
+		if state.panel != nil && state.panel.kind == "processes" {
+			state.panel.refreshProcesses()
+		}
+	} else {
+		renderer.SetProcessCount(0)
+	}
+	if state != nil && state.panel != nil {
+		drawUIPanel(renderer, state)
+		return true
+	}
+	renderComposerWithState(renderer, state)
+	return true
+}
+
+// processChangeSource is the optional half of Session that says when a
+// background process of this harness process started or exited. The snapshot
+// is read off the main loop; only its result is applied there.
+type processChangeSource interface {
+	SubscribeProcessChanges(ctx context.Context) (<-chan struct{}, func())
+}
+
+// watchProcessCount keeps the footer's ⚙ count current until ctx ends: the
+// engine's snapshot is read once, then again whenever a process starts or
+// exits (plan 654, mirroring watchPeerTreeCount). The change source is taken
+// before the first read so a start landing between the two is not missed.
+func watchProcessCount(ctx context.Context, session Session, queue *event.Queue[any]) {
+	ps, ok := session.(processPanelSession)
+	if !ok || queue == nil {
+		return
+	}
+	push := func() {
+		infos, err := ps.PanelProcesses()
+		if err != nil {
+			return
+		}
+		queue.Push(ProcessCountMsg{Infos: infos})
+	}
+	changes, live := session.(processChangeSource)
+	var notify <-chan struct{}
+	var cancel func()
+	if live {
+		notify, cancel = changes.SubscribeProcessChanges(ctx)
 		defer cancel()
 	}
 	push()

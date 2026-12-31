@@ -10,6 +10,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -72,6 +73,77 @@ func (env *Environment) ListBackgroundProcesses() []tool.ProcessInfo {
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+// processChangeListener is one subscriber to background-process changes
+// (plan 654). It is a pointer so cancelling can find its own registration:
+// two closures are never equal.
+type processChangeListener struct {
+	fn func()
+}
+
+// SubscribeProcessChanges calls fn whenever a background process of this
+// harness process starts or exits (plan 654). fn runs on the goroutine that
+// changed the registry: it must not block and must not take the tool
+// registry's lock. cancel removes it. Mirrors SubscribePeerTree.
+func (env *Environment) SubscribeProcessChanges(fn func()) (cancel func()) {
+	if env == nil || fn == nil {
+		return func() {}
+	}
+	listener := &processChangeListener{fn: fn}
+	env.processChangeMu.Lock()
+	env.processChangeListeners = append(env.processChangeListeners, listener)
+	env.processChangeMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			env.processChangeMu.Lock()
+			defer env.processChangeMu.Unlock()
+			kept := env.processChangeListeners[:0]
+			for _, entry := range env.processChangeListeners {
+				if entry != listener {
+					kept = append(kept, entry)
+				}
+			}
+			env.processChangeListeners = kept
+		})
+	}
+}
+
+// notifyProcessChanged is what the tool registry's change hook calls: a copy
+// of the listeners under the change lock, each called outside it — a listener
+// may take a process snapshot, which locks the registry that called us.
+func (env *Environment) notifyProcessChanged() {
+	if env == nil {
+		return
+	}
+	env.processChangeMu.Lock()
+	listeners := make([]func(), 0, len(env.processChangeListeners))
+	for _, entry := range env.processChangeListeners {
+		listeners = append(listeners, entry.fn)
+	}
+	env.processChangeMu.Unlock()
+	for _, fn := range listeners {
+		fn()
+	}
+}
+
+// SessionBackgroundProcesses is the chat surface's session-scoped snapshot
+// (plan 654): the running processes that belong to one conversation. A
+// subagent's processes carry its parent conversation's session id, so the
+// filter covers them too. An empty session id answers nothing.
+func (env *Environment) SessionBackgroundProcesses(sessionID string) []tool.ProcessInfo {
+	sid := strings.TrimSpace(sessionID)
+	if env == nil || sid == "" {
+		return nil
+	}
+	var out []tool.ProcessInfo
+	for _, info := range env.ListBackgroundProcesses() {
+		if info.SessionID == sid {
+			out = append(out, info)
+		}
+	}
 	return out
 }
 

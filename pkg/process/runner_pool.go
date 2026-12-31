@@ -1168,14 +1168,15 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 			res := ResolveSessionMCP(env.Root, agentWorkspace, agents, agentName, launch)
 			return run.MCPServersResolution{Servers: res.Servers, Disabled: res.Disabled}, nil
 		},
-		LaunchProject:   launch,
-		MemoryStore:     t.MemoryStore,
-		SessionStore:    t.SessionStore,
-		RunRT:           baseDeps.RunRT,
-		ProcessExitNote: baseDeps.ProcessExitNote,
-		PeerDisplay:     baseDeps.PeerDisplay,
-		Browser:         baseDeps.Browser,
-		CodeIntelTool:   lspOpts.ToolRegistered,
+		LaunchProject:     launch,
+		MemoryStore:       t.MemoryStore,
+		SessionStore:      t.SessionStore,
+		RunRT:             baseDeps.RunRT,
+		ProcessExitNote:   baseDeps.ProcessExitNote,
+		ProcessChangeHook: baseDeps.ProcessChangeHook,
+		PeerDisplay:       baseDeps.PeerDisplay,
+		Browser:           baseDeps.Browser,
+		CodeIntelTool:     lspOpts.ToolRegistered,
 	}
 	deps.SetConfig(effectiveFor(env.RawConfigValue(), cfgLaunch))
 	if entry.lsp != nil {

@@ -300,6 +300,10 @@ func Run(ctx context.Context, opts Options) error {
 		// conversation's recall view again for the footer and an open overlay,
 		// now that the replay no longer competes for the loop or the store.
 		requestMemoryRecallRead(renderer, &state)
+		// The ⚙ count is this conversation's share of the last snapshot: a
+		// replay that brought another session on screen recomputes it at once
+		// rather than waiting for the next start/exit (plan 654).
+		renderer.SetProcessCount(sessionRunningProcessCount(state.processInfos, state.sessionID))
 	}
 	var turnWorkedStatus string
 
@@ -331,6 +335,10 @@ func Run(ctx context.Context, opts Options) error {
 	// replacing plan 199 §3.5's clock). The walk happens off the main loop and
 	// only its result is applied there.
 	go watchPeerTreeCount(ctx, opts.Session, notifyQ)
+	// The footer's ⚙ count is told the same way: the registry's change hook
+	// says when a process started or exited, and the snapshot is read off the
+	// main loop (plan 654).
+	go watchProcessCount(ctx, opts.Session, notifyQ)
 	// The MCP startup line, which is driven by status messages but has to keep
 	// its own clock: the snapshot only changes when a server does, and a line
 	// that says "0s" for the thirty seconds a server takes to answer is worse
@@ -421,6 +429,9 @@ func Run(ctx context.Context, opts Options) error {
 		if handlePeerTreeCountNotification(renderer, &state, m) {
 			return
 		}
+		if handleProcessCountNotification(renderer, &state, m) {
+			return
+		}
 		if handleAutoContinueNotification(renderer, &state, m) {
 			return
 		}
@@ -462,6 +473,10 @@ func Run(ctx context.Context, opts Options) error {
 			// ends, so the footer's entry and an open recall overlay are read
 			// again from here, off the loop (plan 629).
 			requestMemoryRecallRead(renderer, &state)
+			// The turn ended, but the conversation's background processes did
+			// not: say so once, or the reader takes the ended turn for the
+			// whole task being done (plan 654).
+			renderTurnEndedProcessesNotice(renderer, &state)
 			rosterChanged = true
 		case SubagentSpawnedMsg:
 			state.refreshAgentRoster(&reducer)
@@ -2108,6 +2123,10 @@ type streamState struct {
 	// this conversation's directory tree — what the footer's ⇄ counts and what
 	// the panel it opens lists, so the two cannot disagree (plan 466).
 	peerTree []tool.WorkTreePeer
+	// processInfos is the engine's last process snapshot: every running
+	// background process of this harness process. The footer's ⚙ counts this
+	// conversation's share of it; the /processes panel lists all of it (plan 654).
+	processInfos []tool.ProcessInfo
 	// panel is the interactive slash panel (/status, /mcp) owned by this
 	// loop. It is composer state, not a modal: keys arrive through the same
 	// event stream, notifications keep flowing, and the transcript keeps
@@ -2500,6 +2519,9 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 	// blocking work (runtime bind, screen reset) is done (plan 629). A replay
 	// that follows drops this read and asks for its own when it has drawn.
 	requestMemoryRecallRead(renderer, state)
+	// The ⚙ count follows the conversation now on screen: the last snapshot's
+	// share for this session, not the one the previous view counted (plan 654).
+	renderer.SetProcessCount(sessionRunningProcessCount(state.processInfos, state.sessionID))
 	// The conversation just brought on screen may owe the person an approval its
 	// turn could not ask while it was off screen (plan 522 B2/B3): the same
 	// surface approval loop a turn runs re-asks it here. Nothing is asked when
@@ -3098,6 +3120,15 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 		// The footer's read-only memories entry opens the recall overlay the
 		// same way (plan 585).
 		openMemoryRecallPanel(renderer, s)
+		return
+	}
+	if s != nil && click.processes {
+		// The footer's ⚙ N opens the /processes panel the same way the slash
+		// command does: openProcessesPanel builds it without drawing, so the
+		// draw happens here (plan 654).
+		if openProcessesPanel(s) {
+			drawUIPanel(renderer, s)
+		}
 		return
 	}
 	if s != nil && renderer.ActiveView() != before {
@@ -7364,6 +7395,21 @@ func openProcessesPanel(state *streamState) bool {
 		sessionID: state.sessionID, top: true, notice: map[string]string{},
 	}
 	return true
+}
+
+// renderTurnEndedProcessesNotice appends the one status line that says the
+// turn ended while the conversation's background processes did not (plan 654).
+// Nothing when the count is zero: an ended turn with no background work is the
+// ordinary case, not a fact worth a line.
+func renderTurnEndedProcessesNotice(renderer *Renderer, state *streamState) {
+	if renderer == nil || state == nil {
+		return
+	}
+	n := sessionRunningProcessCount(state.processInfos, state.sessionID)
+	if n < 1 {
+		return
+	}
+	renderer.RenderFrame(Frame{Kind: FrameStatus, Title: fmt.Sprintf("Turn ended — %d background processes still running (/processes to view)", n), Final: true})
 }
 
 // closeUIPanel tears the panel down and hands the composer block back:

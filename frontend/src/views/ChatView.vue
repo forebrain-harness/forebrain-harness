@@ -317,6 +317,10 @@
               <AlertDescription class="whitespace-pre-line">{{ composerNoticeDetail }}</AlertDescription>
             </Alert>
             <AutoContinueBanner :state="autoContinueForView('')" @cancel="cancelAutoContinue('')" />
+            <!-- The conversation's background processes still running after the
+                 turn ended (plan 654): a notice with the one button that opens
+                 the same panel the navigation offers. -->
+            <BackgroundProcessesBanner :processes="backgroundProcesses" @view="processesModalOpen = true" />
             <!-- A side question (/btw, plan 542) and its answer: above the
                  composer, never in the thread, the way the terminal draws it. -->
             <BtwPanel :store="sideQuestions" />
@@ -660,6 +664,12 @@
         @confirm="confirmAttach"
         @cancel="closeAttach"
       />
+      <!-- The processes panel the banner's View button opens (plan 654): the
+           same self-contained panel the /processes page mounts, in a modal so
+           the conversation stays on screen behind it. -->
+      <ForebrainModal :open="processesModalOpen" :title="t('nav.processes')" size="xl" @close="processesModalOpen = false">
+        <ProcessesPanel />
+      </ForebrainModal>
     </div>
   </div>
 </template>
@@ -722,6 +732,9 @@ import ChatWorkbench from '@/components/chat/ChatWorkbench.vue'
 import ArtifactPreview from '@/components/chat/ArtifactPreview.vue'
 import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
+import BackgroundProcessesBanner from '@/components/chat/BackgroundProcessesBanner.vue'
+import ForebrainModal from '@/components/common/ForebrainModal.vue'
+import ProcessesPanel from '@/components/processes/ProcessesPanel.vue'
 import BtwPanel from '@/components/chat/BtwPanel.vue'
 import PaidTierBanner from '@/components/chat/PaidTierBanner.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
@@ -995,6 +1008,9 @@ const attachProject = ref<{ id: string; name: string } | null>(null)
 /** The project's last attach directory the dialog opens on ('' is the root). */
 const attachDir = ref('')
 const attachOpen = ref(false)
+/** The processes panel the background-process banner's View button opens
+ *  (plan 654): a modal over the conversation, not a navigation away. */
+const processesModalOpen = ref(false)
 /** Which composer the files being saved belong to: a subagent's tab, or the
  *  conversation's own when empty. */
 const attachTarget = ref('')
@@ -1518,6 +1534,7 @@ const {
   acceptSuggestion,
   dismissSuggestion,
   heldPeers,
+  backgroundProcesses,
   peerDirectory,
   peerDirectoryPage,
   refreshPeerDirectory,

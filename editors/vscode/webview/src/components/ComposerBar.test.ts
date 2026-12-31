@@ -514,3 +514,37 @@ describe('the webview composer memory recall chip (plan 586)', () => {
     wrapper.unmount()
   })
 })
+
+describe('the webview composer background-process banner (plan 654)', () => {
+  beforeEach(() => {
+    setLocale('zh')
+    vi.spyOn(forebrainApi, 'chatSessionMemories').mockRejectedValue(new Error('unavailable'))
+  })
+
+  afterEach(() => {
+    setForebrainHttpAdapter(null)
+    vi.restoreAllMocks()
+  })
+
+  const runningRow = {
+    id: 7, pid: 4711, command: 'npm run dev', workDir: '/ws/repo', session: 's-9',
+    log: '/state/process/7.log', running: true, startedMs: 1700000000000,
+    exitCode: 0, exitSignal: 0, logBytes: 2048,
+  }
+
+  it('draws the banner from the prop and emits view-processes on View', async () => {
+    const wrapper = bar({ backgroundProcesses: [runningRow] } as never)
+    const banner = wrapper.find('[data-testid="background-processes-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('1 个后台进程仍在运行')
+    await wrapper.get('[data-testid="background-processes-view"]').trigger('click')
+    expect(wrapper.emitted('view-processes')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('draws no banner when no process is running', () => {
+    const wrapper = bar()
+    expect(wrapper.find('[data-testid="background-processes-banner"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

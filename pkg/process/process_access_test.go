@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,5 +226,157 @@ func TestKillBackgroundProcessFromThePanelNeverWakesTheConversation(t *testing.T
 	}
 	if got := h.env.ListBackgroundProcesses(); len(got) != 0 {
 		t.Fatalf("stopped process still listed: %+v", got)
+	}
+}
+
+// The change subscription (plan 654) hears every start and exit, and a
+// cancelled listener hears nothing more — while a live one still does.
+func TestSubscribeProcessChangesNotifiesAndCancels(t *testing.T) {
+	h := newProcessPanelHarness(t)
+	var calls, live atomic.Int32
+	cancel := h.env.SubscribeProcessChanges(func() { calls.Add(1) })
+	cancelLive := h.env.SubscribeProcessChanges(func() { live.Add(1) })
+	defer cancelLive()
+
+	id := h.start(h.env.Runner.Tools(), "sess-subscribe", "sleep 30")
+	if calls.Load() < 1 || live.Load() < 1 {
+		t.Fatalf("start did not notify subscribers: calls=%d live=%d", calls.Load(), live.Load())
+	}
+	cancel()
+	cancel() // cancelling twice is a no-op
+	beforeCalls, beforeLive := calls.Load(), live.Load()
+	if _, err := h.env.KillBackgroundProcess(id, "test cleanup"); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	// The watcher observes the exit on its own goroutine: wait for the live
+	// listener to hear it, then pin that the cancelled one stayed silent.
+	deadline := time.Now().Add(3 * time.Second)
+	for live.Load() == beforeLive && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if live.Load() == beforeLive {
+		t.Fatal("the exit never reached the live subscriber")
+	}
+	if calls.Load() != beforeCalls {
+		t.Fatalf("cancelled listener was notified: calls=%d, want %d", calls.Load(), beforeCalls)
+	}
+
+	var nilEnv *Environment
+	nilCancel := nilEnv.SubscribeProcessChanges(func() {})
+	nilCancel()
+}
+
+// The chat surface's snapshot is session-scoped: a subagent's processes carry
+// the parent conversation's session id (pkg/run/subagent.go), so they belong
+// to the parent's view; another conversation's processes never leak in, and
+// an empty session id answers nothing.
+func TestSessionBackgroundProcessesFiltersBySession(t *testing.T) {
+	h := newProcessPanelHarness(t)
+	st := h.env.Runner.Tools()
+	mainID := h.start(st, "sess-filter-a", "sleep 30")
+	// A subagent rides its conversation's runner and starts under the parent
+	// conversation's session id — the same state, the same session.
+	subID := h.start(st, "sess-filter-a", "sleep 31")
+	otherID := h.start(st, "sess-filter-b", "sleep 32")
+	defer func() {
+		for _, id := range []int{mainID, subID, otherID} {
+			if _, err := h.env.KillBackgroundProcess(id, "test cleanup"); err != nil {
+				t.Errorf("kill %d: %v", id, err)
+			}
+		}
+	}()
+
+	got := h.env.SessionBackgroundProcesses("sess-filter-a")
+	if len(got) != 2 {
+		t.Fatalf("session snapshot = %+v, want the parent's and the subagent's processes", got)
+	}
+	ids := map[int]bool{}
+	for _, info := range got {
+		ids[info.ID] = true
+		if info.SessionID != "sess-filter-a" || !info.Running {
+			t.Fatalf("session snapshot row = %+v", info)
+		}
+	}
+	if !ids[mainID] || !ids[subID] {
+		t.Fatalf("session snapshot ids = %v, want %d and %d", ids, mainID, subID)
+	}
+	if trimmed := h.env.SessionBackgroundProcesses("  sess-filter-a  "); len(trimmed) != 2 {
+		t.Fatalf("trimmed session id snapshot = %+v, want the same two rows", trimmed)
+	}
+	other := h.env.SessionBackgroundProcesses("sess-filter-b")
+	if len(other) != 1 || other[0].ID != otherID {
+		t.Fatalf("other session snapshot = %+v, want only %d", other, otherID)
+	}
+	if got := h.env.SessionBackgroundProcesses(""); got != nil {
+		t.Fatalf("empty session id snapshot = %+v, want nil", got)
+	}
+	if got := h.env.SessionBackgroundProcesses("sess-unknown"); len(got) != 0 {
+		t.Fatalf("unknown session snapshot = %+v, want empty", got)
+	}
+	var nilEnv *Environment
+	if got := nilEnv.SessionBackgroundProcesses("sess-filter-a"); got != nil {
+		t.Fatalf("nil Environment session snapshot = %+v, want nil", got)
+	}
+}
+
+// F1 regression (plan 654): a first Load with no model configured returns
+// before the tool state exists, and Open tolerates that. The hook must be
+// wired at the tools creation point inside loadLocked, so the recovery Load
+// after a model is added carries it — a hook installed only at composition
+// time would silently never fire on this path.
+func TestProcessChangeHookSurvivesLateLoad(t *testing.T) {
+	t.Setenv(safety.EnvYOLO, "1")
+	t.Setenv("FOREBRAIN_SCRIPTED_LLM_KEY", "test-key")
+	srv := newScriptedLLMServer(t, []scriptedReply{{text: "ok"}})
+	home := t.TempDir()
+	cfg := "features:\n  memories: false\n" +
+		"agents:\n  definitions:\n    main:\n      primary: true\n"
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No model rows: Open serves with ModelSetupIncomplete, tools nil.
+	env, err := Open(context.Background(), OpenOptions{
+		Home:          home,
+		ConfigPath:    cfgPath,
+		LaunchDir:     t.TempDir(),
+		SessionSource: "webchat",
+	})
+	if err != nil {
+		t.Fatalf("Open with no model: %v", err)
+	}
+	resetProcessWideInstalls(t)
+	t.Cleanup(env.Close)
+	if env.Runner.Tools() != nil {
+		t.Fatal("the first Load with no model created a tool state")
+	}
+
+	var calls atomic.Int32
+	cancel := env.SubscribeProcessChanges(func() { calls.Add(1) })
+	defer cancel()
+
+	// Configure the model the way the web Settings page does, then take the
+	// recovery Load every turn takes.
+	seedModelTableForTest(t, Context{Home: home, ConfigPath: cfgPath}, state.LLMModel{
+		ID: "llm-late", Provider: "openai", Model: "gpt-test", APIKey: "${FOREBRAIN_SCRIPTED_LLM_KEY}",
+		BaseURL: srv.srv.URL + "/v1", APIPath: "/chat/completions", ParamsJSON: `{"stream":false}`,
+	})
+	if err := env.SyncConfigFromDB(context.Background()); err != nil {
+		t.Fatalf("SyncConfigFromDB: %v", err)
+	}
+	if err := env.Runner.Load(); err != nil {
+		t.Fatalf("recovery Load: %v", err)
+	}
+	if env.Runner.Tools() == nil {
+		t.Fatal("the recovery Load did not create the tool state")
+	}
+
+	h := &processPanelHarness{t: t, env: env, project: t.TempDir()}
+	id := h.start(env.Runner.Tools(), "sess-late", "sleep 30")
+	if calls.Load() < 1 {
+		t.Fatal("the change hook never fired after the recovery Load")
+	}
+	if _, err := env.KillBackgroundProcess(id, "test cleanup"); err != nil {
+		t.Fatalf("kill: %v", err)
 	}
 }

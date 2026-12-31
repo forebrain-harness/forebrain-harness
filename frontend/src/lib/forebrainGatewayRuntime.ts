@@ -1,5 +1,6 @@
 import { toCamelCase } from './case'
 import { parseAutoContinue, parseAutoContinueEntries, type AutoContinueEntry, type AutoContinueState } from './autoContinue'
+import type { ProcessRecord } from './api'
 
 // Must match pkg/gateway/ws_protocol.go. New clients declare this on every
 // mutating/subscription operation; servers still accept an omitted version as
@@ -18,6 +19,18 @@ export type ForebrainGatewayServerHello = {
  */
 export type ForebrainPeerTreeEvent = {
   sessionId: string
+}
+
+/**
+ * ForebrainProcessesEvent is the outbound processes_event: the running
+ * background processes of the session this socket is bound to (plan 654).
+ * Unlike the roster event it carries the rows — session-filtered snake_case
+ * tool.ProcessInfo — so the page applies them directly; the processes panel
+ * keeps its own REST read of the full environment list.
+ */
+export type ForebrainProcessesEvent = {
+  sessionId: string
+  processes: ProcessRecord[]
 }
 
 export type ForebrainRunEventType =
@@ -118,6 +131,12 @@ export type ForebrainSessionBoundMessage = {
    * learns a pending continuation.
    */
   peerHeld?: ForebrainPeerHeldEntry[]
+  /**
+   * The conversation's running background processes (plan 654): live state of
+   * the same kind as a held message, so a page that binds while they run is
+   * told them here rather than waiting for the next start/exit.
+   */
+  processes?: ProcessRecord[]
 }
 
 /** One held peer message, as the binding's snapshot carries it. */
@@ -484,6 +503,7 @@ export function parseForebrainSessionBoundMessage(raw: unknown): ForebrainSessio
   const autoContinue = parseAutoContinue(data?.auto_continue)
   const autoContinues = parseAutoContinueEntries(data?.auto_continues)
   const peerHeld = parsePeerHeldEntries(data?.peer_held)
+  const processes = parseProcessRows(data?.processes)
   return {
     requestId: asTrimmedString(msg.request_id),
     sessionId: asTrimmedString(msg.session_id),
@@ -493,6 +513,7 @@ export function parseForebrainSessionBoundMessage(raw: unknown): ForebrainSessio
     ...(autoContinue ? { autoContinue } : {}),
     ...(autoContinues.length ? { autoContinues } : {}),
     ...(peerHeld.length ? { peerHeld } : {}),
+    ...(processes.length ? { processes } : {}),
   }
 }
 
@@ -574,6 +595,56 @@ export function parseForebrainPeerTreeMessage(raw: unknown): ForebrainPeerTreeEv
   const sessionId = asTrimmedString(msg.session_id ?? msg.sessionId)
   if (!sessionId) return null
   return { sessionId }
+}
+
+/**
+ * parseForebrainProcessesMessage reads one outbound processes_event: the
+ * session's running background processes as the chat banner draws them
+ * (plan 654). The rows arrive in the gateway's snake_case and are projected
+ * to the camelCase ProcessRecord the panel and REST already share.
+ */
+export function parseForebrainProcessesMessage(raw: unknown): ForebrainProcessesEvent | null {
+  const msg = asRecord(raw)
+  if (!msg) return null
+  const op = String(msg.op ?? '').trim().toLowerCase()
+  if (op !== 'processes_event') return null
+  const sessionId = asTrimmedString(msg.session_id ?? msg.sessionId)
+  if (!sessionId) return null
+  const data = asRecord(msg.data)
+  return { sessionId, processes: parseProcessRows(data?.processes) }
+}
+
+/**
+ * parseProcessRows reads a list of tool.ProcessInfo rows (snake_case on the
+ * wire) into the camelCase ProcessRecord shape. A row with no positive id is
+ * not one the panel could act on, so it is dropped.
+ */
+function parseProcessRows(raw: unknown): ProcessRecord[] {
+  if (!Array.isArray(raw)) return []
+  const out: ProcessRecord[] = []
+  for (const entry of raw) {
+    const record = asRecord(entry)
+    if (!record) continue
+    const row = toCamelCase(record) as Record<string, unknown>
+    const id = asNumber(row.id)
+    if (id === undefined || id <= 0) continue
+    const killReason = asTrimmedString(row.killReason)
+    out.push({
+      id,
+      pid: asNumber(row.pid) ?? 0,
+      command: asTrimmedString(row.command) ?? '',
+      workDir: asTrimmedString(row.workDir) ?? '',
+      session: asTrimmedString(row.session) ?? '',
+      log: asTrimmedString(row.log) ?? '',
+      running: row.running === true,
+      startedMs: asNumber(row.startedMs) ?? 0,
+      exitCode: asNumber(row.exitCode) ?? 0,
+      exitSignal: asNumber(row.exitSignal) ?? 0,
+      logBytes: asNumber(row.logBytes) ?? 0,
+      ...(killReason ? { killReason } : {}),
+    })
+  }
+  return out
 }
 
 export function parseForebrainGatewayServerHello(raw: unknown): ForebrainGatewayServerHello | null {

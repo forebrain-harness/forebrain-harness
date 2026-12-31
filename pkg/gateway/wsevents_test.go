@@ -2152,3 +2152,92 @@ func seedToolRowWithFacts(ctx context.Context, sessions *state.SessionStore, ses
 func cardBodyForTest(evt tool.StepEvent, _ ...any) (string, bool) {
 	return cardview.StepBody(tool.CardFactsJSON(evt), evt, tool.DefaultMaxFormattedBody), false
 }
+
+// readProcessesFrame reads socket frames until the next processes_event and
+// returns its rows decoded (plan 654). Other live ops are skipped.
+func readProcessesFrame(t *testing.T, conn *websocket.Conn) []any {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	for {
+		var frame wsServerMsg
+		require.NoError(t, conn.ReadJSON(&frame))
+		if frame.Op != "processes_event" {
+			continue
+		}
+		data, ok := frame.Data.(map[string]any)
+		require.True(t, ok, "processes_event data = %#v", frame.Data)
+		rows, _ := data["processes"].([]any)
+		return rows
+	}
+}
+
+// A bound socket hears the conversation's background processes live: a start
+// arrives as rows carrying the session's process, and the kill that ends it
+// arrives as an empty list — the frame that hides the banner (plan 654).
+func TestProcessesEventEmittedOnChange(t *testing.T) {
+	f := newProcessAPIFixture(t)
+	s := &Server{Home: f.env.Root, Env: f.env, Runner: f.env.Runner}
+	server := httptest.NewServer(http.HandlerFunc(s.HandleChatWS))
+	defer server.Close()
+	// The fixture's environment carries the control-plane token, so the
+	// handshake authenticates the same way the browser's socket does.
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+f.token)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), header)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	var connected wsServerMsg
+	require.NoError(t, conn.ReadJSON(&connected))
+	require.Equal(t, "connected", connected.Op)
+	require.NoError(t, conn.WriteJSON(wsClientMsg{Op: "bind_session", RequestID: "req-bind", SessionID: "sess-ws-proc"}))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	for {
+		var bound wsServerMsg
+		require.NoError(t, conn.ReadJSON(&bound))
+		if bound.Op == "session_bound" {
+			break
+		}
+	}
+
+	id := f.startProcess(f.env.Runner.Tools(), "sess-ws-proc", "sleep 30")
+	// The bind itself may answer an empty snapshot first; read until the
+	// started process appears.
+	var row map[string]any
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rows := readProcessesFrame(t, conn)
+		for _, entry := range rows {
+			m, _ := entry.(map[string]any)
+			if m != nil && int(m["id"].(float64)) == id {
+				row = m
+			}
+		}
+		if row != nil {
+			break
+		}
+	}
+	require.NotNil(t, row, "the started process never reached the bound socket")
+	require.Equal(t, "sess-ws-proc", row["session"])
+	require.Equal(t, true, row["running"])
+	require.Equal(t, "sleep 30", row["command"])
+
+	_, err = f.env.KillBackgroundProcess(id, "test cleanup")
+	require.NoError(t, err)
+	for time.Now().Before(deadline) {
+		if rows := readProcessesFrame(t, conn); len(rows) == 0 {
+			return // the empty frame that hides the banner arrived
+		}
+	}
+	t.Fatal("the kill never produced an empty processes_event")
+}
+
+// processes_event is live state, never a session-log event: the canonical
+// persistence path answers nil for it (plan 654).
+func TestProcessesEventNotPersisted(t *testing.T) {
+	require.Nil(t, canonicalRunEventsFromWS(wsServerMsg{
+		Op:        "processes_event",
+		SessionID: "sess-ws-proc",
+		Data:      map[string]any{"processes": []any{map[string]any{"id": 1, "running": true}}},
+	}))
+}

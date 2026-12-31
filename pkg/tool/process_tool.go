@@ -142,6 +142,10 @@ type processRegistry struct {
 	mu      sync.Mutex
 	records map[int]*processRecord
 	logs    map[int]*os.File
+	// onChange is the UI change notification (plan 654): it runs after a
+	// process starts or its exit is observed, always outside mu — the
+	// listener may take a snapshot, which locks the registry again.
+	onChange func()
 }
 
 func newProcessRegistry() *processRegistry {
@@ -238,7 +242,11 @@ func (r *processRegistry) addStarted(rec *processRecord, withWait bool) {
 		rec.waitClaimed = true
 	}
 	r.records[rec.id] = rec
+	fn := r.onChange
 	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (r *processRegistry) get(id int) (*processRecord, bool) {
@@ -316,15 +324,26 @@ func (r *processRegistry) exitInfoLocked(rec *processRecord) ProcessExitInfo {
 // (finishWait) hands it over when the wait did not report it.
 func (r *processRegistry) observeExit(rec *processRecord, res safety.CommandResult, exitedAt time.Time) (ProcessExitInfo, bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	rec.exitResult = res
 	rec.exitedAt = exitedAt
 	rec.exitObserved = true
+	fn := r.onChange
 	if rec.waitClaimed || rec.exitSuppressed || rec.exitQueued {
+		r.mu.Unlock()
+		// A suppressed exit (kill, teardown) still flips Running: the UI
+		// notification fires even though no wake note is handed over.
+		if fn != nil {
+			fn()
+		}
 		return ProcessExitInfo{}, false
 	}
 	rec.exitQueued = true
-	return r.exitInfoLocked(rec), true
+	info := r.exitInfoLocked(rec)
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return info, true
 }
 
 // beginWait claims the exit decision for one wait call: while claimed, the

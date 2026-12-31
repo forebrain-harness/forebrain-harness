@@ -1386,3 +1386,71 @@ describe('the composer memory recall chip (plan 586)', () => {
     expect(frame?.params).toMatchObject({ page: 'memory' })
   })
 })
+
+describe('the webview background-process banner (plan 654)', () => {
+  const runningRow = {
+    id: 7, pid: 4711, command: 'npm run dev', work_dir: '/ws/repo', session: 's-9',
+    log: '/state/process/7.log', running: true, started_ms: 1700000000000,
+    exit_code: 0, exit_signal: 0, log_bytes: 2048,
+  }
+
+  it('restores the banner from the bind snapshot, opens the processes page from View, and counts in the header', async () => {
+    routes.push({ prefix: '/api/v1/processes', body: { processes: [runningRow], count: 1 } })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    // The bind snapshot carries the rows with no auto-continues at all: the
+    // banner must survive a fresh page (F2/F3).
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({
+        op: 'session_bound', session_id: 's-9', request_id: 'observe-1',
+        data: { cursor: 0, high_water: 0, processes: [runningRow] },
+      })],
+    })
+    await settle()
+
+    const banner = wrapper.find('[data-testid="background-processes-banner"]')
+    expect(banner.exists(), 'the bind snapshot restores the banner').toBe(true)
+    expect(banner.text()).toContain('1 个后台进程仍在运行')
+    expect(wrapper.get('[data-testid="header-processes-count"]').text()).toBe('1')
+
+    // View opens the same processes page the header button opens.
+    await wrapper.get('[data-testid="background-processes-view"]').trigger('click')
+    await settle()
+    const host = wrapper.get('[data-testid="processes-page-host"]')
+    expect(host.find('[data-testid="process-row-7"]').text()).toContain('npm run dev')
+    await wrapper.get('[data-testid="processes-close"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="processes-page-host"]').exists()).toBe(false)
+
+    // A live event for this session updates the rows; the empty list hides
+    // both the banner and the header count.
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({ op: 'processes_event', session_id: 's-9', data: { processes: [] } })],
+    })
+    await settle()
+    expect(wrapper.find('[data-testid="background-processes-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="header-processes-count"]').exists()).toBe(false)
+  })
+
+  it('leaves another conversation\'s processes_event unapplied', async () => {
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({ op: 'processes_event', session_id: 'other-session', data: { processes: [runningRow] } })],
+    })
+    await settle()
+    expect(wrapper.find('[data-testid="background-processes-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="header-processes-count"]').exists()).toBe(false)
+  })
+})

@@ -329,6 +329,10 @@ type Renderer struct {
 	// all when it is zero: nobody else working here is the ordinary case, not
 	// a fact worth a line (plan 199 §3.5).
 	peerCount int
+	// processCount is how many of this conversation's background processes are
+	// still running. The footer says so with a ⚙ segment, and says nothing at
+	// all when it is zero: no background work is the ordinary case (plan 654).
+	processCount int
 	// memoryRecall is this conversation's memory recall count for the footer's
 	// read-only `memories M/N` entry (plan 585): cited entries over recalled
 	// entries. Nothing recalled means no segment at all — an empty entry is
@@ -569,6 +573,9 @@ type Renderer struct {
 	// token on — the entry that opens the same-tree agents panel — or a span
 	// on no row.
 	vpPeerSpan screenSpan
+	// vpProcessesSpan is the screen cells the last paint drew the footer's ⚙ N
+	// entry on (plan 654); a row below zero means no such entry was drawn.
+	vpProcessesSpan screenSpan
 	// vpMemoriesSpan is the screen cells the last paint drew the footer's
 	// `memories M/N` token on — the read-only entry that opens the memory
 	// recall overlay (plan 585) — or a span on no row.
@@ -4651,6 +4658,20 @@ func (r *Renderer) SetPeerCount(n int) {
 		n = 0
 	}
 	r.peerCount = n
+}
+
+// SetProcessCount says how many of the conversation's background processes are
+// still running, for the footer's ⚙ segment; zero removes it (plan 654).
+func (r *Renderer) SetProcessCount(n int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n < 0 {
+		n = 0
+	}
+	r.processCount = n
 }
 
 // memoryRecallCounts is the footer entry's two figures: how many of this
