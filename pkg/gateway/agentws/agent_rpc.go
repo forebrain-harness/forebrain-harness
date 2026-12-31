@@ -14,6 +14,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/google/uuid"
 )
@@ -677,6 +678,12 @@ func (h *Handler) runAgentTurn(runCtx context.Context, sessionKey, agentID, runI
 		return turnRunResult{status: state.RunStatusFailed, errText: "turn core unavailable for tenant"}
 	}
 	agCtx := run.WithExtraSystemPrompt(ctx, extraPrompt)
+	if ws := strings.TrimSpace(h.tenantWorkspace(agentID)); ws != "" {
+		// Project-less agentws sessions resolve relative tool paths against the
+		// tenant's own workspace root (tool.WorkingDir reads ProjectRoot from ctx),
+		// never the gateway process directory.
+		agCtx = tool.WithProjectRoot(agCtx, ws)
+	}
 	if h.Deps.WithTurnStreamSink != nil {
 		var once sync.Once
 		onFirst := func() {

@@ -19,6 +19,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/gorilla/websocket"
 )
@@ -820,5 +821,33 @@ func TestAgentRPCDedupReplayThroughHandler(t *testing.T) {
 	}
 	if fmt.Sprint(last1["payload"]) != fmt.Sprint(last2["payload"]) {
 		t.Fatalf("replay payload mismatch: %v vs %v", last1["payload"], last2["payload"])
+	}
+}
+
+func TestRunAgentTurnUsesTenantWorkspaceAsWorkingDir(t *testing.T) {
+	ag := newAgentHarness(t)
+	ctx := context.Background()
+	sess := "agent:main:app:workdir1"
+	runID := "run-workdir-649"
+	if err := ag.ss.EnsureAt(ctx, sess, sess, state.SessionBirth{Source: "agentws"}); err != nil {
+		t.Fatalf("EnsureAt: %v", err)
+	}
+	if _, _, err := ag.rs.CreateRunWithID(ctx, runID, sess, "write"); err != nil {
+		t.Fatalf("CreateRunWithID: %v", err)
+	}
+	var gotWD string
+	ag.mu.Lock()
+	ag.exec = func(c context.Context, req turn.TurnRequest) (*agent.Result, error) {
+		wd, err := tool.WorkingDir(c)
+		if err == nil {
+			gotWD = wd
+		}
+		return &agent.Result{}, nil
+	}
+	ag.mu.Unlock()
+	_ = ag.h.runAgentTurn(ctx, sess, "main", runID, "hello", "")
+	wantWS, _ := filepath.Abs(ag.wsDirs["main"])
+	if gotWD != wantWS {
+		t.Fatalf("WorkingDir in turn ctx = %q, want tenant workspace %q", gotWD, wantWS)
 	}
 }
