@@ -1,4 +1,4 @@
-package openclawrpc
+package agentws
 
 import (
 	"context"
@@ -16,18 +16,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Handler serves the OpenClaw compatibility WS endpoint and its RPC methods.
+// Handler serves the external agent WS agent WS endpoint and its RPC methods.
 // It is assembled by the gateway Server (which wires core/store callbacks)
 // and can also be driven standalone in tests.
 type Handler struct {
 	// Config returns the live configuration (gateway token, agents, gateway
-	// openclaw settings). Required.
+	// agentws settings). Required.
 	Config func() *appcfg.Root
 	// Home is FOREBRAIN_HOME (shared NAS home in deployments).
 	Home string
 
 	// Deps carries the engine and cross-replica seams injected by the gateway
-	// package (openclawrpc never imports gateway, avoiding an import cycle).
+	// package (agentws never imports gateway, avoiding an import cycle).
 	Deps Deps
 
 	// maxPayloadOverride lets tests exercise the read limit without shipping
@@ -35,6 +35,9 @@ type Handler struct {
 	maxPayloadOverride int64
 	// connectTimeout bounds the connect handshake read (default 30s).
 	connectTimeout time.Duration
+
+	astateOnce sync.Once
+	astate     *handlerAgentState
 }
 
 const defaultConnectTimeout = 30 * time.Second
@@ -53,21 +56,21 @@ func (h *Handler) connectDeadline() time.Duration {
 	return defaultConnectTimeout
 }
 
-// Enabled reports whether the compatibility switch is on in live config.
+// Enabled reports whether the agentws switch is on in live config.
 func (h *Handler) Enabled() bool {
 	if h == nil || h.Config == nil {
 		return false
 	}
 	cfg := h.Config()
-	return cfg != nil && cfg.Gateway.EffectiveOpenclawCompat()
+	return cfg != nil && cfg.Gateway.EffectiveAgentWS()
 }
 
 // WSPath returns the configured exact WS upgrade path.
 func (h *Handler) WSPath() string {
 	if h == nil || h.Config == nil || h.Config() == nil {
-		return DefaultOpenclawWS
+		return DefaultAgentWSPath
 	}
-	return h.Config().Gateway.EffectiveOpenclawPath()
+	return h.Config().Gateway.EffectiveAgentWSPath()
 }
 
 // FSPrefix returns the derived HTTP fs prefix (TrimSuffix of the WS path).
@@ -77,7 +80,7 @@ func (h *Handler) FSPrefix() string {
 
 var upgrader = websocket.Upgrader{}
 
-// ServeWS upgrades an OpenClaw WebSocket connection. Callers mount this only
+// ServeWS upgrades an external agent WS WebSocket connection. Callers mount this only
 // after checking h.Enabled() and exact path equality; it also refuses with 404
 // itself when the switch is off so it is safe to mount directly.
 func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +188,7 @@ type connectParams struct {
 func (h *Handler) serveSocket(httpCtx context.Context, c *Conn) {
 	defer c.Close()
 	// Connection context outlives the socket for already-admitted agent runs
-	// (openclaw orphan semantics: disconnect never cancels an in-flight run),
+	// (external-agent orphan semantics: disconnect never cancels an in-flight run),
 	// so dispatch uses WithoutCancel below; socket reads still stop here.
 	_ = httpCtx
 
@@ -271,7 +274,7 @@ func (h *Handler) serveSocket(httpCtx context.Context, c *Conn) {
 		go func(frame Frame) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					slog.Error("openclaw rpc handler panic", "method", frame.Method, "panic", rec)
+					slog.Error("agentws rpc handler panic", "method", frame.Method, "panic", rec)
 					_ = c.SendError(frame.ID, Errf(CodeUnavailable, "internal error handling request", nil))
 				}
 			}()
@@ -297,6 +300,10 @@ func readNextMessage(socket *websocket.Conn) ([]byte, error) {
 // the method-family files of this package (agent.go, fs.go, skills.go, etc.).
 func (h *Handler) handleRequest(ctx context.Context, c *Conn, f Frame) {
 	switch f.Method {
+	case "agent":
+		h.handleAgentRPC(ctx, c, f.ID, f.Params)
+	case "chat.abort":
+		h.handleChatAbort(ctx, c, f.ID, f.Params)
 	default:
 		_ = c.SendError(f.ID, Errf(CodeInvalidRequest, "unsupported method: "+f.Method, map[string]any{"reason": "unknown_method"}))
 	}

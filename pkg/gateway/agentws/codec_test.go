@@ -1,4 +1,4 @@
-package openclawrpc
+package agentws
 
 import (
 	"encoding/json"
@@ -72,7 +72,7 @@ func TestCodecEchoesRawIDShapes(t *testing.T) {
 	}
 }
 
-func TestOpenclawPathAndPrefixDerivation(t *testing.T) {
+func TestAgentWSPathAndPrefixDerivation(t *testing.T) {
 	cases := []struct {
 		name      string
 		gw        appcfg.Gateway
@@ -83,15 +83,15 @@ func TestOpenclawPathAndPrefixDerivation(t *testing.T) {
 	}{
 		{
 			name:      "default without trailing slash",
-			gw:        appcfg.Gateway{OpenclawCompat: boolPtr(true)},
-			wantWS:    "/ws/openclaw",
-			wantFS:    "/ws/openclaw",
-			wantFSUp:  "/ws/openclaw/api/workspace/fs/upload",
+			gw:        appcfg.Gateway{AgentWSEnabled: boolPtr(true)},
+			wantWS:    "/ws/agent",
+			wantFS:    "/ws/agent",
+			wantFSUp:  "/ws/agent/api/workspace/fs/upload",
 			wantRateX: true,
 		},
 		{
 			name:      "customer mount prefix with trailing slash",
-			gw:        appcfg.Gateway{OpenclawCompat: boolPtr(true), OpenclawPath: "/chatibsharness2/"},
+			gw:        appcfg.Gateway{AgentWSEnabled: boolPtr(true), AgentWSPath: "/chatibsharness2/"},
 			wantWS:    "/chatibsharness2/",
 			wantFS:    "/chatibsharness2",
 			wantFSUp:  "/chatibsharness2/api/workspace/fs/upload",
@@ -99,7 +99,7 @@ func TestOpenclawPathAndPrefixDerivation(t *testing.T) {
 		},
 		{
 			name:      "switch off disables rate limit exemption",
-			gw:        appcfg.Gateway{OpenclawPath: "/chatibsharness2/"},
+			gw:        appcfg.Gateway{AgentWSPath: "/chatibsharness2/"},
 			wantWS:    "/chatibsharness2/",
 			wantFS:    "/chatibsharness2",
 			wantFSUp:  "/chatibsharness2/api/workspace/fs/upload",
@@ -108,13 +108,13 @@ func TestOpenclawPathAndPrefixDerivation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.gw.EffectiveOpenclawPath(); got != tc.wantWS {
-				t.Fatalf("EffectiveOpenclawPath = %q, want %q", got, tc.wantWS)
+			if got := tc.gw.EffectiveAgentWSPath(); got != tc.wantWS {
+				t.Fatalf("EffectiveAgentWSPath = %q, want %q", got, tc.wantWS)
 			}
-			if got := tc.gw.OpenclawFSPathPrefix(); got != tc.wantFS {
-				t.Fatalf("OpenclawFSPathPrefix = %q, want %q", got, tc.wantFS)
+			if got := tc.gw.AgentWSFSPathPrefix(); got != tc.wantFS {
+				t.Fatalf("AgentWSFSPathPrefix = %q, want %q", got, tc.wantFS)
 			}
-			up := tc.gw.OpenclawFSPathPrefix() + "/api/workspace/fs/upload"
+			up := tc.gw.AgentWSFSPathPrefix() + "/api/workspace/fs/upload"
 			if up != tc.wantFSUp {
 				t.Fatalf("upload path = %q, want %q", up, tc.wantFSUp)
 			}
@@ -122,18 +122,18 @@ func TestOpenclawPathAndPrefixDerivation(t *testing.T) {
 				t.Fatalf("rate exempt = %v, want %v", got, tc.wantRateX)
 			}
 			if appcfg.GatewayRateLimitExemptPath(tc.gw, "/other") {
-				t.Fatal("non-openclaw path exempted from rate limit")
+				t.Fatal("non-agentws path exempted from rate limit")
 			}
 		})
 	}
 	// Reserved & anonymous checks
-	if !appcfg.GatewayOpenclawOwnsPath(appcfg.Gateway{}, "/ws/openclaw") {
-		t.Fatal("default openclaw path not owned")
+	if !appcfg.GatewayAgentWSOwnsPath(appcfg.Gateway{}, "/ws/agent") {
+		t.Fatal("default agentws path not owned")
 	}
-	if appcfg.GatewayAllowsAnonymousGET("/ws/openclaw") {
-		t.Fatal("openclaw WS path allowed anonymous GET")
+	if appcfg.GatewayAllowsAnonymousGET("/ws/agent") {
+		t.Fatal("agentws WS path allowed anonymous GET")
 	}
-	if appcfg.GatewayAllowsAnonymousGET("/ws/openclaw/api/workspace/fs/download") {
+	if appcfg.GatewayAllowsAnonymousGET("/ws/agent/api/workspace/fs/download") {
 		t.Fatal("default fs download allowed anonymous GET")
 	}
 }

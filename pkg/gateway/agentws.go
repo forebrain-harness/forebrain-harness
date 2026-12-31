@@ -1,0 +1,234 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	"github.com/forebrain-harness/forebrain-harness/pkg/gateway/agentws"
+	"github.com/forebrain-harness/forebrain-harness/pkg/process"
+	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
+)
+
+// agentWS returns the lazily assembled external agent WS endpoint.
+func (s *Server) agentWS() *agentws.Handler {
+	if s == nil {
+		return nil
+	}
+	s.agentWSOnce.Do(func() {
+		s.agentWSHandler = &agentws.Handler{
+			Config: s.liveCfg,
+			Home:   s.Home,
+			Deps:   s.agentWSDeps(),
+		}
+	})
+	return s.agentWSHandler
+}
+
+// agentWSDeps wires the gateway's internal seams into the agentws package.
+func (s *Server) agentWSDeps() agentws.Deps {
+	return agentws.Deps{
+		Env:   s.Env,
+		RunRT: s.runRTForAgentWS(),
+		SyncConfig: func(ctx context.Context) error {
+			if s.Env != nil {
+				return s.Env.SyncConfigFromDB(ctx)
+			}
+			return nil
+		},
+		AgentExists: func(agentID string) bool {
+			home := s.Home
+			if home == "" && s.Env != nil {
+				home = s.Env.Root
+			}
+			resolver, err := appcfg.NewResolver(home, s.liveCfg())
+			if err != nil {
+				return false
+			}
+			for _, item := range resolver.All() {
+				if item.ID == agentID {
+					return true
+				}
+			}
+			return false
+		},
+		SessionAgentID: func(ctx context.Context, sid string) (string, error) {
+			if s.Env != nil {
+				return s.Env.SessionAgentID(ctx, sid)
+			}
+			if s.Sessions != nil {
+				return s.Sessions.SessionAgentID(ctx, sid)
+			}
+			return "", nil
+		},
+		SessionStore: func(agentID string) *state.SessionStore {
+			if s.Env != nil {
+				return s.Env.Tenant(agentID).SessionStore
+			}
+			return s.Sessions
+		},
+		TenantWorkspace: func(agentID string) string {
+			if s.Env == nil {
+				return ""
+			}
+			t := s.Env.Tenant(agentID)
+			_ = appcfg.EnsurePrimaryAgentDirs(t.Summary)
+			return t.Summary.WorkspaceRoot
+		},
+		TenantRunner: func(ctx context.Context, sessionID string) *run.Runner {
+			return s.runnerFor(ctx, sessionID)
+		},
+		CoreForTenant: func(agentID string) *turn.Service {
+			return s.agentWSCoreForTenant(agentID)
+		},
+		SettleRun: func(ctx context.Context, sessionID, runID string, status state.RunStatus) {
+			s.finishRun(ctx, sessionID, runID, status)
+		},
+		PublishRunEvent: func(ctx context.Context, evt event.RunEvent) error {
+			return s.RunEvents().Publish(ctx, evt)
+		},
+		SubscribeSessionEvents: func(sessionID string, deliver func(event.RunEvent)) (func(), bool) {
+			bus := s.RunEvents()
+			if bus == nil || deliver == nil {
+				return nil, false
+			}
+			sub := bus.Subscribe(deliver)
+			sub.Bind(sessionID)
+			return sub.Close, sub != nil
+		},
+		CancelLocalRun: func(ctx context.Context, sessionID, runID string) bool {
+			invoked, _ := s.cancelRun(ctx, sessionID, runID)
+			return invoked
+		},
+		ForwardInternalOp: func(ctx context.Context, runID, sessionID, op string, body any) (bool, int, []byte, error) {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				return false, 0, nil, err
+			}
+			return s.ForwardAgentWSInternalRunOp(ctx, runID, sessionID, op, raw)
+		},
+	}
+}
+
+func (s *Server) runRTForAgentWS() *state.RunStore {
+	if s.RunRT != nil {
+		return s.RunRT
+	}
+	if s.Env != nil && s.Env.Deps != nil {
+		return s.Env.Deps.RunRT
+	}
+	return nil
+}
+
+// agentWSCoreForTenant builds a turn.Service bound to the given tenant's
+// immutable SessionStore and per-tenant run executor, sharing the process's
+// foreground lock so concurrent tenants do not write through the active
+// tenant's fixed store pointers.
+func (s *Server) agentWSCoreForTenant(agentID string) *turn.Service {
+	if s.Env == nil || s.Env.Deps == nil || (s.Env.Hooks == nil && s.Core != nil) {
+		return s.Core
+	}
+	t := s.Env.Tenant(agentID)
+	runner := t.BaseRunner
+	if runner == nil {
+		runner = s.Runner
+	}
+	core := turn.New(
+		turn.WithConfigSync(s.Env.SyncConfigFromDB),
+		turn.WithPermissionFacade(runner),
+		turn.WithRunEventStore(s.runRTForAgentWS()),
+		turn.WithSessionStore(t.SessionStore),
+		turn.WithFirstTokenStore(t.SessionStore),
+		turn.WithForegroundLocker(s.Env.Foreground),
+		turn.WithSessionSource("agentws"),
+	)
+	core.SetRunExecutor(s.Env.NewRunExecutor("webchat", process.RunExecutorOptions{
+		PreviewMax:        4096,
+		FailOnRequiredMCP: true,
+	}))
+	return core
+}
+
+// HandleAgentWS upgrades one external agent WS WebSocket. The endpoint
+// is mounted only when gateway.agent_ws_enabled is true and the request path
+// equals gateway.agent_ws_path exactly; authentication happens inside the
+// connect frame (token auth.token), never headers or query strings.
+func (s *Server) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
+	h := s.agentWS()
+	if h == nil || !h.Enabled() {
+		http.NotFound(w, r)
+		return
+	}
+	h.ServeWS(w, r)
+}
+
+// handleAgentWSInternalAbort performs a forwarded chat.abort on the replica
+// that owns the run (internalRunOps entry agentws_abort).
+func (s *Server) handleAgentWSInternalAbort(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		SessionKey string `json:"sessionKey"`
+		RunID      string `json:"runId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	var invoked bool
+	if h := s.agentWS(); h != nil {
+		invoked = h.CancelLocalNow(r.Context(), req.SessionKey, req.RunID)
+	} else {
+		invoked, _ = s.cancelRun(r.Context(), req.SessionKey, req.RunID)
+	}
+	if !invoked && s.runRTForAgentWS() != nil {
+		turn.FinalizeCancel(r.Context(), s.runRTForAgentWS(), req.RunID)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "cancelled": invoked})
+}
+
+// agentWSPathMatch reports whether path is the exact configured external agent
+// WS upgrade path (regardless of switch; HandleAgentWS answers 404 when the
+// switch is off so disabled deployments never reach the control plane's 401
+// or a redirect on that path).
+func agentWSPathMatch(env *process.Environment, path string) bool {
+	if env == nil || env.Deps.Config() == nil {
+		return false
+	}
+	gw := env.Deps.Config().Gateway
+	return strings.TrimSpace(path) == gw.EffectiveAgentWSPath()
+}
+
+// agentWSRateLimitExempt exempts the configured external agent WS path from the
+// stranger IP rate limiter: External agent clients send no header credentials on
+// upgrade (token lives in the connect frame) and open one short connection
+// per run from the same Java backend IP. Auth is still enforced in connect.
+func agentWSRateLimitExempt(env *process.Environment, path string) bool {
+	if env == nil || env.Deps.Config() == nil {
+		return false
+	}
+	return appcfg.GatewayRateLimitExemptPath(env.Deps.Config().Gateway, path)
+}
+
+// sessionTenantAgentID resolves a session's owning primary agent for
+// controller tracking (falls back to the server's runner tenant when the
+// session row is not readable).
+func (s *Server) sessionTenantAgentID(ctx context.Context, sessionID string) string {
+	if s != nil && s.Env != nil {
+		if aid, err := s.Env.SessionAgentID(ctx, sessionID); err == nil && aid != "" {
+			return aid
+		}
+	}
+	if s != nil && s.Runner != nil {
+		return s.Runner.AgentName
+	}
+	return ""
+}

@@ -622,6 +622,7 @@ var internalRunOps = map[string]struct {
 	"agent_cancel":       {param: "agentId", field: "agent", handler: func(s *Server) http.HandlerFunc { return s.handlePrimaryAgentCancel }},
 	"agent_cancel_all":   {handler: func(s *Server) http.HandlerFunc { return s.handleAgentCancelAll }},
 	"subagent_cancel":    {param: "id", field: "subagent", handler: func(s *Server) http.HandlerFunc { return s.handleSubagentCancel }},
+	"agentws_abort":      {handler: func(s *Server) http.HandlerFunc { return s.handleAgentWSInternalAbort }},
 }
 
 // paramValue is the route parameter this operation is performed with.

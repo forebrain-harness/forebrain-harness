@@ -1,4 +1,4 @@
-package openclawrpc
+package agentws
 
 import (
 	"context"

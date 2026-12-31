@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -21,7 +22,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/channel"
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
-	"github.com/forebrain-harness/forebrain-harness/pkg/gateway/openclawrpc"
+	"github.com/forebrain-harness/forebrain-harness/pkg/gateway/agentws"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
@@ -105,8 +106,8 @@ type Server struct {
 	runEventsOnce sync.Once
 	runEvents     *runEventBus
 
-	openclawOnce sync.Once
-	openclawRPC  *openclawrpc.Handler
+	agentWSOnce    sync.Once
+	agentWSHandler *agentws.Handler
 
 	// observedOriginMu guards observedOrigin, the address a browser last
 	// reached this gateway at. It mirrors the gateway.observed_origin row that
@@ -1044,6 +1045,36 @@ func (s *Server) relayPeerForSession(ctx context.Context, sessionID string) *sta
 		return nil
 	}
 	return peer
+}
+
+// ForwardAgentWSInternalRunOp exposes the replica forwarding transport
+// (runOwnerOfRun / relayPeerForSession + postRunOp) to the agentws
+// agentws package without leaking unexported gateway types. forwarded
+// is false (with nil error) when no other replica owns the run/session, so the
+// caller runs the operation locally.
+func (s *Server) ForwardAgentWSInternalRunOp(ctx context.Context, runID, sessionID, op string, body []byte) (forwarded bool, status int, respBody []byte, err error) {
+	if s == nil || s.RunRT == nil {
+		return false, 0, nil, nil
+	}
+	var peer *state.ReplicaPeer
+	if strings.TrimSpace(runID) != "" {
+		peer = s.runOwnerOfRun(ctx, runID)
+	} else if strings.TrimSpace(sessionID) != "" {
+		peer = s.relayPeerForSession(ctx, sessionID)
+	}
+	if peer == nil || peer.InternalAddr == "" || (peer.Owner != "" && peer.Owner == s.RunRT.Owner) {
+		return false, 0, nil, nil
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, internalRunOpPath, bytes.NewReader(body))
+	if err != nil {
+		return false, 0, nil, err
+	}
+	req := internalRunOpRequest{Op: op, RunID: strings.TrimSpace(runID), Body: json.RawMessage(body)}
+	answer, st, err := s.postRunOp(httpReq, *peer, req)
+	if err != nil {
+		return true, 0, nil, err
+	}
+	return true, st, answer.body.Bytes(), nil
 }
 
 // relaySessionID names the conversation an operation points at: bind_session

@@ -1,4 +1,4 @@
-package openclawrpc
+package agentws
 
 import (
 	"bytes"
@@ -80,15 +80,15 @@ func writeJSON(t *testing.T, c *websocket.Conn, v any) {
 
 func testConnConfig() *appcfg.Root {
 	return &appcfg.Root{Gateway: appcfg.Gateway{
-		OpenclawCompat: boolPtr(true),
+		AgentWSEnabled: boolPtr(true),
 		Auth:           appcfg.GatewayAuth{Token: "secret-token"},
 	}}
 }
 
 func TestHandshakeChallengeAndSuccess(t *testing.T) {
 	h := &Handler{Config: testConnConfig}
-	srv := startTestWSServer(t, h, DefaultOpenclawWS)
-	c := dialTestWS(t, srv, DefaultOpenclawWS, nil)
+	srv := startTestWSServer(t, h, DefaultAgentWSPath)
+	c := dialTestWS(t, srv, DefaultAgentWSPath, nil)
 
 	ch := readTestFrame(t, c)
 	if ch.Type != "event" || ch.Event != "connect.challenge" {
@@ -153,8 +153,8 @@ func TestHandshakeFailureCases(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &Handler{Config: testConnConfig}
-			srv := startTestWSServer(t, h, DefaultOpenclawWS)
-			c := dialTestWS(t, srv, DefaultOpenclawWS, nil)
+			srv := startTestWSServer(t, h, DefaultAgentWSPath)
+			c := dialTestWS(t, srv, DefaultAgentWSPath, nil)
 			if ch := readTestFrame(t, c); ch.Event != "connect.challenge" {
 				t.Fatalf("no challenge: %+v", ch)
 			}
@@ -177,10 +177,10 @@ func TestHandshakeFailureCases(t *testing.T) {
 
 func TestHandshakeDoesNotReadHeaderOrQueryToken(t *testing.T) {
 	h := &Handler{Config: testConnConfig}
-	srv := startTestWSServer(t, h, DefaultOpenclawWS)
+	srv := startTestWSServer(t, h, DefaultAgentWSPath)
 	hdr := http.Header{"Authorization": []string{"Bearer secret-token"}}
 	c, _, err := websocket.DefaultDialer.Dial(
-		"ws"+strings.TrimPrefix(srv.URL, "http")+DefaultOpenclawWS+"?token=secret-token", hdr)
+		"ws"+strings.TrimPrefix(srv.URL, "http")+DefaultAgentWSPath+"?token=secret-token", hdr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +198,8 @@ func TestHandshakeDoesNotReadHeaderOrQueryToken(t *testing.T) {
 
 func TestPingPongProtocolLevel(t *testing.T) {
 	h := &Handler{Config: testConnConfig}
-	srv := startTestWSServer(t, h, DefaultOpenclawWS)
-	c := dialTestWS(t, srv, DefaultOpenclawWS, nil)
+	srv := startTestWSServer(t, h, DefaultAgentWSPath)
+	c := dialTestWS(t, srv, DefaultAgentWSPath, nil)
 	_ = readTestFrame(t, c)
 	writeJSON(t, c, connectFrame("c1", nil))
 	if res := readTestFrame(t, c); res.OK == nil || !*res.OK {
@@ -239,8 +239,8 @@ func TestPingPongProtocolLevel(t *testing.T) {
 
 func TestReadLimitEnforcedClosesConnection(t *testing.T) {
 	h := &Handler{Config: testConnConfig, maxPayloadOverride: 4096}
-	srv := startTestWSServer(t, h, DefaultOpenclawWS)
-	c := dialTestWS(t, srv, DefaultOpenclawWS, nil)
+	srv := startTestWSServer(t, h, DefaultAgentWSPath)
+	c := dialTestWS(t, srv, DefaultAgentWSPath, nil)
 	_ = readTestFrame(t, c)
 	writeJSON(t, c, connectFrame("c1", nil))
 	res := readTestFrame(t, c)
@@ -272,11 +272,11 @@ func TestReadLimitEnforcedClosesConnection(t *testing.T) {
 func TestDisabledSwitchReturns404WithoutUpgrade(t *testing.T) {
 	cfg := testConnConfig()
 	off := false
-	cfg.Gateway.OpenclawCompat = &off
+	cfg.Gateway.AgentWSEnabled = &off
 	h := &Handler{Config: func() *appcfg.Root { return cfg }}
 	srv := httptest.NewServer(http.HandlerFunc(h.ServeWS))
 	defer srv.Close()
-	_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/openclaw", nil)
+	_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/agent", nil)
 	if err == nil {
 		t.Fatal("disabled endpoint upgraded a websocket")
 	}
@@ -287,11 +287,11 @@ func TestDisabledSwitchReturns404WithoutUpgrade(t *testing.T) {
 
 func TestCustomTrailingSlashMountPath(t *testing.T) {
 	cfg := testConnConfig()
-	cfg.Gateway.OpenclawPath = "/chatibsharness2/"
+	cfg.Gateway.AgentWSPath = "/chatibsharness2/"
 	h := &Handler{Config: func() *appcfg.Root { return cfg }}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != cfg.Gateway.EffectiveOpenclawPath() {
+		if r.URL.Path != cfg.Gateway.EffectiveAgentWSPath() {
 			http.NotFound(w, r)
 			return
 		}

@@ -773,10 +773,10 @@ func allowedSubpackage(rel string) bool {
 		return true
 	case "state/dbx":
 		return true
-	case "gateway/openclawrpc":
-		// Plan 649: the OpenClaw WS RPC compatibility protocol subset lives
-		// in its own leaf subpackage under pkg/gateway so package gateway
-		// only mounts it and injects seams (no import cycle).
+	case "gateway/agentws":
+		// Plan 649: the external agent WS RPC endpoint lives in its own
+		// subpackage under pkg/gateway so package gateway only mounts it
+		// and injects seams (no import cycle).
 		return true
 	}
 	return false

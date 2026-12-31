@@ -1,7 +1,7 @@
-// Package openclawrpc implements the OpenClaw 2026.11.6 WS RPC subset that
-// chatibs_audit_agent's OpenclawWebsocketService speaks. The Java client is
+// Package agentws implements the external agent WS 2026.11.6 WS RPC subset that
+// chatibs_audit_agent's AgentWSWebsocketService speaks. The Java client is
 // the authoritative contract: Java changes zero lines of code.
-package openclawrpc
+package agentws
 
 import (
 	"encoding/json"
@@ -10,13 +10,13 @@ import (
 
 // Protocol and policy values advertised in hello-ok (plan 649 §B).
 const (
-	ProtocolVersion   = 4
-	MaxPayloadBytes   = 26214400 // 25 MiB; enforced with SetReadLimit
-	TickIntervalMs    = 30000
-	DefaultOpenclawWS = "/ws/openclaw"
+	ProtocolVersion    = 4
+	MaxPayloadBytes    = 26214400 // 25 MiB; enforced with SetReadLimit
+	TickIntervalMs     = 30000
+	DefaultAgentWSPath = "/ws/agent"
 )
 
-// Error codes: the closed set the OpenClaw wire contract allows. There is no
+// Error codes: the closed set the external agent WS wire contract allows. There is no
 // NOT_FOUND and no TOO_LARGE — callers discriminate through details.reason.
 const (
 	CodeInvalidRequest   = "INVALID_REQUEST"

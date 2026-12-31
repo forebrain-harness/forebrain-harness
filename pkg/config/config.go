@@ -10,30 +10,30 @@ type Gateway struct {
 	// proxy is trusted, loopback included: every request is attributed to its
 	// TCP peer (plan 530).
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty" json:"trusted_proxies,omitempty"`
-	// OpenclawCompat mounts the OpenClaw WS RPC compatibility endpoint (and its
+	// AgentWSEnabled mounts the external agent WS RPC endpoint (and its
 	// workspace fs HTTP endpoints under the derived prefix). Unset or false
 	// leaves the endpoint unmounted (404, no upgrade).
-	OpenclawCompat *bool `yaml:"openclaw_compat,omitempty" json:"openclaw_compat,omitempty"`
-	// OpenclawPath is the exact WebSocket upgrade path, default /ws/openclaw.
+	AgentWSEnabled *bool `yaml:"agent_ws_enabled,omitempty" json:"agent_ws_enabled,omitempty"`
+	// AgentWSPath is the exact WebSocket upgrade path, default /ws/agent.
 	// A trailing slash is preserved: a deployment mounted at
 	// /chatibsharness2/ upgrades on /chatibsharness2/, and its HTTP fs prefix
 	// is that path with the one trailing slash removed (plan 649).
-	OpenclawPath string `yaml:"openclaw_path,omitempty" json:"openclaw_path,omitempty"`
+	AgentWSPath string `yaml:"agent_ws_path,omitempty" json:"agent_ws_path,omitempty"`
 }
 
-// EffectiveOpenclawCompat reports whether the OpenClaw compatibility endpoint
+// EffectiveAgentWS reports whether the external agent WS endpoint
 // is switched on. The default is off.
-func (g Gateway) EffectiveOpenclawCompat() bool {
-	return boolValue(g.OpenclawCompat, false)
+func (g Gateway) EffectiveAgentWS() bool {
+	return boolValue(g.AgentWSEnabled, false)
 }
 
-// EffectiveOpenclawPath returns the configured OpenClaw WebSocket path with a
-// leading slash, defaulting to /ws/openclaw. Any configured trailing slash is
+// EffectiveAgentWSPath returns the configured external agent WS WebSocket path with a
+// leading slash, defaulting to /ws/agent. Any configured trailing slash is
 // preserved so the exact upgrade path and the TrimSuffix fs prefix agree.
-func (g Gateway) EffectiveOpenclawPath() string {
-	p := strings.TrimSpace(g.OpenclawPath)
+func (g Gateway) EffectiveAgentWSPath() string {
+	p := strings.TrimSpace(g.AgentWSPath)
 	if p == "" {
-		return "/ws/openclaw"
+		return "/ws/agent"
 	}
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
@@ -41,12 +41,12 @@ func (g Gateway) EffectiveOpenclawPath() string {
 	return p
 }
 
-// OpenclawFSPathPrefix is the path prefix the OpenClaw workspace fs HTTP
+// AgentWSFSPathPrefix is the path prefix the external agent WS workspace fs HTTP
 // endpoints hang under: the whole WS path with its trailing slash removed
-// (never the last segment removed). /ws/openclaw -> /ws/openclaw, and
+// (never the last segment removed). /ws/agentws -> /ws/agentws, and
 // /chatibsharness2/ -> /chatibsharness2.
-func (g Gateway) OpenclawFSPathPrefix() string {
-	return strings.TrimSuffix(g.EffectiveOpenclawPath(), "/")
+func (g Gateway) AgentWSFSPathPrefix() string {
+	return strings.TrimSuffix(g.EffectiveAgentWSPath(), "/")
 }
 
 // GatewayAuth holds the token every control-plane request has to carry. Token

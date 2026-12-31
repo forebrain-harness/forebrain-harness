@@ -50,8 +50,8 @@ func FileSupportedKeys() []string {
 		"gateway.http_addr",
 		"gateway.auth.token",
 		"gateway.trusted_proxies",
-		"gateway.openclaw_compat",
-		"gateway.openclaw_path",
+		"gateway.agent_ws_enabled",
+		"gateway.agent_ws_path",
 		"credentials.chatgpt",
 		"database.url",
 	}

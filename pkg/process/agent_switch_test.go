@@ -760,7 +760,7 @@ func TestTenantRegistryImmutableStoresAndSessionAgentID(t *testing.T) {
 		t.Fatal("each tenant needs its own base runner")
 	}
 
-	if err := tB1.SessionStore.EnsureAt(ctx, "sess-b-row", "b", state.SessionBirth{Source: "openclaw", Cwd: tB1.Summary.WorkspaceRoot}); err != nil {
+	if err := tB1.SessionStore.EnsureAt(ctx, "sess-b-row", "b", state.SessionBirth{Source: "agentws", Cwd: tB1.Summary.WorkspaceRoot}); err != nil {
 		t.Fatal(err)
 	}
 	owner, err := env.SessionAgentID(ctx, "sess-b-row")
@@ -825,10 +825,10 @@ func TestMultiActiveConcurrentRunsSurviveOtherTenantSwitchAndConfigChange(t *tes
 	tA := env.Tenant("main")
 	tB := env.Tenant("sa-b")
 	sidA, sidB := "sess-a-live", "sess-b-concurrent"
-	if err := tA.SessionStore.EnsureAt(ctx, sidA, "a", state.SessionBirth{Source: "openclaw", Cwd: tA.Summary.WorkspaceRoot}); err != nil {
+	if err := tA.SessionStore.EnsureAt(ctx, sidA, "a", state.SessionBirth{Source: "agentws", Cwd: tA.Summary.WorkspaceRoot}); err != nil {
 		t.Fatal(err)
 	}
-	if err := tB.SessionStore.EnsureAt(ctx, sidB, "b", state.SessionBirth{Source: "openclaw", Cwd: tB.Summary.WorkspaceRoot}); err != nil {
+	if err := tB.SessionStore.EnsureAt(ctx, sidB, "b", state.SessionBirth{Source: "agentws", Cwd: tB.Summary.WorkspaceRoot}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -998,7 +998,7 @@ func TestExecutorTenantEnsureAndCrossTenantPartialPersist(t *testing.T) {
 	tA := env.Tenant("main")
 	tB := env.Tenant("sa-b")
 	sidB := "sess-b-exec-first"
-	if err := tB.SessionStore.EnsureAt(ctx, sidB, sidB, state.SessionBirth{Source: "openclaw", Cwd: tB.Summary.WorkspaceRoot}); err != nil {
+	if err := tB.SessionStore.EnsureAt(ctx, sidB, sidB, state.SessionBirth{Source: "agentws", Cwd: tB.Summary.WorkspaceRoot}); err != nil {
 		t.Fatal(err)
 	}
 	res, err := env.NewRunExecutor("webchat", RunExecutorOptions{}).Run(ctx, turn.TurnRequest{SessionID: sidB, UserText: "hello from B"}, nil)

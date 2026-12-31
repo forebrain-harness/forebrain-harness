@@ -807,9 +807,9 @@ func (p *RunnerPool) RunnerForTurn(ctx context.Context, sessionID string) (*run.
 		// tenant's base runner (never another tenant's active base runner).
 		return base, nil
 	}
-	// OpenClaw compatibility conversations are born with source "openclaw"
+	// External agent WS conversations are born with source "agentws"
 	// and Cwd = tenant workspace; they run on the tenant's base runner.
-	if strings.EqualFold(strings.TrimSpace(source), "openclaw") && base != nil {
+	if strings.EqualFold(strings.TrimSpace(source), "agentws") && base != nil {
 		return base, nil
 	}
 	return nil, ErrSessionHasNoProject
